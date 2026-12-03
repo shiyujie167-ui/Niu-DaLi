@@ -21,16 +21,25 @@ var (
 	// parameter paths such as messages.content stay readable.
 	upstreamHostPattern = regexp.MustCompile(`(?i)\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|cn|net|org|io|ai|dev|app|cloud|co|me|info|top|xyz|tech|site|vip|cc|tv|hk|tw|jp|sg|us|uk|de|ru|online|shop|ink|work|pro|ltd|link|run|so|sh|im|fun|asia|biz)(?::\d{1,5})?\b`)
 
-	upstreamBalanceCodes   = []string{"insufficient_quota", "insufficient_user_quota", "pre_consume_token_quota_failed", "insufficient_balance", "billing_hard_limit_reached", "billing_not_active", "payment_required", "exceeded_current_quota_error"}
-	upstreamBalancePhrases = []string{"额度不足", "余额不足", "预扣费", "欠费", "剩余额度", "账户余额", "请充值", "insufficient balance", "insufficient quota", "insufficient_quota", "not enough quota", "quota to pre-consume", "exceeded your current quota", "credit balance", "account balance", "arrears", "payment required"}
+	// Codes and phrases of errors about the gateway's own account with an
+	// upstream: its balance, arrears, prepayment and API key.
+	upstreamAccountCodes   = []string{"insufficient_quota", "insufficient_user_quota", "pre_consume_token_quota_failed", "insufficient_balance", "billing_hard_limit_reached", "billing_not_active", "payment_required", "exceeded_current_quota_error", "token_unavailable", "invalid_api_key"}
+	upstreamAccountPhrases = []string{"额度不足", "余额不足", "预扣费", "欠费", "剩余额度", "账户余额", "请充值", "令牌额度", "无效的令牌", "insufficient balance", "insufficient quota", "insufficient_quota", "not enough quota", "quota to pre-consume", "exceeded your current quota", "quota exhausted", "credit balance", "account balance", "arrears", "payment required", "invalid api key", "incorrect api key", "token is invalid"}
 )
 
 // UpstreamErrorPrivacy decides what of an upstream error a client may see under
 // error pass-through. The upstream's addresses and the state of the gateway's
-// account with the upstream stay private; everything else, including the
-// client's own parameters, is returned as the upstream wrote it.
+// account with the upstream (balance, arrears, API key) stay private;
+// everything else, including the client's own parameters, is returned as the
+// upstream wrote it.
 type UpstreamErrorPrivacy struct {
 	RequestID string
+	// Upstream reports that a channel was selected, so the error can come
+	// from an upstream. Errors raised before routing are the gateway's own.
+	Upstream bool
+	// CredentialsRejected marks an upstream 401: the client's key never
+	// reaches the upstream, so the rejected key is the gateway's.
+	CredentialsRejected bool
 	// Hosts are upstream hosts, masked wherever they appear.
 	Hosts []string
 	// RequestBody returns what the client sent. An address found there is the
@@ -51,6 +60,7 @@ type UpstreamErrorPrivacy struct {
 func NewUpstreamErrorPrivacy(c *gin.Context) *UpstreamErrorPrivacy {
 	privacy := &UpstreamErrorPrivacy{
 		RequestID: c.GetString(RequestIdKey),
+		Upstream:  GetContextKeyInt(c, constant.ContextKeyChannelId) > 0,
 		OwnQuota:  GetContextKeyBool(c, constant.ContextKeyRelayErrorOwnQuota),
 		RequestBody: func() []byte {
 			storage, err := GetBodyStorage(c)
@@ -70,18 +80,18 @@ func NewUpstreamErrorPrivacy(c *gin.Context) *UpstreamErrorPrivacy {
 	return privacy
 }
 
-// IsUpstreamBalanceError reports whether an upstream error is about the
-// account the gateway holds with that upstream: its balance, arrears or a
-// failed prepayment.
-func IsUpstreamBalanceError(code, message string) bool {
+// IsUpstreamAccountError reports whether an upstream error is about the
+// account the gateway holds with that upstream: its balance, arrears, a failed
+// prepayment or its API key.
+func IsUpstreamAccountError(code, message string) bool {
 	code = strings.ToLower(code)
-	for _, candidate := range upstreamBalanceCodes {
+	for _, candidate := range upstreamAccountCodes {
 		if code == candidate {
 			return true
 		}
 	}
 	message = strings.ToLower(message)
-	for _, phrase := range upstreamBalancePhrases {
+	for _, phrase := range upstreamAccountPhrases {
 		if strings.Contains(message, phrase) {
 			return true
 		}
@@ -93,7 +103,7 @@ func IsUpstreamBalanceError(code, message string) bool {
 // that the message described the upstream account and was replaced by the
 // privacy template.
 func (p *UpstreamErrorPrivacy) Message(code, message string) (public string, hidden bool) {
-	if !p.OwnQuota && IsUpstreamBalanceError(code, message) {
+	if p.Upstream && !p.OwnQuota && (p.CredentialsRejected || IsUpstreamAccountError(code, message)) {
 		return PublicRelayFailureMessage(p.RequestID), true
 	}
 	return p.MaskAddresses(message), false
@@ -134,7 +144,7 @@ func (p *UpstreamErrorPrivacy) sentByClient(address string) bool {
 
 // filterJSON applies Message to the error envelopes of an upstream JSON
 // document: an "error" object or string, and the flat "message" of Responses
-// error events. A hidden balance error loses its upstream code and details.
+// error events. A hidden account error loses its upstream code and details.
 func (p *UpstreamErrorPrivacy) filterJSON(data []byte) ([]byte, bool) {
 	hiddenAny := false
 	for _, prefix := range []string{"", "response."} {

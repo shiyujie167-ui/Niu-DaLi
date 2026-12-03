@@ -32,9 +32,9 @@ func TestRelayErrorPassthroughFor(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name           string
-		global         bool
-		headers        map[string]string
+		name            string
+		global          bool
+		headers         map[string]string
 		wantPassthrough bool
 	}{
 		{"default is pass-through", true, nil, true},

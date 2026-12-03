@@ -51,6 +51,7 @@ func (w *relayPrivacyWriter) upstreamErrorPrivacy() *common.UpstreamErrorPrivacy
 	if w.privacy == nil {
 		w.privacy = common.NewUpstreamErrorPrivacy(w.ctx)
 	}
+	w.privacy.CredentialsRejected = w.Status() == http.StatusUnauthorized
 	return w.privacy
 }
 
@@ -256,9 +257,9 @@ func (w *relayPrivacyWriter) writeJSON(body []byte) error {
 	return err
 }
 
-// hideUpstreamBalanceError reports a hidden upstream balance error as the
-// service being unavailable: the upstream's 402 or 403 would tell the client
-// its own key or quota is at fault.
+// hideUpstreamBalanceError reports a hidden upstream account error as the
+// service being unavailable: the upstream's 401, 402 or 403 would tell the
+// client its own key or quota is at fault.
 func (w *relayPrivacyWriter) hideUpstreamBalanceError() {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Del("Content-Encoding")

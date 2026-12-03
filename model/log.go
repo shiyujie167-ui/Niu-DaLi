@@ -119,9 +119,10 @@ func formatUserLogs(logs []*Log, startIdx int) {
 	for _, log := range logs {
 		log.ChannelName = ""
 		log.Other = formatLogOtherJSON(log.Other, logOtherVisibilityUser)
-		// Error logs record upstream failures. The gateway's balance with the
-		// upstream is private; every other diagnostic is the user's to read.
-		if log.Type == LogTypeError && common.IsUpstreamBalanceError(gjson.Get(log.Other, "error_code").String(), log.Content) {
+		// Error logs record upstream failures. The gateway's account with the
+		// upstream (balance, arrears, API key) is private; every other
+		// diagnostic is the user's to read.
+		if log.Type == LogTypeError && (gjson.Get(log.Other, "status_code").Int() == 401 || common.IsUpstreamAccountError(gjson.Get(log.Other, "error_code").String(), log.Content)) {
 			log.Content = common.PublicRelayFailureMessage(log.RequestId)
 			for _, path := range []string{"error_type", "error_code"} {
 				if clean, err := sjson.Delete(log.Other, path); err == nil {

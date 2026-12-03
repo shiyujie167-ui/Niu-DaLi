@@ -201,7 +201,8 @@ func TestLegacyRejectReasonHandlesNullAdminInfo(t *testing.T) {
 
 // TestUserErrorLogsHideOnlyUpstreamBalance pins the user view of error logs:
 // Kimi K3.1 errors are shown like any other model's, except that an error about
-// the gateway's balance with the upstream becomes the public template.
+// the gateway's account with the upstream (balance, rejected key) becomes the
+// public template.
 func TestUserErrorLogsHideOnlyUpstreamBalance(t *testing.T) {
 	const diagnostic = "status_code=400, messages.content: image could not be read"
 	const other = `{"status_code":400,"error_code":"invalid_request","error_type":"invalid_request_error","stream_status":{"status":"error","end_reason":"error","end_error":"upstream closed"}}`
@@ -218,12 +219,15 @@ func TestUserErrorLogsHideOnlyUpstreamBalance(t *testing.T) {
 	balance := upstreamError
 	balance.Content = "status_code=403, 用户额度不足, 剩余额度: ¥-0.003830"
 	balance.Other = `{"status_code":403,"error_code":"insufficient_user_quota","error_type":"new_api_error"}`
+	rejectedKey := upstreamError
+	rejectedKey.Content = "status_code=401, Token is invalid or unavailable"
+	rejectedKey.Other = `{"status_code":401}`
 
 	admin := balance
 	FormatAdminLogs([]*Log{&admin})
 	assert.Equal(t, balance.Content, admin.Content, "operators keep the upstream balance error")
 
-	formatUserLogs([]*Log{&upstreamError, &balance}, 0)
+	formatUserLogs([]*Log{&upstreamError, &balance, &rejectedKey}, 0)
 
 	assert.Equal(t, diagnostic, upstreamError.Content)
 	assert.JSONEq(t, other, upstreamError.Other)
@@ -231,6 +235,7 @@ func TestUserErrorLogsHideOnlyUpstreamBalance(t *testing.T) {
 	assert.Empty(t, upstreamError.ChannelName)
 	assert.Equal(t, common.PublicRelayFailureMessage("local-request"), balance.Content)
 	assert.JSONEq(t, `{"status_code":403}`, balance.Other)
+	assert.Equal(t, common.PublicRelayFailureMessage("local-request"), rejectedKey.Content)
 }
 
 func TestLogFormattingPreservesLargeIntegerLexemes(t *testing.T) {

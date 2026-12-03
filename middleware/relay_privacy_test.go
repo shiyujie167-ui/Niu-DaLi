@@ -383,14 +383,16 @@ func TestKimiCacheUsageThroughRelayPrivacy(t *testing.T) {
 
 // TestRelayErrorPassthroughHidesOnlyUpstreamAddressAndBalance pins what error
 // pass-through still hides, for Kimi K3.1 as for every model: the upstream's
-// addresses and the gateway's balance with that upstream. The client's own
-// parameters, including URLs it sent, and every other diagnostic stay readable.
+// addresses and the gateway's account with that upstream (balance, arrears,
+// API key). The client's own parameters, including URLs it sent, its own quota
+// and key errors, and every other diagnostic stay readable.
 func TestRelayErrorPassthroughHidesOnlyUpstreamAddressAndBalance(t *testing.T) {
 	withErrorPassthrough(t)
 	const clientImage = "https://cdn.customer-site.com/cat.png"
 	const requestBody = `{"model":"kimi-k3.1-pro","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https:\/\/cdn.customer-site.com\/cat.png"}}]}]}`
 	const diagnostic = `{"error":{"type":"invalid_request_error","code":"invalid_request","param":"messages.content","message":"messages.content: cannot fetch https://cdn.customer-site.com/cat.png via https://ee.upstream-host.cn/v1/fetch (10.0.3.7:8080, gateway gw.upstream-host.cn)"}}`
 	const balance = `{"error":{"type":"new_api_error","code":"insufficient_user_quota","message":"用户额度不足, 剩余额度: ¥-0.003830 (request id: upstream-ref)"}}`
+	const rejectedKey = `{"error":{"type":"nice_api_error","code":"token_unavailable","message":"Token is invalid or unavailable (expired, disabled, or quota exhausted)"}}`
 
 	for _, tc := range []struct {
 		name       string
@@ -399,6 +401,7 @@ func TestRelayErrorPassthroughHidesOnlyUpstreamAddressAndBalance(t *testing.T) {
 		stream     bool
 		text       bool
 		ownQuota   bool
+		noChannel  bool
 		wantStatus int
 		want       []string
 		hidden     []string
@@ -432,12 +435,23 @@ func TestRelayErrorPassthroughHidesOnlyUpstreamAddressAndBalance(t *testing.T) {
 			name: "client's own quota error", status: http.StatusForbidden, ownQuota: true, body: balance, wantStatus: http.StatusForbidden,
 			want: []string{"用户额度不足", "insufficient_user_quota"},
 		},
+		{
+			name: "upstream rejects the gateway's key", status: http.StatusUnauthorized, body: rejectedKey, wantStatus: http.StatusServiceUnavailable,
+			want:   []string{`"code":"upstream_error"`, "local-request"},
+			hidden: []string{"Token is invalid", "token_unavailable"},
+		},
+		{
+			name: "client's own key rejected before routing", status: http.StatusUnauthorized, noChannel: true, body: rejectedKey, wantStatus: http.StatusUnauthorized,
+			want: []string{"Token is invalid", "token_unavailable"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			engine := privacyRouter(func(c *gin.Context) {
 				common.SetContextKey(c, constant.ContextKeyOriginalModel, "kimi-k3.1-pro")
-				common.SetContextKey(c, constant.ContextKeyChannelId, 1)
-				common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://ee.upstream-host.cn")
+				if !tc.noChannel {
+					common.SetContextKey(c, constant.ContextKeyChannelId, 1)
+					common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://ee.upstream-host.cn")
+				}
 				if tc.ownQuota {
 					common.SetContextKey(c, constant.ContextKeyRelayErrorOwnQuota, true)
 				}
