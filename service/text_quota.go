@@ -449,6 +449,15 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		extraContent = append(extraContent, fmt.Sprintf("Audio Input 花费 %s", logger.LogQuota(common.QuotaFromDecimal(q))))
 	}
 
+	// An interrupted stream that delivered no output gave the client nothing, so
+	// its input tokens (usually a local estimate) are not charged. Tool calls
+	// such as web search or generated images reached the client and stay billed.
+	if relayInfo.IsStream && summary.CompletionTokens == 0 && summary.ToolCallSurchargeQuota.IsZero() &&
+		relayInfo.StreamStatus.Interrupted() {
+		summary.Quota = 0
+		extraContent = append(extraContent, "流式中断且无输出，不计费")
+	}
+
 	if !summary.hasBillableUsage() {
 		extraContent = append(extraContent, "上游没有返回计费信息，无法扣费（可能是上游超时）")
 		logger.LogError(ctx, fmt.Sprintf("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
