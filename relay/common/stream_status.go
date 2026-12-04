@@ -215,13 +215,6 @@ func (s *StreamStatus) IsNormalEnd() bool {
 		s.EndReason == StreamEndReasonHandlerStop
 }
 
-// Interrupted reports whether the stream was cut short or failed: the client or
-// upstream connection dropped, the stream timed out, chunks failed to process,
-// or upstream reported a failure. Logs show these as stream_status "error".
-func (s *StreamStatus) Interrupted() bool {
-	return !s.IsNormalEnd() || s.HasErrors() || s.ResponseFailed()
-}
-
 func (s *StreamStatus) Summary() string {
 	if s == nil {
 		return "StreamStatus<nil>"

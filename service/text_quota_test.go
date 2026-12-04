@@ -116,6 +116,7 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 		unit                                      billingexpr.BillingUnit
 		requestedImages, actualImages             int
 		streamEnd                                 relaycommon.StreamEndReason
+		relayMode                                 int
 	}{
 		{name: "missing usage charges once", expression: flat, want: 5000, unit: billingexpr.BillingUnitRequest},
 		{name: "zero usage charges once", expression: flat, usage: &dto.Usage{}, want: 5000, unit: billingexpr.BillingUnitRequest},
@@ -146,6 +147,7 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 		{name: "interrupted stream with output still bills", expression: mixed, estimate: 50000, stream: true, streamEnd: relaycommon.StreamEndReasonClientGone, usage: &dto.Usage{PromptTokens: 50000, CompletionTokens: 10, TotalTokens: 50010}, want: 50000, unit: billingexpr.BillingUnitToken},
 		{name: "interrupted stream without output still bills delivered tool calls", expression: flat, groupRatio: 1.5, tool: true, stream: true, streamEnd: relaycommon.StreamEndReasonClientGone, usage: &dto.Usage{PromptTokens: 100, TotalTokens: 100}, want: 10500, unit: billingexpr.BillingUnitRequest},
 		{name: "normally ended stream without output still bills", expression: flat, stream: true, streamEnd: relaycommon.StreamEndReasonEOF, usage: &dto.Usage{PromptTokens: 100, TotalTokens: 100}, want: 5000, unit: billingexpr.BillingUnitRequest},
+		{name: "client gone image stream keeps requested images", expression: `tier("image", fixed(0.04)) * image_count`, requestedImages: 3, stream: true, streamEnd: relaycommon.StreamEndReasonClientGone, relayMode: relayconstant.RelayModeImagesGenerations, want: 60000, unit: billingexpr.BillingUnitRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			quota := startingQuota
@@ -192,6 +194,9 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 			if tc.expression == imageExpression {
 				ctx.Request.URL.Path = "/v1/images/generations"
 				info.RelayMode = relayconstant.RelayModeImagesGenerations
+			}
+			if tc.relayMode != 0 {
+				info.RelayMode = tc.relayMode
 			}
 			apiErr := PreConsumeBilling(ctx, reservation, info)
 			if tc.insufficient {

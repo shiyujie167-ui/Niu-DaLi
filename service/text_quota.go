@@ -449,11 +449,17 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		extraContent = append(extraContent, fmt.Sprintf("Audio Input 花费 %s", logger.LogQuota(common.QuotaFromDecimal(q))))
 	}
 
-	// An interrupted stream that delivered no output gave the client nothing, so
-	// its input tokens (usually a local estimate) are not charged. Tool calls
-	// such as web search or generated images reached the client and stay billed.
-	if relayInfo.IsStream && summary.CompletionTokens == 0 && summary.ToolCallSurchargeQuota.IsZero() &&
-		relayInfo.StreamStatus.Interrupted() {
+	// A stream cut short in transport (client gone, timeout, scanner error) that
+	// delivered no output gave the client nothing, so its input tokens (usually a
+	// local estimate) are not charged. An explicit upstream failure keeps its
+	// accounting. Image and speech streams bill delivered media rather than
+	// output tokens, and tool calls such as web search reached the client, so
+	// those stay billed.
+	textStreamCutShort := relayInfo.IsStream && !relayInfo.StreamStatus.IsNormalEnd() &&
+		relayInfo.RelayMode != relayconstant.RelayModeImagesGenerations &&
+		relayInfo.RelayMode != relayconstant.RelayModeImagesEdits &&
+		relayInfo.RelayMode != relayconstant.RelayModeAudioSpeech
+	if textStreamCutShort && summary.CompletionTokens == 0 && summary.ToolCallSurchargeQuota.IsZero() {
 		summary.Quota = 0
 		extraContent = append(extraContent, "流式中断且无输出，不计费")
 	}
