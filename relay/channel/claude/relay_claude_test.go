@@ -2,9 +2,11 @@ package claude
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -62,6 +64,62 @@ func TestClaudeStreamFinalUsageEstimatesOnlyUncountedUsage(t *testing.T) {
 			assert.Equal(t, tc.wantOutput, canonical.CompletionTokens)
 		})
 	}
+}
+
+// An upstream may keep its body open after message_stop. The relay must end
+// the client response there, or a client that hangs up after message_stop is
+// logged as an interrupted stream.
+func TestClaudeStreamHandlerEndsAtMessageStop(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	pr, pw := io.Pipe()
+	t.Cleanup(func() {
+		_ = pr.Close()
+		_ = pw.Close()
+	})
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	info := &relaycommon.RelayInfo{
+		RelayFormat: types.RelayFormatClaude,
+		DisablePing: true,
+		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-opus-5-5"},
+	}
+
+	var usage *dto.Usage
+	var apiErr *types.NewAPIError
+	done := make(chan struct{})
+	go func() {
+		usage, apiErr = ClaudeStreamHandler(c, &http.Response{Body: pr}, info)
+		close(done)
+	}()
+
+	_, err := fmt.Fprint(pw,
+		"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n"+
+			"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n"+
+			"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n"+
+			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	require.NoError(t, err)
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler waited for the upstream to close after message_stop")
+	}
+
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+	assert.Equal(t, 10, usage.PromptTokens)
+	assert.Equal(t, 5, usage.CompletionTokens)
+	assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason)
+	assert.Equal(t, string(relaycommon.ResponseOutcomeCompleted), info.StreamStatus.ResponseOutcome())
+	assert.Contains(t, recorder.Body.String(), `"type":"message_stop"`)
+
+	_, err = fmt.Fprint(pw, "data: {\"type\":\"ping\"}\n\n")
+	require.ErrorIs(t, err, io.ErrClosedPipe, "the upstream body should be closed once message_stop is relayed")
 }
 
 func TestResponseOpenAI2ClaudeToolUseInputIsObject(t *testing.T) {
