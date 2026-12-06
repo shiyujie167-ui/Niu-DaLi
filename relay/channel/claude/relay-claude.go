@@ -396,8 +396,9 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	cache5m, cache1h := kimiMessagesCacheWriteCounts(info, resp.Header)
 	var err *types.NewAPIError
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+		eventType := gjson.Get(data, "type").String()
 		if cache5m != 0 || cache1h != 0 {
-			switch gjson.Get(data, "type").String() {
+			switch eventType {
 			case "message_start":
 				data = fillKimiMessagesCacheBreakdown(data, "message.usage", cache5m, cache1h)
 			case "message_delta":
@@ -407,6 +408,14 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		err = HandleStreamResponseData(c, info, claudeInfo, data)
 		if err != nil {
 			sr.Stop(err)
+			return
+		}
+		// message_stop is the last event of a Claude stream. End the response
+		// once it is relayed instead of waiting for the upstream to close its
+		// body, so a client that hangs up after message_stop is not logged as
+		// an interrupted stream.
+		if eventType == "message_stop" {
+			sr.Done()
 		}
 	})
 	info.StreamStatus.RequireTerminal()
