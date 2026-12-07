@@ -5,7 +5,7 @@
 #   - app 容器 State.Health.Status == healthy 且 RestartCount == 0；
 #   - $HEALTH_URL_LOCAL 返回 HTTP 200 且 body 含 "success": true；
 #   - postgres、redis 容器 healthy；
-#   - caddy 容器 running；
+#   - caddy 容器 running，流量在 app 上，没有上次发布留下的备用实例；
 #   - public 模式下，若设置了 PUBLIC_HEALTH_URL，再校验一次。
 #
 # 用法：ops/healthcheck.sh [local|public]
@@ -14,10 +14,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 . "$SCRIPT_DIR/lib/common.sh"
+# shellcheck source=lib/release.sh
+. "$SCRIPT_DIR/lib/release.sh"
 
 POSTGRES_CONTAINER="${POSTGRES_CONTAINER:-newapi-prod-postgres-1}"
 REDIS_CONTAINER="${REDIS_CONTAINER:-newapi-prod-redis-1}"
-CADDY_CONTAINER="${CADDY_CONTAINER:-newapi-prod-caddy-1}"
 PUBLIC_HEALTH_URL="${PUBLIC_HEALTH_URL:-}"
 
 MODE="local"
@@ -85,6 +86,20 @@ check_app_specifics() {
   fi
 }
 
+check_release_finished() {
+  local target
+  target="$(traffic_target || printf '未知')"
+  if [ "$target" != "$APP_SERVICE" ]; then
+    record "traffic" "FAIL" "流量在 ${target}；发布没有走完，重新执行 deploy.sh 或 rollback.sh"
+  elif docker container inspect "$SPARE_CONTAINER" >/dev/null 2>&1; then
+    record "traffic" "FAIL" "流量在 app，但还留着 ${SPARE_CONTAINER}；下次发布会自动清理"
+  elif grep -qE "^[[:space:]]*reverse_proxy[[:space:]]+${SPARE_SERVICE}:3000" "$CADDYFILE" 2>/dev/null; then
+    record "traffic" "FAIL" "$CADDYFILE 仍指向 ${SPARE_SERVICE}，caddy 一重启就会 502"
+  else
+    record "traffic" "OK" "app"
+  fi
+}
+
 check_local_http() {
   require_cmd curl
   local code body
@@ -132,6 +147,7 @@ main() {
   check_health_status "postgres($POSTGRES_CONTAINER)" "$POSTGRES_CONTAINER"
   check_health_status "redis($REDIS_CONTAINER)" "$REDIS_CONTAINER"
   check_health_status "caddy($CADDY_CONTAINER)" "$CADDY_CONTAINER" "running-only"
+  check_release_finished
   check_local_http
   if [ "$MODE" = "public" ]; then
     check_public_http

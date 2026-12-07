@@ -18,7 +18,7 @@
 # 安全：本文件不得出现任何真实密钥。所有敏感值通过 .env（参考 deploy/.env.prod.example）注入。
 #
 # 发布约束（与 ops/*.sh 一致）：
-#   - 发布只允许重建 app 一个服务：docker compose -p newapi-prod up -d --no-deps app
+#   - 发布只允许重建 app，以及创建、删除备用实例 app-spare（见 ops/compose.spare.yaml）
 #   - 永不 `docker compose down`，永不删除数据卷，永不触碰 postgres / redis / caddy 容器。
 
 name: newapi-prod
@@ -49,7 +49,7 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
-    # 停止超时保持 60s（历史未决项 OPS-02，不在本方案中变更）。
+    # 停止超时保持 60s：它是手工重启时服务中断的上限。发布脚本会先切走流量，再用 docker stop -t 单独指定更久。
     stop_grace_period: 60s
 
   postgres:

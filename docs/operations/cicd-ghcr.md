@@ -1,7 +1,7 @@
 # CI/CD：GitHub Actions 构建镜像 → GHCR → 生产只拉取
 
 本文说明「大力牛」生产环境的镜像交付链路。目标是**把镜像构建从生产服务器搬到 GitHub Actions**，
-生产服务器只做 `docker pull` + 重建 `app` 容器（compose project `newapi-prod`）。
+生产服务器只做 `docker pull` + 换掉 `app` 容器（compose project `newapi-prod`），换的过程不中断服务。
 
 ---
 
@@ -43,6 +43,8 @@ sequenceDiagram
     participant Srv as 生产服务器 (阿里云 ECS)
     participant Lk as 发布锁 (flock)
     participant GHCR as GHCR (public)
+    participant Cad as caddy 容器
+    participant Sp as 备用实例 app-spare
     participant App as app 容器 (newapi-prod-app-1)
 
     Op->>Srv: deploy.sh <full-sha>
@@ -51,13 +53,17 @@ sequenceDiagram
     Srv->>Srv: backup.sh -> 备份标识
     Srv->>GHCR: docker pull (linux/amd64)
     GHCR-->>Srv: image digest
-    Srv->>Srv: 备份 .env -> 原子改写 APP_IMAGE= (临时文件+mv)
-    Srv->>Srv: compose -p newapi-prod up -d --no-deps app
-    Srv->>App: 等待 healthy + curl /api/status 断言 "success": true
+    Srv->>Sp: 用新镜像启动，等待 healthy
+    Srv->>Cad: 流量切到 app-spare (reload)
+    Srv->>App: 等进行中的请求做完，停止
+    Srv->>App: compose up -d --no-deps app，等待 healthy
     alt 健康
+        Srv->>Srv: 备份 .env -> 原子改写 APP_IMAGE= (临时文件+mv)
+        Srv->>Cad: 流量切回 app (reload)
+        Srv->>Sp: 等进行中的请求做完，删除
         Srv-->>Op: 记录 releases.log；提示 prune-images.sh preview
     else 不健康
-        Srv-->>Op: 告警 + 打印回滚命令（不自动回滚）
+        Srv-->>Op: 流量留在 app-spare；告警 + 打印回滚命令（不自动回滚）
     end
     Note over Op,Srv: 回滚：rollback.sh <prev-sha>（先核对 DB schema 兼容性；不回滚数据库）
     Srv->>Lk: release
@@ -103,9 +109,9 @@ sequenceDiagram
 
 ## 5. 本方案不改变的东西（明确列出）
 
-- `SHUTDOWN_TIMEOUT_SECONDS=120` 与容器 stop timeout 60 —— **不变**（历史未决项 OPS-02）。
+- 容器 stop timeout 60 —— **不变**。
 - 数据库备份与恢复策略 —— **不变**（仍由 `backup.sh` 负责）。
-- PostgreSQL / Redis / Caddy 配置与数据 —— **不变**（发布只重建 `app` 一个服务）。
+- PostgreSQL / Redis 配置与数据 —— **不变**。Caddy 只在发布时切换流量目标，其它配置不变。
 
 ---
 
