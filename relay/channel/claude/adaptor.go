@@ -37,6 +37,11 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 	if request.MaxTokens != nil && *request.MaxTokens == 0 {
 		request.MaxTokens = nil
 	}
+	// Providers of other models also use this adaptor, with id rules of their own.
+	if strings.HasPrefix(request.Model, "claude-") {
+		repairClaudeSystem(c, request)
+		repairClaudeToolUseIDs(request)
+	}
 	if err := relayconvert.ApplyClaudeThinkingModel(request, info); err != nil {
 		return nil, err
 	}

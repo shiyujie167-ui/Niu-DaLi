@@ -2,6 +2,7 @@ package claude
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -128,7 +129,7 @@ func TestConvertClaudeRequestKeepsSamplingWhenChannelOptsOut(t *testing.T) {
 	info := &relaycommon.RelayInfo{
 		OriginModelName: req.Model,
 		ChannelMeta: &relaycommon.ChannelMeta{
-			UpstreamModelName:     req.Model,
+			UpstreamModelName:    req.Model,
 			ChannelOtherSettings: dto.ChannelOtherSettings{AllowClaudeNativeSampling: true},
 		},
 	}
@@ -398,4 +399,81 @@ func TestConvertGeminiRequestThinkingConfigUsesReasoningIntent(t *testing.T) {
 func TestConvertGeminiRequestNilRequest(t *testing.T) {
 	_, err := (&Adaptor{}).ConvertGeminiRequest(nil, geminiToClaudeInfo(), nil)
 	require.Error(t, err)
+}
+
+func TestConvertClaudeRequestRepairsMalformedInput(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const toolTurn = `{"role":"assistant","content":[{"type":"tool_use","id":"%s","name":"a","input":{}},{"type":"tool_use","id":"%s","name":"b","input":{}}]},` +
+		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"%s","content":"1"},{"type":"tool_result","tool_use_id":"%s","content":"2"}]}`
+	hello := `"messages":[{"role":"user","content":"hello"}]`
+	toolMessages := func(model string, ids ...any) string {
+		return `{"model":"` + model + `","max_tokens":64,"messages":[` + fmt.Sprintf(toolTurn, ids...) + `]}`
+	}
+
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "system block of another type keeps its text",
+			body: `{"model":"claude-opus-5-5","max_tokens":64,"system":[{"type":"text","text":"a"},{"type":"input_text","text":"b","cache_control":{"type":"ephemeral"},"extra":1}],` + hello + `}`,
+			want: `{"model":"claude-opus-5-5","max_tokens":64,"system":[{"type":"text","text":"a"},{"type":"text","text":"b","cache_control":{"type":"ephemeral"}}],` + hello + `}`,
+		},
+		{
+			name: "system blocks without text are dropped",
+			body: `{"model":"claude-opus-5-5","max_tokens":64,"system":[{"type":"text","text":"a"},{"type":"image","source":{}},{"type":"text","text":" ","cache_control":{"type":"ephemeral"}}],` + hello + `}`,
+			want: `{"model":"claude-opus-5-5","max_tokens":64,"system":[{"type":"text","text":"a"}],` + hello + `}`,
+		},
+		{
+			name: "system with nothing left is omitted",
+			body: `{"model":"claude-opus-5-5","max_tokens":64,"system":[{"type":"text","text":"","cache_control":{"type":"ephemeral"}}],` + hello + `}`,
+			want: `{"model":"claude-opus-5-5","max_tokens":64,` + hello + `}`,
+		},
+		{
+			name: "invalid tool ids are renamed and stay distinct",
+			body: toolMessages("claude-opus-5-5", "f.a:0", "f:a.0", "f.a:0", "f:a.0"),
+			want: toolMessages("claude-opus-5-5", "f_a_0", "f_a_0_2", "f_a_0", "f_a_0_2"),
+		},
+		{
+			name: "ids repeated within a message are paired with results in order",
+			body: toolMessages("claude-opus-5-5", "x", "x", "x", "x"),
+			want: toolMessages("claude-opus-5-5", "x", "x_2", "x", "x_2"),
+		},
+		{
+			name: "valid ids repeated across turns are kept",
+			body: `{"model":"claude-opus-5-5","max_tokens":64,"messages":[` + fmt.Sprintf(toolTurn, "x", "y", "x", "y") + `,` + fmt.Sprintf(toolTurn, "x", "y", "x", "y") + `]}`,
+			want: `{"model":"claude-opus-5-5","max_tokens":64,"messages":[` + fmt.Sprintf(toolTurn, "x", "y", "x", "y") + `,` + fmt.Sprintf(toolTurn, "x", "y", "x", "y") + `]}`,
+		},
+		{
+			name: "other models keep their ids",
+			body: toolMessages("kimi-k3", "functions.a:0", "functions.b:1", "functions.a:0", "functions.b:1"),
+			want: toolMessages("kimi-k3", "functions.a:0", "functions.b:1", "functions.a:0", "functions.b:1"),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var client dto.ClaudeRequest
+			require.NoError(t, common.UnmarshalJsonStr(tt.body, &client))
+			request, err := common.DeepCopy(&client)
+			require.NoError(t, err)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			info := &relaycommon.RelayInfo{
+				OriginModelName: client.Model,
+				Request:         &client,
+				ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: client.Model},
+			}
+
+			out, err := (&Adaptor{}).ConvertClaudeRequest(c, info, request)
+			require.NoError(t, err)
+			got, err := common.Marshal(out)
+			require.NoError(t, err)
+			assert.JSONEq(t, tt.want, string(got))
+
+			// A retry converts the client request again, so it must not change.
+			unchanged, err := common.Marshal(&client)
+			require.NoError(t, err)
+			assert.JSONEq(t, tt.body, string(unchanged))
+		})
+	}
 }
