@@ -39,6 +39,7 @@ var reservedRouteNamespaces = []string{
 	"/503",
 	"/chat2link",
 	"/system-settings",
+	"/channel-quality",
 	"/channels",
 	"/chat",
 	"/dashboard",
