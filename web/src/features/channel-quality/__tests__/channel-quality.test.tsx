@@ -27,6 +27,7 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { ChannelQuality } from '..'
+import { DEFAULT_OPTIONS } from '../lib/presets'
 import type { QualityCheck, QualityEvent, QualityReport } from '../types'
 
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
@@ -48,6 +49,14 @@ const injection: QualityCheck = {
   weight: 10,
   status: 'fail',
   summary: { key: 'Hidden prompt found' },
+  items: [
+    {
+      name: 'Tokens of a one-word request',
+      status: 'fail',
+      expected: '≤ 12',
+      actual: '1184',
+    },
+  ],
   evidence: [
     {
       label: 'one-word prompt',
@@ -62,7 +71,7 @@ const injection: QualityCheck = {
 
 const report: QualityReport = {
   model: 'claude-opus-5-5',
-  full: true,
+  options: DEFAULT_OPTIONS,
   started_at: 1,
   finished_at: 2,
   level: 'risky',
@@ -175,12 +184,19 @@ test('tests the linked channel, shows results as they arrive and keeps the verdi
   expect(url).toBe('/api/channel/quality/channel')
   expect(JSON.parse(String(init?.body))).toEqual({
     channel_id: 7,
-    model: 'claude-opus-5-5',
-    full: true,
+    models: ['claude-opus-5-5'],
+    options: DEFAULT_OPTIONS,
+    official_key: '',
+    official_base_url: '',
   })
   // Any other Accept would let the gateway's gzip hold the events back.
   expect(new Headers(init?.headers).get('Accept')).toBe('text/event-stream')
 
+  stream.send({
+    type: 'start',
+    model: 'claude-opus-5-5',
+    checks: [{ id: 'injection' }, { id: 'sig_fresh' }],
+  })
   stream.send({ type: 'running', id: 'injection' })
   stream.send({ type: 'check', check: injection })
   const results = await screen.findAllByText('Hidden prompt found')
@@ -191,6 +207,9 @@ test('tests the linked channel, shows results as they arrive and keeps the verdi
 
   await user.click(results[0])
   const sheet = await screen.findByRole('dialog')
+  expect(within(sheet).getByText('Tokens of a one-word request')).toBeVisible()
+  expect(within(sheet).getByText('≤ 12')).toBeVisible()
+  expect(within(sheet).getByText('1184')).toBeVisible()
   expect(within(sheet).getByText('one-word prompt')).toBeVisible()
   expect(within(sheet).getByText(/隐藏提示词/)).toBeVisible()
   await user.keyboard('{Escape}')
@@ -216,10 +235,15 @@ test('Stop ends the request, keeps what is known and reports no error', async ()
   stream.send({ type: 'check', check: injection })
   await screen.findAllByText('Hidden prompt found')
 
-  await user.click(screen.getByRole('button', { name: 'Stop' }))
+  const stop = screen.getByRole('button', { name: 'Stop' })
+  await user.click(stop)
 
   expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true)
   expect(await screen.findByText('The test was stopped')).toBeVisible()
+  // Browsers submit the form when the clicked element becomes its submit
+  // button, which would start the test again. jsdom does not.
+  expect(screen.getByRole('button', { name: 'Start test' })).not.toBe(stop)
+  expect(fetchMock).toHaveBeenCalledOnce()
   expect(screen.getAllByText('Hidden prompt found')[0]).toBeVisible()
   expect(handleServerError).not.toHaveBeenCalled()
 })
@@ -260,7 +284,9 @@ test('a custom endpoint is tested with its own key, which is not stored', async 
   const stream = openStream()
   const user = renderPage()
   await user.click(await screen.findByRole('tab', { name: 'Custom endpoint' }))
-  await user.click(screen.getByRole('tab', { name: 'Quick scan' }))
+  await user.click(
+    screen.getByRole('radio', { name: /Quick intelligence test/ })
+  )
   await user.type(
     screen.getByLabelText('Base URL'),
     'https://relay.example.com'
@@ -273,14 +299,71 @@ test('a custom endpoint is tested with its own key, which is not stored', async 
   expect(JSON.parse(String(init?.body))).toEqual({
     base_url: 'https://relay.example.com',
     key: 'sk-private',
-    model: 'claude-opus-5-5',
-    full: false,
+    proxy: '',
+    models: [],
+    options: {
+      ...DEFAULT_OPTIONS,
+      fingerprint: false,
+      audit: false,
+      cache: false,
+      media: false,
+      all_models: false,
+    },
+    official_key: '',
+    official_base_url: '',
   })
 
   stream.send({ type: 'done', report })
   stream.close()
   await screen.findByText('High risk, not recommended')
   expect(JSON.stringify(localStorage)).not.toContain('sk-private')
+})
+
+test('a key field is never taken for a login and filled in', async () => {
+  const user = renderPage()
+  await user.click(await screen.findByRole('tab', { name: 'Custom endpoint' }))
+
+  // A password input would make the browser offer the console's own login.
+  const key = screen.getByLabelText('API Key')
+  expect(key).not.toHaveAttribute('type', 'password')
+  expect(key).toHaveAttribute('autocomplete', 'off')
+  expect(screen.getByLabelText('Base URL')).toHaveAttribute(
+    'autocomplete',
+    'off'
+  )
+})
+
+test('the settings decide which checks run', async () => {
+  openStream()
+  const user = renderPage()
+  await user.click(
+    await screen.findByRole('radio', { name: /Deep protocol audit/ })
+  )
+  expect(screen.getByRole('button', { name: /Beta matrix/ })).toBeVisible()
+
+  await user.click(
+    screen.getByRole('button', { name: /Advanced settings and single tests/ })
+  )
+  await user.click(screen.getByRole('switch', { name: /^Images and PDF/ }))
+  await user.selectOptions(screen.getByLabelText('Reasoning effort'), 'max')
+  await user.selectOptions(
+    screen.getByLabelText('Acceptance profile'),
+    'official'
+  )
+  expect(
+    screen.queryByRole('button', { name: /PDF reading/ })
+  ).not.toBeInTheDocument()
+  await start(user)
+
+  const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body))
+  expect(body.options).toEqual({
+    ...DEFAULT_OPTIONS,
+    strict: true,
+    security: true,
+    media: false,
+    effort: 'max',
+    profile: 'official',
+  })
 })
 
 test('an admin without the sensitive-write permission cannot test a custom endpoint', async () => {
@@ -298,4 +381,43 @@ test('an admin without the sensitive-write permission cannot test a custom endpo
   expect(
     screen.queryByRole('tab', { name: 'Custom endpoint' })
   ).not.toBeInTheDocument()
+})
+
+test('pasted signatures are decoded without testing an upstream', async () => {
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: [
+        {
+          digest: 'a1b2c3d4e5f6',
+          preview: 'EqQB',
+          characters: 8,
+          bytes: 6,
+          format: 'invalid',
+          sealed: 0,
+          entropy: 0,
+          repeated: true,
+          fields: [],
+        },
+      ],
+    },
+  })
+  const user = renderPage()
+  await user.click(
+    await screen.findByRole('button', { name: 'Decode signatures offline' })
+  )
+  const dialog = await screen.findByRole('dialog')
+  await user.type(
+    within(dialog).getByLabelText('Reply or signature'),
+    'EqQB EqQB'
+  )
+  await user.click(within(dialog).getByRole('button', { name: 'Decode' }))
+
+  expect(await within(dialog).findByText('Reused signature')).toBeVisible()
+  expect(within(dialog).getByText('Bad signature')).toBeVisible()
+  expect(within(dialog).getByText('a1b2c3d4e5f6')).toBeVisible()
+  expect(post).toHaveBeenCalledWith('/api/channel/quality/signature', {
+    text: 'EqQB EqQB',
+  })
+  expect(fetchMock).not.toHaveBeenCalled()
 })

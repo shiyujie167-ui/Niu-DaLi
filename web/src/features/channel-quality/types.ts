@@ -26,35 +26,73 @@ export type DomainId =
   | 'authenticity'
   | 'signature'
   | 'billing'
-  | 'tooling'
+  | 'capability'
+  | 'strict'
+  | 'security'
   | 'intelligence'
 
 export type CheckId =
   | 'connect'
   | 'stream'
+  | 'params'
   | 'models'
   | 'injection'
   | 'shell'
+  | 'system'
   | 'origin'
   | 'sig_fresh'
   | 'sig_verify'
   | 'sig_binding'
+  | 'sig_official'
   | 'tokenizer'
-  | 'cache'
   | 'usage'
+  | 'cache'
+  | 'cache_1h'
+  | 'image_billing'
   | 'tools'
-  | 'system'
-  | 'params'
-  | 'iq'
   | 'context'
+  | 'vision'
+  | 'pdf'
+  | 'agent'
+  | 'errors'
+  | 'identity'
+  | 'betas'
+  | 'bad_image'
+  | 'drift'
+  | 'indirect'
+  | 'obfuscation'
+  | 'compaction'
+  | 'iq'
+  | 'pelican'
   | 'perf'
 
 export type Level =
   | 'genuine'
+  | 'strong'
   | 'doubtful'
   | 'risky'
   | 'insufficient'
   | 'unreachable'
+
+/** The switches that choose which groups of checks run. */
+export interface QualitySwitches {
+  fingerprint: boolean
+  audit: boolean
+  strict: boolean
+  security: boolean
+  compaction: boolean
+  cache: boolean
+  media: boolean
+  iq: boolean
+  every_pelican: boolean
+  all_models: boolean
+}
+
+export interface QualityOptions extends QualitySwitches {
+  effort: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+  profile: 'relay' | 'official'
+  concurrency: number
+}
 
 /** Text written by the backend: an English locale key and its values. */
 export interface BackendMessage {
@@ -74,17 +112,64 @@ export interface Exchange {
   latency_ms: number
 }
 
+/** One condition of a check. Its name is a locale key or a protocol value. */
+export interface CheckItem {
+  name: string
+  status: CheckStatus
+  expected?: string
+  actual?: string
+}
+
 export interface QualityCheck {
   id: CheckId
   domain: DomainId
   weight: number
   status: CheckStatus
   summary?: BackendMessage
+  items?: CheckItem[]
   metrics?: Record<string, unknown>
   evidence?: Exchange[]
 }
 
+export interface ThinkingSignature {
+  digest: string
+  preview: string
+  characters: number
+  bytes: number
+  format: 'native' | 'protobuf' | 'opaque' | 'invalid'
+  model?: string
+  signed_at?: number
+  sealed: number
+  entropy: number
+  repeated: boolean
+  fields: { path: string; kind: string; size: number; value?: string }[]
+}
+
+export type SignatureState =
+  | 'fresh'
+  | 'unproven'
+  | 'reused'
+  | 'bad'
+  | 'missing'
+  | 'unknown'
+
+export interface SignatureSample {
+  name: string
+  state: SignatureState
+  reason: string
+  retried?: boolean
+  signature?: ThinkingSignature
+}
+
+export interface Forgery {
+  name: string
+  outcome: 'refused' | 'stripped' | 'accepted' | 'unknown'
+  status: number
+  input_tokens?: number
+}
+
 export interface IQItem {
+  dimension: string
   name: string
   expected: string
   stated: string
@@ -92,17 +177,36 @@ export interface IQItem {
   answered: boolean
 }
 
+export interface Pelican {
+  model: string
+  svg?: string
+  score: number
+  error?: string
+}
+
+export interface DriftTurn {
+  model: string
+  platform: string
+  input_tokens: number
+  latency_ms: number
+  correct: boolean
+}
+
 export interface ModelResult {
   model: string
+  status: CheckStatus
   available: boolean
   returned?: string
   latency_ms: number
+  input_tokens?: number
+  signature: CheckStatus
+  reasoning: CheckStatus
   error?: string
 }
 
 export interface QualityReport {
   model: string
-  full: boolean
+  options: QualityOptions
   started_at: number
   finished_at: number
   level: Level
@@ -129,22 +233,31 @@ export interface QualityReport {
 }
 
 export type QualityEvent =
-  | { type: 'start' }
+  | { type: 'start'; model: string; checks: Pick<QualityCheck, 'id'>[] }
   | { type: 'running'; id: CheckId }
   | { type: 'check'; check: QualityCheck }
   | { type: 'done'; report: QualityReport }
 
-export type QualityTarget = { name: string; model: string; full: boolean } & (
+export type QualityTarget = {
+  name: string
+  /** Empty for a custom endpoint that is asked for its own models. */
+  models: string[]
+  options: QualityOptions
+  officialKey: string
+  officialBaseUrl: string
+} & (
   | { kind: 'channel'; channelId: number }
-  | { kind: 'custom'; baseUrl: string; key: string }
+  | { kind: 'custom'; baseUrl: string; key: string; proxy: string }
 )
 
 export type QualityPhase = 'idle' | 'running' | 'done' | 'stopped'
 
 export interface QualityState {
   phase: QualityPhase
-  /** What is tested. Never holds the key. */
+  /** What is tested. Never holds a key. */
   subject: { name: string; model: string; channelId?: number } | null
+  /** The checks of this run, in display order. */
+  plan: CheckId[]
   running: CheckId[]
   checks: Partial<Record<CheckId, QualityCheck>>
   report: QualityReport | null

@@ -16,10 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { getFreshAuthHeaders } from '@/lib/api'
-import { createServerError } from '@/lib/server-error-message'
+import { api, getFreshAuthHeaders } from '@/lib/api'
+import {
+  createServerError,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 
-import type { QualityEvent, QualityTarget } from './types'
+import type { QualityEvent, QualityTarget, ThinkingSignature } from './types'
 
 /**
  * Test a target and report each event as it arrives. Resolves when the server
@@ -29,14 +32,20 @@ export async function runQualityTest(
   target: QualityTarget,
   options: { signal: AbortSignal; onEvent: (event: QualityEvent) => void }
 ): Promise<void> {
+  const settings = {
+    models: target.models,
+    options: target.options,
+    official_key: target.officialKey,
+    official_base_url: target.officialBaseUrl,
+  }
   const body =
     target.kind === 'channel'
-      ? { channel_id: target.channelId, model: target.model, full: target.full }
+      ? { channel_id: target.channelId, ...settings }
       : {
           base_url: target.baseUrl,
           key: target.key,
-          model: target.model,
-          full: target.full,
+          proxy: target.proxy,
+          ...settings,
         }
   const response = await fetch(`/api/channel/quality/${target.kind}`, {
     method: 'POST',
@@ -78,4 +87,15 @@ export async function runQualityTest(
     if (done) break
   }
   if (!finished) throw createServerError(null)
+}
+
+/** Read the signatures in pasted text. Nothing is sent to an upstream. */
+export async function decodeSignatures(
+  text: string
+): Promise<ThinkingSignature[]> {
+  const response = await api.post<{ data?: ThinkingSignature[] }>(
+    '/api/channel/quality/signature',
+    { text }
+  )
+  return requireServerSuccess(response.data).data ?? []
 }

@@ -26,6 +26,8 @@ import { cn } from '@/lib/utils'
 import { TONE_STYLES, STATE_META, VERDICTS } from '../constants'
 import type { CheckState, QualityPhase, QualityState } from '../types'
 import { StatePill } from './check-state'
+import { AnimatedNumber, Pop } from './motion-primitives'
+import { StatTile } from './stat-tile'
 
 /** What a verdict shows until the report decides it. */
 const UNDECIDED: Record<QualityPhase, CheckState> = {
@@ -61,61 +63,59 @@ export function CoreVerdicts(props: { state: QualityState }) {
   ]
 
   return (
-    <Card>
+    <Card className='xl:sticky xl:top-0'>
       <CardHeader>
         <CardTitle>{t('Verdicts and performance')}</CardTitle>
       </CardHeader>
-      <CardContent className='flex flex-1 flex-col gap-4'>
-        <ul className='flex flex-1 flex-col divide-y'>
-          {VERDICTS.map((verdict) => {
+      <CardContent className='flex flex-col gap-4'>
+        <ul className='divide-y'>
+          {VERDICTS.map((verdict, index) => {
             const state = report?.verdicts[verdict.id] ?? UNDECIDED[phase]
+            const tone = TONE_STYLES[STATE_META[state].tone]
             const Icon = verdict.icon
-            const value =
-              state in verdict.values
-                ? t(verdict.values[state as keyof typeof verdict.values])
-                : undefined
             return (
-              <li
-                key={verdict.id}
-                className='flex flex-1 items-center gap-3 py-2.5'
-              >
-                <Icon
-                  aria-hidden='true'
+              <li key={verdict.id} className='flex items-center gap-3 py-3'>
+                <Pop
+                  key={state}
+                  delay={index * 0.12}
                   className={cn(
-                    'size-4',
-                    TONE_STYLES[STATE_META[state].tone].text
+                    'flex size-9 items-center justify-center rounded-lg',
+                    tone.soft
                   )}
-                />
+                >
+                  <Icon aria-hidden='true' className='size-4.5' />
+                </Pop>
                 <span className='flex-1 font-medium'>
                   {t(verdict.labelKey)}
                 </span>
-                <StatePill state={state} label={value} />
+                <StatePill
+                  state={state}
+                  label={
+                    report
+                      ? t(verdict.values[report.verdicts[verdict.id]])
+                      : undefined
+                  }
+                />
               </li>
             )
           })}
         </ul>
-        <dl className='grid grid-cols-2 gap-2.5'>
+        <div className='grid grid-cols-2 gap-2.5'>
           {metrics.map((metric) => (
-            <div
+            <StatTile
               key={metric.label}
-              className='bg-muted/50 rounded-lg px-3 py-2.5'
+              label={metric.label}
+              unit={metric.unit}
             >
-              <dt className='text-muted-foreground truncate text-xs'>
-                {metric.label}
-              </dt>
-              <dd className='mt-0.5 text-lg font-semibold tabular-nums'>
-                {metric.value == null
-                  ? '–'
-                  : formatNumber(metric.value, locale)}
-                {metric.value != null && (
-                  <span className='text-muted-foreground ms-1 text-xs font-normal'>
-                    {metric.unit}
-                  </span>
-                )}
-              </dd>
-            </div>
+              {metric.value == null ? undefined : (
+                <AnimatedNumber
+                  value={metric.value}
+                  format={(value) => formatNumber(value, locale)}
+                />
+              )}
+            </StatTile>
           ))}
-        </dl>
+        </div>
       </CardContent>
     </Card>
   )

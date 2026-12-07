@@ -19,39 +19,91 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 
-import type { ModelResult } from '../types'
+import { STATE_META } from '../constants'
+import type { CheckStatus, ModelResult } from '../types'
 import { StateIcon } from './check-state'
+import { Rise } from './motion-primitives'
 
-export function ModelPanel(props: { models: ModelResult[] | undefined }) {
+function StatusCell(props: { status: CheckStatus }) {
   const { t } = useTranslation()
+  return (
+    <TableCell>
+      <StateIcon state={props.status} />
+      <span className='sr-only'>{t(STATE_META[props.status].labelKey)}</span>
+    </TableCell>
+  )
+}
+
+/** The short audit of every model. */
+export function ModelPanel(props: { models: ModelResult[] | undefined }) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   if (!props.models || props.models.length === 0) return null
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{t('Model availability')}</CardTitle>
-      </CardHeader>
-      <CardContent>
-        <ul className='divide-y'>
-          {props.models.map((result) => (
-            <li
-              key={result.model}
-              className='flex items-center gap-2.5 py-2 first:pt-0 last:pb-0'
-            >
-              <StateIcon state={result.available ? 'pass' : 'fail'} />
-              <span className='min-w-0 flex-1 truncate font-mono text-xs'>
-                {result.model}
-              </span>
-              <span
-                title={result.error}
-                className='text-muted-foreground max-w-[50%] truncate text-xs tabular-nums'
-              >
-                {result.available ? `${result.latency_ms} ms` : result.error}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </CardContent>
-    </Card>
+    <Rise>
+      <Card className='h-full'>
+        <CardHeader>
+          <CardTitle>{t('Model availability')}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t('Model')}</TableHead>
+                <TableHead className='text-end'>{t('Latency')}</TableHead>
+                <TableHead className='text-end'>{t('Input tokens')}</TableHead>
+                <TableHead>{t('Signature')}</TableHead>
+                <TableHead>{t('Reasoning')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {props.models.map((result) => (
+                <TableRow key={result.model}>
+                  <TableCell>
+                    <span className='flex items-center gap-2'>
+                      <StateIcon state={result.status} />
+                      <span className='min-w-0'>
+                        <code className='block text-xs'>{result.model}</code>
+                        <span
+                          title={result.error}
+                          className='text-muted-foreground block max-w-64 truncate text-xs'
+                        >
+                          {result.error ||
+                            (result.returned !== result.model &&
+                              `→ ${result.returned}`)}
+                        </span>
+                      </span>
+                    </span>
+                  </TableCell>
+                  <TableCell className='text-end text-xs tabular-nums'>
+                    {result.available
+                      ? `${formatNumber(result.latency_ms, locale)} ms`
+                      : '–'}
+                  </TableCell>
+                  <TableCell className='text-end text-xs tabular-nums'>
+                    {result.input_tokens
+                      ? formatNumber(result.input_tokens, locale)
+                      : '–'}
+                  </TableCell>
+                  <StatusCell status={result.signature} />
+                  <StatusCell status={result.reasoning} />
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+    </Rise>
   )
 }

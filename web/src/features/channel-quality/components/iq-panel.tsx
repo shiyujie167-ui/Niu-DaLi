@@ -25,9 +25,14 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import { cn } from '@/lib/utils'
 
+import { STATE_META, TONE_STYLES } from '../constants'
+import { dimensionsOf } from '../lib/radar'
 import type { CheckState, IQItem, QualityCheck } from '../types'
 import { StateIcon } from './check-state'
+import { IQRadar } from './iq-radar'
+import { Rise } from './motion-primitives'
 
 function itemState(item: IQItem): CheckState {
   if (!item.answered) return 'unknown'
@@ -36,37 +41,58 @@ function itemState(item: IQItem): CheckState {
 
 export function IQPanel(props: { check: QualityCheck | undefined }) {
   const { t } = useTranslation()
-  const items = (props.check?.metrics?.items ?? []) as IQItem[]
-  if (items.length === 0) return null
+  const { check } = props
+  const items = (check?.metrics?.items ?? []) as IQItem[]
+  if (!check || items.length === 0) return null
+  const dimensions = dimensionsOf(items)
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{t('Reasoning test')}</CardTitle>
-        <CardDescription>
-          {t('New numbers every time, graded by the gateway.')}
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <ul className='divide-y'>
-          {items.map((item) => (
-            <li
-              key={item.name}
-              className='flex items-center gap-2.5 py-2 first:pt-0 last:pb-0'
-            >
-              <StateIcon state={itemState(item)} />
-              <span className='min-w-0 flex-1 truncate'>{t(item.name)}</span>
-              <span className='text-muted-foreground max-w-[55%] truncate font-mono text-xs'>
-                {item.correct || !item.answered
-                  ? item.expected
-                  : t('{{stated}}, correct: {{expected}}', {
-                      stated: item.stated || '–',
-                      expected: item.expected,
-                    })}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </CardContent>
-    </Card>
+    <Rise>
+      <Card
+        className={cn(
+          'h-full',
+          TONE_STYLES[STATE_META[check.status].tone].variable
+        )}
+      >
+        <CardHeader>
+          <CardTitle>{t('Reasoning test')}</CardTitle>
+          <CardDescription>
+            {t('New numbers every time, graded by the gateway.')}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className='flex flex-col gap-4'>
+          <IQRadar dimensions={dimensions} />
+          <div className='grid gap-x-6 gap-y-3 sm:grid-cols-2'>
+            {dimensions.map((dimension) => (
+              <div key={dimension.name}>
+                <h4 className='text-muted-foreground text-xs font-medium'>
+                  {t(dimension.name)}
+                </h4>
+                <ul>
+                  {dimension.items.map((item) => (
+                    <li
+                      key={item.name}
+                      className='flex items-start gap-2 py-1 text-sm'
+                    >
+                      <StateIcon state={itemState(item)} className='mt-0.5' />
+                      <span className='min-w-0 flex-1'>
+                        <span className='block truncate'>{t(item.name)}</span>
+                        {item.answered && !item.correct && (
+                          <span className='text-muted-foreground block font-mono text-xs break-all'>
+                            {t('{{stated}}, correct: {{expected}}', {
+                              stated: item.stated || '–',
+                              expected: item.expected,
+                            })}
+                          </span>
+                        )}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </CardContent>
+      </Card>
+    </Rise>
   )
 }

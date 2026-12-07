@@ -46,13 +46,18 @@ h2{margin:0 0 8px;font-size:15px}
 ul{margin:0;padding:0;list-style:none}
 li{padding:8px 0;border-top:1px solid var(--line)}
 .row{display:flex;align-items:center;gap:8px}
-.row i{flex:none;width:8px;height:8px;border-radius:3px;background:var(--tone)}
+.dot{display:inline-block;flex:none;width:8px;height:8px;border-radius:3px;background:var(--tone)}
 .row strong{flex:1;font-weight:600}
-.row em{font-style:normal;font-size:12px;color:var(--tone)}
+em{font-style:normal;font-size:12px;color:var(--tone)}
 li p{margin:2px 0 0 16px;font-size:12.5px;color:var(--muted);overflow-wrap:anywhere}
 details{margin:6px 0 0 16px;font-size:12px}
 summary{cursor:pointer;color:var(--muted)}
 pre{max-height:360px;overflow:auto;padding:10px;border-radius:8px;background:var(--bg);white-space:pre-wrap;overflow-wrap:anywhere}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
-td{padding:6px 8px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+td,th{padding:6px 8px;border-top:1px solid var(--line);overflow-wrap:anywhere;text-align:start;vertical-align:top}
+th{font-size:12px;font-weight:400;color:var(--muted)}
+td:first-child{width:24px}
+figure{margin:0;overflow:hidden;border:1px solid var(--line);border-radius:8px;break-inside:avoid}
+figure img{display:block;width:100%;aspect-ratio:4/3;object-fit:contain;background:#fff}
+figcaption{padding:6px 10px;font-size:12px;color:var(--muted)}
 `

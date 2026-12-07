@@ -16,102 +16,134 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { ChevronRight } from 'lucide-react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 
-import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { IconBadge } from '@/components/ui/icon-badge'
+import { MOTION_TRANSITION } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 
-import { DOMAINS, STATE_META, TONE_STYLES } from '../constants'
-import { checkState, countStates } from '../lib/quality-state'
+import { STATE_META, TONE_STYLES } from '../constants'
+import { DOMAINS } from '../lib/catalog'
+import { checkState, countStates, worstState } from '../lib/quality-state'
 import type { CheckId, QualityState } from '../types'
-import { StateIcon } from './check-state'
+import { CheckRow } from './check-row'
 
+/** The checks of this run by domain, or of the run the settings describe. */
 export function DomainMatrix(props: {
   state: QualityState
   onSelect: (id: CheckId) => void
 }) {
   const { t } = useTranslation()
+  const reduced = useReducedMotion()
+  const domains = DOMAINS.map((domain) => ({
+    ...domain,
+    checks: domain.checks.filter((check) =>
+      props.state.plan.includes(check.id)
+    ),
+  })).filter((domain) => domain.checks.length > 0)
+
   return (
     <div className='grid gap-4 md:grid-cols-2 xl:grid-cols-3'>
-      {DOMAINS.map((domain) => {
-        const Icon = domain.icon
-        const ids = domain.checks.map((check) => check.id)
-        const counts = countStates(props.state, ids)
-        return (
-          <Card key={domain.id} size='sm'>
-            <CardContent className='flex flex-col gap-2'>
-              <div className='flex items-center gap-2.5 px-1'>
-                <IconBadge size='sm'>
-                  <Icon aria-hidden='true' />
-                </IconBadge>
-                <h3 className='min-w-0 flex-1 truncate font-medium'>
-                  {t(domain.labelKey)}
-                </h3>
-                <span
-                  className='flex gap-1'
-                  role='img'
-                  aria-label={t(
-                    '{{pass}} passed, {{warn}} warnings, {{fail}} failed',
-                    { pass: counts.pass, warn: counts.warn, fail: counts.fail }
-                  )}
-                >
-                  {ids.map((id) => {
-                    const state = checkState(props.state, id)
-                    return (
-                      <span
-                        key={id}
-                        className={cn(
-                          'size-2.5 rounded-[3px]',
-                          TONE_STYLES[STATE_META[state].tone].solid,
-                          state === 'pending' && 'opacity-30',
-                          state === 'running' &&
-                            'animate-pulse motion-reduce:animate-none'
-                        )}
-                      />
-                    )
-                  })}
-                </span>
-              </div>
-              {domain.checks.map((check) => {
-                const result = props.state.checks[check.id]
-                return (
-                  <Button
-                    key={check.id}
-                    variant='ghost'
-                    disabled={!result}
-                    onClick={() => props.onSelect(check.id)}
-                    className='h-auto justify-start gap-2.5 px-1 py-1.5 text-start whitespace-normal disabled:opacity-100'
-                  >
-                    <StateIcon
-                      state={checkState(props.state, check.id)}
-                      className='mt-0.5 self-start'
-                    />
-                    <span className='min-w-0 flex-1'>
-                      <span className='block truncate'>
-                        {t(check.labelKey)}
-                      </span>
-                      {result?.summary && (
-                        <span className='text-muted-foreground mt-0.5 line-clamp-2 text-xs leading-relaxed font-normal'>
-                          {t(result.summary.key, result.summary.params)}
-                        </span>
+      <AnimatePresence initial={!reduced}>
+        {domains.map((domain, index) => {
+          const Icon = domain.icon
+          const ids = domain.checks.map((check) => check.id)
+          const states = ids.map((id) => checkState(props.state, id))
+          const counts = countStates(props.state, ids)
+          const open = counts.pending + counts.running
+          return (
+            <motion.div
+              key={domain.id}
+              layout={reduced ? false : 'position'}
+              initial={reduced ? false : { opacity: 0, y: 16, scale: 0.97 }}
+              animate={{
+                opacity: 1,
+                y: 0,
+                scale: 1,
+                transition: { ...MOTION_TRANSITION.slow, delay: index * 0.05 },
+              }}
+              exit={reduced ? undefined : { opacity: 0, scale: 0.95 }}
+              transition={MOTION_TRANSITION.slow}
+            >
+              <Card
+                size='sm'
+                className={cn(
+                  'relative h-full',
+                  TONE_STYLES[STATE_META[worstState(states)].tone].variable
+                )}
+              >
+                <motion.div
+                  aria-hidden='true'
+                  className='absolute inset-x-0 top-0 h-0.5 origin-left bg-(--tone)'
+                  initial={false}
+                  animate={{ scaleX: 1 - open / ids.length }}
+                  transition={
+                    reduced ? MOTION_TRANSITION.none : MOTION_TRANSITION.slow
+                  }
+                />
+                <CardContent className='flex flex-col gap-2'>
+                  <div className='flex items-center gap-2.5 px-1'>
+                    <IconBadge size='sm'>
+                      <Icon aria-hidden='true' />
+                    </IconBadge>
+                    <h3 className='min-w-0 flex-1 truncate font-medium'>
+                      {t(domain.labelKey)}
+                    </h3>
+                    <span
+                      className='flex gap-1'
+                      role='img'
+                      aria-label={t(
+                        '{{pass}} passed, {{warn}} warnings, {{fail}} failed',
+                        {
+                          pass: counts.pass,
+                          warn: counts.warn,
+                          fail: counts.fail,
+                        }
                       )}
+                    >
+                      {states.map((state, position) => (
+                        <span
+                          key={ids[position]}
+                          className={cn(
+                            'size-2.5 rounded-[3px] transition-colors duration-500',
+                            TONE_STYLES[STATE_META[state].tone].solid,
+                            state === 'pending' && 'opacity-30',
+                            state === 'running' &&
+                              'animate-pulse motion-reduce:animate-none'
+                          )}
+                        />
+                      ))}
                     </span>
-                    {result && (
-                      <ChevronRight
-                        aria-hidden='true'
-                        className='text-muted-foreground'
-                      />
-                    )}
-                  </Button>
-                )
-              })}
-            </CardContent>
-          </Card>
-        )
-      })}
+                  </div>
+                  <div>
+                    <AnimatePresence initial={false}>
+                      {ids.map((id, position) => (
+                        <motion.div
+                          key={id}
+                          className='overflow-hidden'
+                          initial={reduced ? false : { opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: 'auto' }}
+                          exit={reduced ? undefined : { opacity: 0, height: 0 }}
+                          transition={MOTION_TRANSITION.default}
+                        >
+                          <CheckRow
+                            id={id}
+                            state={states[position]}
+                            result={props.state.checks[id]}
+                            onSelect={props.onSelect}
+                          />
+                        </motion.div>
+                      ))}
+                    </AnimatePresence>
+                  </div>
+                </CardContent>
+              </Card>
+            </motion.div>
+          )
+        })}
+      </AnimatePresence>
     </div>
   )
 }

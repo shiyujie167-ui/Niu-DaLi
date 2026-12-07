@@ -38,9 +38,10 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 
-import { CHECK_LABEL_KEYS } from '../constants'
+import { CHECK_LABEL_KEYS } from '../lib/catalog'
 import type { Exchange, QualityCheck } from '../types'
 import { StatePill } from './check-state'
+import { ConditionList } from './condition-list'
 
 function JsonBlock(props: { title: string; value: unknown }) {
   const text =
@@ -124,6 +125,7 @@ export function EvidenceSheet(props: {
               </SheetDescription>
             </SheetHeader>
             <div className={sideDrawerFormClassName('gap-3')}>
+              {check.items && <ConditionList items={check.items} />}
               {check.metrics && (
                 <JsonBlock title={t('Measurements')} value={check.metrics} />
               )}
