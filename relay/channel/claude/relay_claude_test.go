@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/tokenkit"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -121,6 +122,37 @@ func TestClaudeStreamHandlerEndsAtMessageStop(t *testing.T) {
 
 	_, err = fmt.Fprint(pw, "data: {\"type\":\"ping\"}\n\n")
 	require.ErrorIs(t, err, io.ErrClosedPipe, "the upstream body should be closed once message_stop is relayed")
+}
+
+// A retry writes into the same client response, so it is only allowed while the
+// client has not received any event of the failed attempt.
+func TestClaudeStreamErrorRetriesOnlyBeforeFirstEvent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	const upstreamError = "data: {\"type\":\"error\",\"error\":{\"type\":\"stream_protocol_error\",\"message\":\"upstream stream ended\"}}\n\n"
+	for _, tc := range []struct {
+		name, body, wantAction string
+	}{
+		{name: "error is the first event", body: upstreamError, wantAction: "retry"},
+		{name: "error follows message_start", body: "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n" + upstreamError, wantAction: "stop"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info := &relaycommon.RelayInfo{
+				RelayFormat: types.RelayFormatClaude,
+				DisablePing: true,
+				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-opus-5-5"},
+			}
+
+			_, apiErr := ClaudeStreamHandler(c, &http.Response{Body: io.NopCloser(strings.NewReader(tc.body))}, info)
+			require.NotNil(t, apiErr)
+			assert.Equal(t, tc.wantAction, service.DecideRelayRetry(c, apiErr, 1).Action)
+		})
+	}
 }
 
 // A channel param override can make the upstream stream for a client that asked

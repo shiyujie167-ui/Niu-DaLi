@@ -248,6 +248,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 
 	dataChan := make(chan string, 10)
 	sr := newStreamResult(info.StreamStatus)
+	eventHandled := false
 
 	wg.Add(1)
 	gopool.Go(func() {
@@ -269,6 +270,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			if sr.IsStopped() {
 				return
 			}
+			eventHandled = true
 		}
 	})
 
@@ -353,6 +355,10 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	}
 
 	cleanup()
+	// Keepalive pings alone also count as written, so both are required.
+	if eventHandled && c.Writer.Written() {
+		common.SetContextKey(c, constant.ContextKeyStreamStarted, true)
+	}
 	// All stream goroutines have joined. Done from a successfully delivered
 	// protocol completion can now correct a cancellation that won while its
 	// callback was still running. Bare EOF and failed writes never qualify.
