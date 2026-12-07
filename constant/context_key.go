@@ -84,6 +84,9 @@ const (
 	ContextKeyLanguage             ContextKey = "language"
 	ContextKeyIsStream             ContextKey = "is_stream"
 	ContextKeyResponseStreamStatus ContextKey = "response_stream_status"
+	// ContextKeyStreamStarted marks that the client already received part of a
+	// streamed reply. Another attempt would append a second reply to it.
+	ContextKeyStreamStarted ContextKey = "stream_started"
 	// ContextKeyConsumeLog holds the *model.RecordConsumeLogParams of the
 	// request's last consume log, which request plugin report hooks read.
 	ContextKeyConsumeLog ContextKey = "consume_log"
