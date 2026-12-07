@@ -1,0 +1,23 @@
+# 备用实例 app-spare：发布时顶替 app 接流量，平时不存在。
+#
+# 由 ops/lib/release.sh 叠加在生产 compose 上使用，不要单独运行。
+# 配置全部继承生产 compose 的 app，只改下面几项。
+# profiles 保证手工执行 `docker compose up -d` 时不会带起它。
+services:
+  app-spare:
+    extends:
+      file: ${APP_COMPOSE_FILE:?由 ops/lib/release.sh 传入}
+      service: app
+    profiles: [spare]
+    # 宿主机端口被 app 占着；备用实例只经 Caddy 访问。
+    ports: !reset []
+    environment:
+      NODE_NAME: app-spare
+      SHUTDOWN_TIMEOUT_SECONDS: "${DRAIN_SECONDS:?由 ops/lib/release.sh 传入}"
+      # 两个实例会同时连数据库，加起来不能超过 PostgreSQL 的 max_connections。
+      SQL_MAX_OPEN_CONNS: "30"
+      SQL_MAX_IDLE_CONNS: "10"
+    networks:
+      frontend:
+        # 必须固定：动态分配可能抢走 app 或 caddy 的固定地址，让它们起不来。
+        ipv4_address: ${SPARE_FRONTEND_IP:?在 ops.env 里设置}

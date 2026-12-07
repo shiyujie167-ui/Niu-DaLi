@@ -2,7 +2,7 @@
 
 本目录是「GitHub Actions 构建镜像 → 推 GHCR → 生产服务器只拉取」方案的服务器侧脚本。
 镜像由 CI 构建并推送到 GHCR（**public**），生产服务器**零 GitHub 凭据**（无需 `docker login`），
-只做 `docker pull` + 重建 `app` 容器（compose project `newapi-prod`）。
+只做 `docker pull` + 换掉 `app` 容器（compose project `newapi-prod`），换的过程不中断服务。
 
 > 所有脚本：`#!/usr/bin/env bash` + `set -euo pipefail`；均支持 `--help`；
 > 环境不符时**大声失败并给出可执行的修复指引**，绝不静默继续。
@@ -15,8 +15,10 @@
 | --- | --- | --- |
 | `lib/common.sh` | 被 source | 共用库：日志、环境载入、镜像引用解析、发布锁、compose 封装、环境校验 |
 | `pull-image.sh` | `pull-image.sh <sha\|image-ref> [--record]` | 从 GHCR 拉取镜像（linux/amd64），可选记录到 `pulled.log` |
-| `deploy.sh` | `deploy.sh <sha\|image-ref> [--image-digest <sha256:..>] [--build-local] [--no-backup] [--skip-health]` | **发布核心**：备份 → 拉取 → 原子改 `.env` → 重建 app → 健康检查 → 记录 |
-| `rollback.sh` | `rollback.sh <prev-sha\|image-ref> [--no-backup]` | 回滚到旧镜像（**不回滚数据库**） |
+| `lib/release.sh` | 被 source | `deploy.sh` 与 `rollback.sh` 共用的换版本流程（备用实例顶班） |
+| `compose.spare.yaml` | 由 `lib/release.sh` 叠加使用 | 备用实例 `app-spare` 的定义，继承生产 compose 的 `app` |
+| `deploy.sh` | `deploy.sh <sha\|image-ref> [--image-digest <sha256:..>] [--check] [--drain <秒>] [--stop-first] [--build-local] [--no-backup] [--skip-health]` | **发布核心**：备份 → 拉取 → 备用实例顶班 → 重建 app → 切回 app → 记录 |
+| `rollback.sh` | `rollback.sh <prev-sha\|image-ref> [--check] [--drain <秒>] [--stop-first] [--no-backup]` | 回滚到旧镜像（**不回滚数据库**），流程与发布相同 |
 | `prune-images.sh` | `prune-images.sh [preview\|cleanup] [--apply] [--keep N]` | 安全清理旧镜像（**仅** `$GHCR_PREFIX`，按显式镜像 ID） |
 | `healthcheck.sh` | `healthcheck.sh [local\|public]` | **只读**健康巡检 |
 
@@ -46,6 +48,10 @@
 | `APP_PORT` | `3000` | 应用端口 |
 | `HEALTH_URL_LOCAL` | `http://127.0.0.1:3000/api/status` | 本机健康地址 |
 | `HEALTH_TIMEOUT_SECONDS` | `180` | 健康等待上限 |
+| `SPARE_FRONTEND_IP` | 空（**必填**） | 备用实例在 frontend 网络里的固定地址；必须是该网段内没人用的地址 |
+| `DRAIN_SECONDS` | `900` | 停一个实例前，最多等它把进行中的请求做完多久（`--drain` 可临时改） |
+| `SWITCH_SETTLE_SECONDS` | `5` | 切换流量后，等多久再停旧实例 |
+| `CADDYFILE` | `$COMPOSE_DIR/Caddyfile` | 切换流量时要改的 Caddyfile |
 | `PUBLIC_HEALTH_URL` | 空 | `healthcheck.sh public` 时的对外地址（未设则跳过） |
 | `POSTGRES_CONTAINER` / `REDIS_CONTAINER` / `CADDY_CONTAINER` | `newapi-prod-postgres-1` / `newapi-prod-redis-1` / `newapi-prod-caddy-1` | 巡检用的容器名 |
 
@@ -62,6 +68,7 @@ COMPOSE_PROJECT_NAME=newapi-prod
 LOCK_DIR=/srv/new-api/ops/locks
 RELEASES_DIR=/srv/new-api/releases
 KEEP_IMAGES=3
+SPARE_FRONTEND_IP=<frontend 网段内没人用的地址>
 ```
 
 ---
@@ -72,7 +79,7 @@ KEEP_IMAGES=3
 
 | 锁 | 语义 | 谁持有 |
 | --- | --- | --- |
-| 发布锁 | 序列化「备份→拉取→改 `.env`→重建 app→健康检查」，防止并发发布互相踩踏 | `deploy.sh` / `rollback.sh` 通过 `with_publish_lock`（`flock -x`） |
+| 发布锁 | 序列化「备份→拉取→备用实例顶班→重建 app→切回 app」，防止并发发布互相踩踏 | `deploy.sh` / `rollback.sh` 通过 `with_publish_lock`（`flock -x`） |
 | 构建缓存锁 | 保护 BuildKit 缓存维护（`docker buildx prune`）不与构建/发布竞争 | `build-cache-maintenance.sh`（迁移后本机不再构建，仅保留） |
 | 容量锁 | 保护磁盘清理动作，避免清理与发布窗口重叠 | 容量维护脚本 |
 
@@ -85,8 +92,10 @@ KEEP_IMAGES=3
 ### 发布（唯一发布操作人执行）
 ```sh
 # 1) CI 在 main 上构建并推送 GHCR；从 Actions 的 Job Summary 拿到完整 40 位 sha
-# 2) 服务器执行发布：
+# 2) 在 tmux 里执行（可能要半小时，见下）：
+tmux new -s release
 /srv/new-api/ops/deploy.sh <full-40-sha>
+#    可选：--check                     （先只检查前提，不改任何东西）
 #    可选：--image-digest sha256:...   （比对 digest，防拉错）
 # 3) 查看可回收镜像（先预览，再确认执行）：
 /srv/new-api/ops/prune-images.sh preview
@@ -99,14 +108,44 @@ KEEP_IMAGES=3
 ```sh
 # ⚠️ 先人工核对：旧应用与当前数据库 schema 的兼容性（本脚本不回滚数据库）
 /srv/new-api/ops/rollback.sh <prev-40-sha>
+#    着急时加 --drain 0（不等进行中的请求，它们会断）和 --no-backup（省掉约 1 分钟备份）
+```
+
+### 换版本的过程（备用实例顶班）
+
+平时只有 `app` 一个实例。发布和回滚时：
+
+| 步骤 | 谁在接流量 | 失败会怎样 |
+| --- | --- | --- |
+| ① 用新镜像启动 `app-spare`，等它健康 | `app`（旧版本） | 删掉 `app-spare`，放弃；线上没有动过 |
+| ② Caddy 改指 `app-spare` 并 reload | 切到 `app-spare`（新版本） | 恢复 Caddyfile，删掉 `app-spare`，放弃 |
+| ③ 等 `app` 上的请求做完再停；重建 `app`，等它健康，再改 `.env` | `app-spare`（新版本） | 流量留在 `app-spare`，服务不中断，告警退出 |
+| ④ Caddy 改指回 `app` 并 reload | 切到 `app`（新版本） | 同上 |
+| ⑤ 等 `app-spare` 上的请求做完，删掉它 | `app`（新版本） | 留下一个不接流量的 `app-spare`，下次发布自动清理 |
+
+- ③ 和 ⑤ 各自最多等 `DRAIN_SECONDS`（15 分钟），所有请求做完就立刻往下走。超时仍没做完的请求会被切断。
+- **中途断开、被打断或失败后，重新执行 `deploy.sh` 或 `rollback.sh` 即可接着走完**：脚本会看流量在哪，从那一步继续。
+- 流量还在 `app-spare` 上时，**不要**停它、删它，也不要执行 `docker compose up --remove-orphans`。
+- 换版本期间有几分钟 `127.0.0.1:3000`（`app`）不通，这是正常的；对外流量走 `app-spare`。
+- Caddy reload 会断开 WebSocket 连接（Realtime 接口），普通请求和流式请求不受影响。
+
+### 什么时候用 `--stop-first`
+
+换版本期间新旧两个版本会同时连一个数据库。**新增表、列、索引没有问题**；如果这次发布**改名、删除或修改类型**了
+旧版本还在用的表或列，就要加 `--stop-first`：先停旧版本，再起新版本，服务会中断约 1 分钟。发布前这样核对：
+
+```sh
+git diff <线上sha> <新sha> -- model/
 ```
 
 ### 关键行为
-- 只重建 `app` 一个服务：`docker compose -p newapi-prod up -d --no-deps app`。
+- 只重建 `app`，以及创建、删除备用实例 `app-spare`；都带 `--no-deps`，不动其它服务。
+- 新版本的 `app` 通过健康检查后才改 `.env`，所以 `.env` 里始终是最近一个跑通的版本，发布失败时就是回滚目标。
 - 改 `.env` 前先备份 `.env.bak.<UTC ts>`，再用**临时文件 + `mv` 原子替换**只改 `APP_IMAGE=` 一行。`.env` 位于 `/srv/new-api/production/.env`。
-- 取锁后、备份前完成 `ensure_env_ready`（含 compose project/服务/容器校验，见下）。
-- 失败**不自动回滚**（生产规则：维护失败只告警），打印带回滚命令的明确提示后非零退出。
-- 成功后把 `<UTC> sha=.. ref=.. digest=.. backup=.. prev=..` 追加到 `$RELEASES_DIR/releases.log`。
+- 改 Caddyfile 时只改 `reverse_proxy app:3000` / `reverse_proxy app-spare:3000` 里的服务名，**原地写入**（它是单文件挂载，用 `mv` 换文件容器看不到），改之前的内容留在 `Caddyfile.before-switch`。
+- 取锁后、备份前完成 `ensure_env_ready` 与 `ensure_spare_ready`（见下）。
+- 失败**不自动回滚**（生产规则：维护失败只告警），打印流量在哪和回滚命令后非零退出。
+- 成功后把 `<UTC> sha=.. ref=.. digest=.. backup=.. prev=..` 追加到 `$RELEASES_DIR/releases.log`（回滚为 `rollbacks.log`）。
 
 ### 发布前置校验（`ensure_env_ready`，取锁后、备份前）
 1. `COMPOSE_FILE` 存在且 app 服务的 `image:` 引用 `${APP_IMAGE}`；`/srv/new-api/production/.env` 含 `APP_IMAGE=`。
@@ -115,6 +154,9 @@ KEEP_IMAGES=3
 4. 该容器的 `com.docker.compose.project` 标签**等于** `$COMPOSE_PROJECT_NAME`。
 
 > 这三条（2/3/4）专门把「project 名选错 → 另起一套并行容器」变成**大声失败**：任一项不满足即 `die` 并给出修复指引，**绝不允许改完 `.env` 才发现**。
+
+不带 `--stop-first` 时还有 `ensure_spare_ready`：备用实例的 compose 配置能解析、`SPARE_FRONTEND_IP` 已设置、
+容器里看到的 Caddyfile 与宿主机上的一致、能看出 Caddy 正在把流量交给谁。
 
 ---
 
@@ -163,7 +205,31 @@ docker compose ls        # 必须能看到 project = newapi-prod 的编排
 说明 `ops.env` 路径不对，或现网 compose 仍在用 `build:`。按提示修正后再继续。**不要直接覆盖生产 compose**——
 请先与 `deploy/docker-compose.prod.yml`（参考模板）做 `diff`。
 
-### 5.1 迁移后的一次性回收（构建缓存）
+### 5.1 启用备用实例（一次性）
+
+```sh
+# ① 同步 ops/（新增 lib/release.sh 与 compose.spare.yaml）
+
+# ② 查 frontend 网络里已占用的地址，选一个没人用的写进 ops.env
+docker network inspect newapi-prod_frontend --format '{{range .Containers}}{{.Name}} {{.IPv4Address}}{{println}}{{end}}'
+echo 'SPARE_FRONTEND_IP=<选好的地址>' >> /srv/new-api/ops/ops.env
+
+# ③ 在生产 compose 的 app.environment 里加一行，让程序愿意等 15 分钟（不加则最多等 120 秒）：
+#      SHUTDOWN_TIMEOUT_SECONDS: "900"
+#    下一次发布重建 app 时生效，所以第一次发布停旧实例仍只等 120 秒。stop_grace_period 保持 60s 不变。
+
+# ④ 只检查，不改动
+/srv/new-api/ops/deploy.sh <线上正在用的 sha> --check
+```
+
+可选：在 Caddyfile 的两处 `reverse_proxy app:3000 {` 里加下面两行并 reload，让 `--stop-first` 期间的新请求排队等新版本，而不是立刻 502：
+
+```
+lb_try_duration 90s
+lb_try_interval 250ms
+```
+
+### 5.2 迁移后的一次性回收（构建缓存）
 
 构建搬到 CI 之后，**服务器不再产生 BuildKit 构建缓存**；但历史累计的构建缓存需要**人工一次性**回收。
 请通过既有的 `build-cache-maintenance.sh`（`GC_MAINTENANCE_SCRIPT`，默认 `/srv/new-api/ops/build-cache-maintenance.sh`）执行：
@@ -193,10 +259,10 @@ docker compose ls        # 必须能看到 project = newapi-prod 的编排
 - `docker rmi $(...)`（宽泛/命令替换式批量删除）
 
 **发布/回滚/清理的共同红线**：
-- 不删数据卷；不动 `postgres` / `redis` / `caddy` 容器；不改它们的数据或配置。
-- 发布只允许重建 `app` 一个服务（project 固定 `newapi-prod`）。
+- 不删数据卷；不动 `postgres` / `redis` / `caddy` 容器；不改它们的数据或配置。唯一例外：发布脚本会在 Caddyfile 里切换流量目标（`app` / `app-spare`）并 reload，不重启 caddy。
+- 发布只允许重建 `app`，以及创建、删除备用实例 `app-spare`（project 固定 `newapi-prod`）。
 - 禁止 `docker compose down`（尤其 `-v`）。
-- **不修改** `SHUTDOWN_TIMEOUT_SECONDS=120` 与容器 stop timeout 60（历史未决项 OPS-02）。
+- **不修改** compose 的 `stop_grace_period: 60s`：它是手工重启时服务中断的上限。发布脚本需要更久时，用 `docker stop -t` 单独指定，那时流量已经切走。
 - 脚本/配置中**不得写入任何真实密钥、真实 token、真实 IP**；`.env` 内容不得进仓库。
 
 清理**只**由 `prune-images.sh` 用**显式镜像 ID** 执行，且候选集**仅**来自 `$GHCR_PREFIX` 前缀。
@@ -215,6 +281,10 @@ docker compose ls        # 必须能看到 project = newapi-prod 的编排
 | compose project 标签不一致 | 容器实际 project ≠ `COMPOSE_PROJECT_NAME` | 把 `COMPOSE_PROJECT_NAME` 设为实际值（生产应为 `newapi-prod`） |
 | `docker compose ls` 的 project 不是 `newapi-prod` | project 名选错 | **立即停止**，核对 `COMPOSE_PROJECT_NAME`（见第 5 节） |
 | 获取发布锁超时 | 另一个发布正在进行 | 等待其结束；确认无残留进程后重试 |
+| 没有设置 `SPARE_FRONTEND_IP` | 还没启用备用实例 | 按 5.1 节设置；急用可加 `--stop-first` |
+| 容器里的 Caddyfile 与宿主机内容不同 | 有人用 `mv` 或编辑器换掉了文件，单文件挂载仍指向旧文件 | 比较两份内容，确认后安排重建 caddy；在此之前用 `--stop-first` |
+| 巡检报「流量在 app-spare」 | 上一次发布没有走完 | 重新执行同一条 `deploy.sh`，或 `rollback.sh` 回旧版本 |
+| `SHUTDOWN_TIMEOUT_SECONDS 是 120` | 生产 compose 没有设置它 | 按 5.1 节设置，下一次发布起生效 |
 | healthcheck 未通过 | 应用启动失败/依赖未就绪 | 查 `docker logs newapi-prod-app-1`；核对 `curl $HEALTH_URL_LOCAL` |
 | 清理无候选 | 保留集覆盖了所有镜像 | 正常；`--keep N` 可调，或检查 `rollback-keep.txt` |
 | `docker pull` 403/权限 | 网络或 GHCR 未 public | 确认包可见性为 public；本方案服务器无需登录 |
