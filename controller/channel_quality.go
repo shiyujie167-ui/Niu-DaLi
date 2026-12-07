@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/service/claudeprobe"
 	"github.com/QuantumNous/new-api/setting/reasoning"
 
+	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 )
 
@@ -163,7 +164,7 @@ func streamQualityTest(c *gin.Context, target claudeprobe.Target) {
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
 	events := make(chan claudeprobe.Event)
-	go func() {
+	gopool.Go(func() {
 		defer close(events)
 		claudeprobe.Run(ctx, target, func(event claudeprobe.Event) {
 			select {
@@ -171,7 +172,7 @@ func streamQualityTest(c *gin.Context, target claudeprobe.Target) {
 			case <-ctx.Done():
 			}
 		})
-	}()
+	})
 
 	ping := time.NewTicker(qualityPingInterval)
 	defer ping.Stop()

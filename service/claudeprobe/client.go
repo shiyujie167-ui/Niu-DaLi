@@ -133,8 +133,15 @@ func (r *run) ask(ctx context.Context, check *Check, req request) *Exchange {
 	return x
 }
 
-func (r *run) attempt(ctx context.Context, req request, body map[string]any) *Exchange {
-	x := &Exchange{Label: req.label}
+func (r *run) attempt(ctx context.Context, req request, body map[string]any) (x *Exchange) {
+	x = &Exchange{Label: req.label}
+	// Some probes ask from goroutines of their own, where finish cannot recover.
+	defer func() {
+		if reason := recover(); reason != nil {
+			common.SysError(common.LogText("claude probe request %s panicked: %v", req.label, reason))
+			x = &Exchange{Label: req.label, Error: "the reply could not be read"}
+		}
+	}()
 	payload, err := common.Marshal(body)
 	if err != nil {
 		x.Error = err.Error()

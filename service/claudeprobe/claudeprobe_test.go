@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -294,6 +295,35 @@ func TestRunJudgesUpstream(t *testing.T) {
 			assert.Same(t, report, events[len(events)-1].Report)
 			assert.NotContains(t, stream.String(), testSecret)
 		})
+	}
+}
+
+// panickingTransport fails every request after the first with a panic.
+type panickingTransport struct {
+	next     http.RoundTripper
+	requests atomic.Int32
+}
+
+func (p *panickingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if p.requests.Add(1) > 1 {
+		panic("odd reply")
+	}
+	return p.next.RoundTrip(req)
+}
+
+func TestRunSurvivesPanics(t *testing.T) {
+	server := httptest.NewServer(&fakeUpstream{})
+	defer server.Close()
+
+	r := newRun(Target{
+		Client: &http.Client{Transport: &panickingTransport{next: http.DefaultTransport}}, Endpoint: server.URL + "/v1/messages", Header: http.Header{},
+		Model: "claude-opus-5-5", Models: []string{"claude-opus-5-5", "claude-haiku-4-5-20251001"}, Full: true,
+	}, func(Event) {})
+	report := r.execute(t.Context())
+
+	assert.Equal(t, LevelInsufficient, report.Level)
+	for _, id := range []string{"iq", "injection", "sig_fresh"} {
+		assert.Equal(t, StatusUnknown, r.checks[id].Status, id)
 	}
 }
 
