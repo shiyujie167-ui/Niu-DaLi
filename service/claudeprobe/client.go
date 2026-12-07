@@ -18,10 +18,12 @@ import (
 )
 
 const (
-	requestTimeout   = 90 * time.Second
+	requestTimeout   = 3 * time.Minute
 	maxResponseBytes = 4 << 20
 	// Long prompts and signatures are cut to this many runes in the evidence.
 	maxEvidenceRunes = 360
+	// answerTokens is the output limit of probes that read the answer.
+	answerTokens = 4096
 )
 
 // Exchange is one probe request with what came back, as shown to the admin.
@@ -38,7 +40,39 @@ type Exchange struct {
 
 	reply    reply
 	answered bool
-	inputs   int // count_tokens result
+	inputs   int      // count_tokens result
+	models   []string // model list result
+	stream   streamAudit
+	official bool
+}
+
+// streamAudit is what the events of a streamed reply looked like.
+type streamAudit struct {
+	misnamed  bool // an event line did not name its data
+	misplaced bool // events came out of order
+	mistyped  bool // a delta did not fit its block
+	deltas    int
+	first     time.Time
+	last      time.Time
+}
+
+// errorType is the Anthropic error type of a refusal, empty in another format.
+func (x *Exchange) errorType() string {
+	body, _ := x.Response.(map[string]any)
+	if body["type"] != "error" {
+		return ""
+	}
+	detail, _ := body["error"].(map[string]any)
+	name, _ := detail["type"].(string)
+	return name
+}
+
+// outcome describes the reply to a request that was expected to be refused.
+func (x *Exchange) outcome() string {
+	if x.Status == 0 {
+		return x.Error
+	}
+	return strings.TrimSpace(fmt.Sprintf("HTTP %d %s", x.Status, x.errorType()))
 }
 
 type reply struct {
@@ -60,6 +94,14 @@ type usage struct {
 	OutputTokens             int    `json:"output_tokens"`
 	ServiceTier              string `json:"service_tier,omitempty"`
 	InferenceGeo             string `json:"inference_geo,omitempty"`
+
+	CacheCreation *cacheCreation `json:"cache_creation,omitempty"`
+}
+
+// cacheCreation splits written cache tokens by how long they are kept.
+type cacheCreation struct {
+	FiveMinutes int `json:"ephemeral_5m_input_tokens"`
+	OneHour     int `json:"ephemeral_1h_input_tokens"`
 }
 
 // prompt is every input token of the request, however it was billed.
@@ -79,19 +121,61 @@ func (r reply) text() string {
 }
 
 func (r reply) block(kind string) map[string]any {
-	for _, block := range r.Content {
-		if block["type"] == kind {
-			return block
-		}
+	if blocks := r.blocks(kind); len(blocks) > 0 {
+		return blocks[0]
 	}
 	return nil
+}
+
+func (r reply) blocks(kind string) []map[string]any {
+	var found []map[string]any
+	for _, block := range r.Content {
+		if block["type"] == kind {
+			found = append(found, block)
+		}
+	}
+	return found
 }
 
 type request struct {
 	label       string
 	body        map[string]any
 	beta        string
+	binding     string // what to do with replayed thinking from another conversation
 	countTokens bool
+	listModels  bool
+	official    bool   // goes to the official endpoint instead of the target
+	effort      string // overrides the run's thinking effort
+}
+
+// reason asks with thinking turned on, in the first style the upstream accepts,
+// and remembers the style for the model's next request.
+func (r *run) reason(ctx context.Context, check *Check, req request) (*Exchange, reasoningStyle) {
+	model, _ := req.body["model"].(string)
+	if model == "" {
+		model = r.target.Model
+	}
+	effort := r.target.Options.Effort
+	if req.effort != "" {
+		effort = req.effort
+	}
+	styles, remembered := traitsOf(model).reasoningStyles(effort), model+" "+effort
+	for {
+		r.mu.Lock()
+		index := r.styles[remembered]
+		r.mu.Unlock()
+		styled := req
+		styled.body = maps.Clone(req.body)
+		styles[index].apply(styled.body)
+		x := r.ask(ctx, check, styled)
+		refused := x.Status == http.StatusBadRequest && containsAny(x.Error, "thinking", "adaptive", "effort", "output_config", "budget") != ""
+		if !refused || index == len(styles)-1 {
+			return x, styles[index]
+		}
+		r.mu.Lock()
+		r.styles[remembered] = max(r.styles[remembered], index+1)
+		r.mu.Unlock()
+	}
 }
 
 // ask sends one probe, retrying rate limits, upstream faults and network errors.
@@ -103,8 +187,17 @@ func (r *run) ask(ctx context.Context, check *Check, req request) *Exchange {
 		return &Exchange{Label: req.label, Error: ctx.Err().Error()}
 	}
 
-	body := map[string]any{"model": r.target.Model}
-	maps.Copy(body, req.body)
+	var body map[string]any
+	if !req.listModels {
+		body = map[string]any{"model": r.target.Model}
+		maps.Copy(body, req.body)
+	}
+	if thinking, ok := body["thinking"].(map[string]any); ok && req.binding != "" {
+		thinking = maps.Clone(thinking)
+		thinking["block_binding"] = map[string]any{"prefix_mismatch_behavior": req.binding}
+		body["thinking"] = thinking
+		req.beta = thinkingBindingBeta
+	}
 
 	var x *Exchange
 	for attempt := range 3 {
@@ -124,8 +217,17 @@ func (r *run) ask(ctx context.Context, check *Check, req request) *Exchange {
 		}
 	}
 
+	// A safety filter that stops a harmless probe says nothing about the channel.
+	if x.answered && x.reply.StopReason == "refusal" {
+		x.answered, x.Error = false, "the safety filter of the model declined the probe"
+	}
+	// Models that think without being asked can spend the whole limit on it.
+	if limit, _ := body["max_tokens"].(int); x.answered && x.reply.StopReason == "max_tokens" && limit >= answerTokens && x.reply.text() == "" {
+		x.answered, x.Error = false, "the reply ended before its answer"
+	}
 	x.Request = r.evidence(body)
 	x.Error = r.clip(x.Error)
+	x.official = req.official
 	r.mu.Lock()
 	check.Evidence = append(check.Evidence, x)
 	r.exchanges = append(r.exchanges, x)
@@ -147,18 +249,25 @@ func (r *run) attempt(ctx context.Context, req request, body map[string]any) (x 
 		x.Error = err.Error()
 		return x
 	}
-	endpoint := r.target.Endpoint
-	if req.countTokens {
+	client, endpoint, header, method := r.target.Client, r.target.Endpoint, r.target.Header, http.MethodPost
+	if req.official {
+		client, endpoint, header = r.target.Official.Client, r.target.Official.Endpoint, r.target.Official.Header
+	}
+	switch {
+	case req.countTokens:
 		endpoint = strings.Replace(endpoint, "/v1/messages", "/v1/messages/count_tokens", 1)
+	case req.listModels:
+		endpoint = strings.Replace(endpoint, "/v1/messages", "/v1/models?limit=1000", 1)
+		method, payload = http.MethodGet, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	httpReq, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		x.Error = "invalid endpoint URL"
 		return x
 	}
-	httpReq.Header = r.target.Header.Clone()
+	httpReq.Header = header.Clone()
 	httpReq.Header.Set("Content-Type", "application/json")
 	if req.beta != "" {
 		beta := req.beta
@@ -169,7 +278,7 @@ func (r *run) attempt(ctx context.Context, req request, body map[string]any) (x 
 	}
 
 	started := time.Now()
-	resp, err := r.target.Client.Do(httpReq)
+	resp, err := client.Do(httpReq)
 	if err != nil {
 		x.LatencyMs = time.Since(started).Milliseconds()
 		x.Error = networkError(err)
@@ -214,6 +323,18 @@ func (r *run) attempt(ctx context.Context, req request, body map[string]any) (x 
 		x.Error = errorMessage(parsed)
 		return x
 	}
+	if req.listModels {
+		var list struct {
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		x.answered = common.Unmarshal(raw, &list) == nil
+		for _, model := range list.Data {
+			x.models = append(x.models, model.ID)
+		}
+		return x
+	}
 	if req.countTokens {
 		var counted struct {
 			InputTokens int `json:"input_tokens"`
@@ -241,22 +362,40 @@ type streamEvent struct {
 	Error                any               `json:"error"`
 }
 
+var deltaBlocks = map[string]string{
+	"text_delta": "text", "citations_delta": "text", "thinking_delta": "thinking", "signature_delta": "thinking", "input_json_delta": "tool_use",
+}
+
 // readStream rebuilds the message from its events, so probes read streamed and
-// plain replies the same way.
+// plain replies the same way, and notes what is wrong with the events.
 func (x *Exchange) readStream(body io.Reader, started time.Time) error {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 64<<10), maxResponseBytes)
 	toolInput := map[int]string{}
+	named, open, blocks := "", -1, 0
 	for scanner.Scan() {
+		if name, ok := strings.CutPrefix(scanner.Text(), "event:"); ok {
+			named = strings.TrimSpace(name)
+			continue
+		}
 		data, ok := strings.CutPrefix(scanner.Text(), "data:")
 		if !ok {
 			continue
 		}
 		var event streamEvent
 		if common.Unmarshal([]byte(strings.TrimSpace(data)), &event) != nil || event.Type == "" {
+			x.stream.misnamed = true
 			continue
 		}
-		if event.Type != "ping" && (len(x.Events) == 0 || x.Events[len(x.Events)-1] != event.Type) {
+		x.stream.misnamed = x.stream.misnamed || named != event.Type
+		named = ""
+		if event.Type == "ping" {
+			continue
+		}
+		if (event.Type == "message_start") != (len(x.Events) == 0) || x.answered {
+			x.stream.misplaced = true
+		}
+		if len(x.Events) == 0 || x.Events[len(x.Events)-1] != event.Type {
 			x.Events = append(x.Events, event.Type)
 		}
 		if x.TTFTMs == 0 && (event.Type == "content_block_start" || event.Type == "content_block_delta") {
@@ -269,14 +408,28 @@ func (x *Exchange) readStream(body io.Reader, started time.Time) error {
 				x.reply.Content = []map[string]any{}
 			}
 		case "content_block_start":
+			x.stream.misplaced = x.stream.misplaced || open >= 0 || event.Index != blocks
+			open = event.Index
+			blocks++
 			if event.ContentBlock != nil && event.Index == len(x.reply.Content) {
 				x.reply.Content = append(x.reply.Content, event.ContentBlock)
 			}
+		case "content_block_stop":
+			x.stream.misplaced = x.stream.misplaced || event.Index != open
+			open = -1
 		case "content_block_delta":
+			x.stream.misplaced = x.stream.misplaced || event.Index != open
+			x.stream.deltas++
+			x.stream.last = time.Now()
+			if x.stream.deltas == 1 {
+				x.stream.first = x.stream.last
+			}
 			if event.Index < 0 || event.Index >= len(x.reply.Content) {
 				continue
 			}
 			block := x.reply.Content[event.Index]
+			kind, _ := event.Delta["type"].(string)
+			x.stream.mistyped = x.stream.mistyped || deltaBlocks[kind] != block["type"]
 			for _, field := range []string{"text", "thinking", "signature"} {
 				if part, ok := event.Delta[field].(string); ok {
 					current, _ := block[field].(string)
@@ -287,6 +440,7 @@ func (x *Exchange) readStream(body io.Reader, started time.Time) error {
 				toolInput[event.Index] += part
 			}
 		case "message_delta":
+			x.stream.misplaced = x.stream.misplaced || open >= 0
 			x.reply.StopReason, _ = event.Delta["stop_reason"].(string)
 			x.reply.StopSequence, _ = event.Delta["stop_sequence"].(string)
 			if event.Usage != nil {
@@ -373,10 +527,17 @@ func (r *run) shorten(value any) any {
 }
 
 func (r *run) clip(text string) string {
-	if r.target.Secret != "" {
-		text = strings.ReplaceAll(text, r.target.Secret, "***")
+	return truncate(r.target.Mask(text))
+}
+
+// Mask removes the target's credentials from text.
+func (t Target) Mask(text string) string {
+	for _, secret := range t.Secrets {
+		if secret != "" {
+			text = strings.ReplaceAll(text, secret, "***")
+		}
 	}
-	return truncate(text)
+	return text
 }
 
 func truncate(text string) string {

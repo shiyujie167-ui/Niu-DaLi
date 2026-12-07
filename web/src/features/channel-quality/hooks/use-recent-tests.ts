@@ -57,7 +57,7 @@ export function useRecentTests() {
       const entry: RecentTest = {
         at: report.finished_at,
         name: target.name,
-        model: target.model,
+        model: report.model,
         channelId: target.kind === 'channel' ? target.channelId : undefined,
         level: report.level,
         score: report.score,

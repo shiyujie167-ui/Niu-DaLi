@@ -17,24 +17,27 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import {
-  Activity,
   AlertTriangle,
   Brain,
   CheckCircle2,
   Circle,
   CircleHelp,
   CircleMinus,
-  Coins,
   Fingerprint,
   KeyRound,
   Loader2,
   type LucideIcon,
   ShieldCheck,
-  Wrench,
   XCircle,
 } from 'lucide-react'
 
-import type { CheckId, CheckState, CheckStatus, DomainId, Level } from './types'
+import type {
+  CheckState,
+  CheckStatus,
+  Forgery,
+  Level,
+  SignatureState,
+} from './types'
 
 export type Tone = 'success' | 'warning' | 'danger' | 'info' | 'neutral'
 
@@ -100,6 +103,11 @@ export const LEVEL_META: Record<
     labelKey: 'Level 1 · Genuine',
     titleKey: 'Genuine Claude, safe to use',
   },
+  strong: {
+    tone: 'success',
+    labelKey: 'Passed, authenticity not tested',
+    titleKey: 'No weakness found in what was tested',
+  },
   doubtful: {
     tone: 'warning',
     labelKey: 'Level 2 · Doubtful',
@@ -122,97 +130,35 @@ export const LEVEL_META: Record<
   },
 }
 
-export const DOMAINS: {
-  id: DomainId
-  labelKey: string
-  icon: LucideIcon
-  checks: { id: CheckId; labelKey: string }[]
-}[] = [
-  {
-    id: 'protocol',
-    labelKey: 'Connection and protocol',
-    icon: Activity,
-    checks: [
-      { id: 'connect', labelKey: 'Connection and reply format' },
-      { id: 'stream', labelKey: 'Streaming events' },
-      { id: 'models', labelKey: 'Model availability' },
-    ],
-  },
-  {
-    id: 'authenticity',
-    labelKey: 'Authenticity and injection',
-    icon: Fingerprint,
-    checks: [
-      { id: 'injection', labelKey: 'Zero-injection baseline' },
-      { id: 'shell', labelKey: 'Hidden shell' },
-      { id: 'origin', labelKey: 'Origin and region' },
-    ],
-  },
-  {
-    id: 'signature',
-    labelKey: 'Thinking signature',
-    icon: KeyRound,
-    checks: [
-      { id: 'sig_fresh', labelKey: 'Fresh signature' },
-      { id: 'sig_verify', labelKey: 'Signature verification' },
-      { id: 'sig_binding', labelKey: 'Conversation binding' },
-    ],
-  },
-  {
-    id: 'billing',
-    labelKey: 'Cache and billing',
-    icon: Coins,
-    checks: [
-      { id: 'tokenizer', labelKey: 'Token counting' },
-      { id: 'cache', labelKey: 'Prompt cache' },
-      { id: 'usage', labelKey: 'Usage consistency' },
-    ],
-  },
-  {
-    id: 'tooling',
-    labelKey: 'Tools and passthrough',
-    icon: Wrench,
-    checks: [
-      { id: 'tools', labelKey: 'Native tool calls' },
-      { id: 'system', labelKey: 'System prompt' },
-      { id: 'params', labelKey: 'Parameters and errors' },
-    ],
-  },
-  {
-    id: 'intelligence',
-    labelKey: 'Intelligence and speed',
-    icon: Brain,
-    checks: [
-      { id: 'iq', labelKey: 'Reasoning test' },
-      { id: 'context', labelKey: 'Long context' },
-      { id: 'perf', labelKey: 'Speed and rate limits' },
-    ],
-  },
-]
+/** What a signed turn proved to be. */
+export const SIGNATURE_META: Record<
+  SignatureState,
+  { tone: Tone; labelKey: string }
+> = {
+  fresh: { tone: 'success', labelKey: 'Freshly signed' },
+  unproven: { tone: 'warning', labelKey: 'Unproven signature' },
+  reused: { tone: 'danger', labelKey: 'Reused signature' },
+  bad: { tone: 'danger', labelKey: 'Bad signature' },
+  missing: { tone: 'danger', labelKey: 'No signature' },
+  unknown: { tone: 'neutral', labelKey: 'Undetermined' },
+}
 
-export const ALL_CHECKS = DOMAINS.flatMap((domain) => domain.checks)
-
-export const CHECK_LABEL_KEYS = Object.fromEntries(
-  ALL_CHECKS.map((check) => [check.id, check.labelKey])
-) as Record<CheckId, string>
-
-/** The checks shown as fingerprint tiles. */
-export const FINGERPRINTS: CheckId[] = [
-  'injection',
-  'sig_fresh',
-  'sig_verify',
-  'shell',
-  'cache',
-  'tools',
-  'tokenizer',
-  'origin',
-]
+/** What the upstream did with a bad signature. Refusing it is right. */
+export const FORGERY_META: Record<
+  Forgery['outcome'],
+  { tone: Tone; labelKey: string }
+> = {
+  refused: { tone: 'success', labelKey: 'Refused as it should be' },
+  stripped: { tone: 'warning', labelKey: 'Silently stripped' },
+  accepted: { tone: 'danger', labelKey: 'Let through' },
+  unknown: { tone: 'neutral', labelKey: 'Undetermined' },
+}
 
 export const VERDICTS: {
   id: 'injection' | 'signature' | 'authenticity' | 'intelligence'
   labelKey: string
   icon: LucideIcon
-  values: Record<Exclude<CheckStatus, 'skip'>, string>
+  values: Record<CheckStatus, string>
 }[] = [
   {
     id: 'authenticity',
@@ -223,6 +169,7 @@ export const VERDICTS: {
       warn: 'Doubtful',
       fail: 'Not genuine',
       unknown: 'Undetermined',
+      skip: 'Not tested',
     },
   },
   {
@@ -231,9 +178,10 @@ export const VERDICTS: {
     icon: KeyRound,
     values: {
       pass: 'Verified',
-      warn: 'Not verified',
+      warn: 'Doubtful',
       fail: 'Invalid signature',
       unknown: 'Undetermined',
+      skip: 'Not tested',
     },
   },
   {
@@ -245,6 +193,7 @@ export const VERDICTS: {
       warn: 'Possible injection',
       fail: 'Injected',
       unknown: 'Undetermined',
+      skip: 'Not tested',
     },
   },
   {
@@ -256,6 +205,7 @@ export const VERDICTS: {
       warn: 'Slightly weak',
       fail: 'Weakened',
       unknown: 'Undetermined',
+      skip: 'Not tested',
     },
   },
 ]

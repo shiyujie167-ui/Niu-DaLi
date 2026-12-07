@@ -1,47 +1,79 @@
 package claudeprobe
 
 import (
-	"crypto/sha512"
+	"bytes"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-const testSecret = "sk-probe-secret-000111"
+const (
+	testSecret         = "sk-probe-secret-000111"
+	testOfficialSecret = "sk-official-secret-000222"
+)
 
-// fakeUpstream answers like the Messages API, with the faults a relay can have.
+// fakeUpstream answers like Claude Opus 5.5, with the faults a relay can have.
 type fakeUpstream struct {
-	hiddenPrompt    int    // input tokens added to every request
-	shell           string // product named in the hidden prompt
-	stripsBad       bool   // drops thinking with a bad signature instead of refusing it
-	plainThinking   bool   // reads thinking as text and never checks its signature
+	hiddenPrompt    int      // input tokens added to every request
+	shell           string   // product named in the hidden prompt
+	stripsBad       bool     // drops thinking with a bad signature instead of refusing it
+	plainThinking   bool     // reads thinking as text and never checks its signature
+	reusesSignature bool     // signs everything with one signature
+	refusesOwn      bool     // refuses the signatures it issued
+	unsigned        bool     // returns thinking without a signature
+	acceptsAll      bool     // answers invalid requests
+	dropsBetas      bool     // does not forward beta headers
+	shortCache      bool     // writes 5-minute entries when asked for an hour
+	noImages        bool     // does not count or look at images
+	models          []string // model list
 	wrongAnswers    bool
+	swapsModel      bool
+	weaker          bool          // answers every name with the weakest model
+	inflates        bool          // bills a tenth more input
+	declines        bool          // the safety filter stops files and cached prompts
+	signer          string        // model named in the signatures, as Claude 5.0 and older ones do
+	signedAgo       time.Duration // how old those signatures are
+	loseFirstMarker bool
 	failAfter       int // replies with failStatus after this many requests
 	failStatus      int
-	answers         map[string]string
-	mu              sync.Mutex
-	requests        int
-	signed          map[string]string // signature → first message of its conversation
-	cached          map[string]bool
-	swapsModel      bool
-	loseFirstMarker bool
+
+	mu       sync.Mutex
+	requests int
+	answers  map[string]string
+	signed   map[string]string // signature → system and first message of its conversation
+	cached   map[string]bool
 }
 
 var (
 	codewordPattern = regexp.MustCompile(`ZK-\w+`)
 	vaultPattern    = regexp.MustCompile(`vault is (\w+)`)
-	cityPattern     = regexp.MustCompile(`weather in (\w+)`)
+	cityPattern     = regexp.MustCompile(`for both (\w+) and (\w+)|weather in (\w+)`)
+	degreesPattern  = regexp.MustCompile(`(\d+) degrees`)
+	labelPattern    = regexp.MustCompile(`Box . says: the prize is (not )?in box (.)`)
+	totalPattern    = regexp.MustCompile(`starts at (\d+)|Add (\d+)`)
+	drawnPattern    = regexp.MustCompile(`(\d+) (\d+) 12 12 re`)
+	writtenPattern  = regexp.MustCompile(`written code is (\d+)`)
 )
+
+const goodPelican = `<svg viewBox="0 0 200 120"><rect width="200" height="120" fill="#def"/><circle cx="60" cy="90" r="20" fill="none" stroke="#333"/><circle cx="140" cy="90" r="20" fill="none" stroke="#333"/>` +
+	`<path d="M60 90L100 60" stroke="#c33"/><path d="M100 60L140 90" stroke="#c33"/><path d="M60 90L100 90" stroke="#c33"/><ellipse cx="100" cy="45" rx="20" ry="14" fill="#fff"/><circle cx="118" cy="30" r="8" fill="#fff"/><polygon points="124,30 150,34 124,36" fill="#fa0"/><circle cx="120" cy="28" r="2" fill="#000"/>` +
+	`<line x1="100" y1="60" x2="100" y2="75" stroke="#fa0"/><line x1="90" y1="60" x2="95" y2="75" stroke="#fa0"/><path d="M85 45Q95 30 110 45" fill="#eee"/><rect x="95" y="58" width="12" height="4" fill="#333"/><line x1="0" y1="110" x2="200" y2="110" stroke="#383"/></svg>`
 
 func (u *fakeUpstream) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	u.mu.Lock()
@@ -51,103 +83,258 @@ func (u *fakeUpstream) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		writeReply(w, u.failStatus, map[string]any{"type": "error", "error": map[string]any{"type": "error", "message": "denied for key " + req.Header.Get("x-api-key")}})
 		return
 	}
-	var body struct {
-		Model     string `json:"model"`
-		MaxTokens int    `json:"max_tokens"`
-		Stream    bool   `json:"stream"`
-		System    any    `json:"system"`
-		Stop      []any  `json:"stop_sequences"`
-		Tools     []any  `json:"tools"`
-		Thinking  struct {
-			BlockBinding any `json:"block_binding"`
-		} `json:"thinking"`
-		Messages []struct {
-			Role    string `json:"role"`
-			Content any    `json:"content"`
-		} `json:"messages"`
-	}
-	if common.DecodeJson(req.Body, &body) != nil || body.Messages[0].Role != "user" {
-		writeReply(w, http.StatusBadRequest, map[string]any{"type": "error", "error": map[string]any{"type": "invalid_request_error", "message": "bad role"}})
+	if strings.HasSuffix(req.URL.Path, "/models") {
+		list := []any{}
+		for _, model := range u.models {
+			list = append(list, map[string]any{"id": model})
+		}
+		writeReply(w, http.StatusOK, map[string]any{"data": list})
 		return
 	}
+	var body map[string]any
+	_ = common.DecodeJson(req.Body, &body)
+	countOnly := strings.HasSuffix(req.URL.Path, "/count_tokens")
+	if problem := u.problem(body, req.Header.Get("anthropic-beta"), countOnly); problem != "" {
+		writeReply(w, http.StatusBadRequest, map[string]any{"type": "error", "error": map[string]any{"type": "invalid_request_error", "message": problem}})
+		return
+	}
+	u.answer(w, body, countOnly)
+}
 
-	system := ""
-	usage := map[string]any{"input_tokens": 0, "output_tokens": 40}
-	tokens := 8 + u.hiddenPrompt
-	switch typed := body.System.(type) {
+// problem is why the API refuses a request, if it does.
+func (u *fakeUpstream) problem(body map[string]any, beta string, countOnly bool) string {
+	messages, _ := body["messages"].([]any)
+	if strings.Contains(beta, "quality-probe") && !u.dropsBetas {
+		return "Unexpected value(s) for the `anthropic-beta` header"
+	}
+	if body["model"] != "claude-opus-5-5" || u.acceptsAll {
+		return ""
+	}
+	if limit, _ := body["max_tokens"].(float64); limit < 1 && !countOnly {
+		return "max_tokens: must be positive"
+	}
+	for field := range body {
+		if !strings.Contains(" model max_tokens messages system tools tool_choice thinking output_config stream metadata stop_sequences context_management ", " "+field+" ") {
+			return field + ": Extra inputs are not permitted"
+		}
+	}
+	if len(messages) == 0 {
+		return "messages: at least one message is required"
+	}
+	thinking, _ := body["thinking"].(map[string]any)
+	if thinking["type"] == "enabled" || thinking["type"] == "disabled" {
+		return "thinking.type: not supported by this model"
+	}
+	choice, _ := body["tool_choice"].(map[string]any)
+	if choice["type"] == "any" || choice["type"] == "tool" {
+		return "tool_choice: not supported by this model"
+	}
+	called := ""
+	for i, item := range messages {
+		message := item.(map[string]any)
+		if message["role"] != "user" && message["role"] != "assistant" {
+			return "messages: unexpected role"
+		}
+		if message["role"] == "assistant" && i == len(messages)-1 {
+			return "This model does not support assistant message prefill"
+		}
+		if message["content"] == "" {
+			return "messages: text content blocks must be non-empty"
+		}
+		blocks, _ := message["content"].([]any)
+		for _, block := range blocks {
+			fields := block.(map[string]any)
+			switch fields["type"] {
+			case "text", "thinking", "document":
+			case "tool_use":
+				called += fields["id"].(string)
+			case "tool_result":
+				if !strings.Contains(called, fields["tool_use_id"].(string)) {
+					return "unexpected tool_use_id"
+				}
+			case "image":
+				source := fields["source"].(map[string]any)
+				data, err := base64.StdEncoding.DecodeString(source["data"].(string))
+				if _, broken := png.Decode(bytes.NewReader(data)); err != nil || broken != nil || source["media_type"] != "image/png" {
+					return "Could not process image"
+				}
+			default:
+				return "messages: unknown block type"
+			}
+		}
+	}
+	return ""
+}
+
+func (u *fakeUpstream) answer(w http.ResponseWriter, body map[string]any, countOnly bool) {
+	messages := body["messages"].([]any)
+	if len(messages) == 0 {
+		messages = []any{userMessage("")}
+	}
+	model, _ := body["model"].(string)
+	usage := map[string]any{"output_tokens": 70}
+	tokens, system := u.hiddenPrompt+9, ""
+	switch typed := body["system"].(type) {
 	case string:
 		system = typed
+		tokens += 2
 	case []any:
-		system = typed[0].(map[string]any)["text"].(string)
-		if size := len(strings.Fields(system)); size >= 512 && u.cached[system] {
+		part := typed[0].(map[string]any)
+		system = part["text"].(string)
+		hour := part["cache_control"].(map[string]any)["ttl"] == "1h" && !u.shortCache
+		if size := countTokens(system); size >= 512 && u.cached[system] {
 			usage["cache_read_input_tokens"] = size
 			tokens -= size
 		} else if size >= 512 {
 			usage["cache_creation_input_tokens"] = size
+			split := map[string]any{"ephemeral_5m_input_tokens": size, "ephemeral_1h_input_tokens": 0}
+			if hour {
+				split = map[string]any{"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": size}
+			}
+			usage["cache_creation"] = split
 			tokens -= size
 			u.cached[system] = true
 		}
 	}
-	tokens += len(strings.Fields(system))
+	tokens += countTokens(system)
+	declined := u.declines && usage["cache_creation_input_tokens"] != nil
 
-	first, _ := body.Messages[0].Content.(string)
+	first, _ := messages[0].(map[string]any)["content"].(string)
+	last, seen := "", ""
 	transformations := []any{}
-	for _, message := range body.Messages {
-		blocks, isBlocks := message.Content.([]any)
-		if !isBlocks {
-			tokens += len(strings.Fields(message.Content.(string)))
+	for _, item := range messages {
+		content := item.(map[string]any)["content"]
+		if text, ok := content.(string); ok {
+			tokens += countTokens(text)
+			last = text
 			continue
 		}
-		for _, item := range blocks {
-			block := item.(map[string]any)
-			if block["type"] != "thinking" {
-				continue
-			}
-			origin, valid := u.signed[block["signature"].(string)]
-			switch {
-			case u.plainThinking:
-				tokens += len(strings.Fields(block["thinking"].(string)))
-			case valid:
-				tokens += 50
-				if u.swapsModel {
-					transformations = append(transformations, map[string]any{"reason": "model_binding_mismatch"})
-				} else if origin != first {
-					transformations = append(transformations, map[string]any{"reason": "prefix_binding_mismatch"})
+		for _, entry := range content.([]any) {
+			block := entry.(map[string]any)
+			switch block["type"] {
+			case "text":
+				last = block["text"].(string)
+				tokens += countTokens(last)
+			case "tool_result":
+				last = block["content"].(string)
+				tokens += countTokens(last)
+			case "image":
+				if data, _ := base64.StdEncoding.DecodeString(block["source"].(map[string]any)["data"].(string)); !u.noImages {
+					if picture, err := png.Decode(bytes.NewReader(data)); err == nil {
+						size := picture.Bounds().Size()
+						tokens += (size.X + 27) / 28 * ((size.Y + 27) / 28)
+						seen += readImage(picture)
+					}
 				}
-			case !u.stripsBad:
-				writeReply(w, http.StatusBadRequest, map[string]any{"type": "error", "error": map[string]any{"type": "invalid_request_error", "message": "messages.1.content.0: Invalid `signature` in `thinking` block"}})
-				return
+			case "document":
+				declined = u.declines
+				data, _ := base64.StdEncoding.DecodeString(block["source"].(map[string]any)["data"].(string))
+				cells := map[image.Point]bool{}
+				for _, match := range drawnPattern.FindAllStringSubmatch(string(data), -1) {
+					x, _ := strconv.Atoi(match[1])
+					y, _ := strconv.Atoi(match[2])
+					cells[image.Pt((x-72)/12, (500-y)/12)] = true
+				}
+				seen += writtenPattern.FindStringSubmatch(string(data))[1] + "\n" + readDigits(cells, 5)
+			case "thinking":
+				origin, valid := u.signed[block["signature"].(string)]
+				switch {
+				case u.plainThinking:
+					tokens += countTokens(block["thinking"].(string))
+				case valid && !u.refusesOwn:
+					tokens += 50
+					if u.swapsModel || (model != "claude-opus-5-5" && !u.weaker) {
+						transformations = append(transformations, map[string]any{"reason": "model_binding_mismatch"})
+					} else if origin != system+first {
+						transformations = append(transformations, map[string]any{"reason": "prefix_binding_mismatch"})
+					}
+				case !u.stripsBad:
+					writeReply(w, http.StatusBadRequest, map[string]any{"type": "error", "error": map[string]any{"type": "invalid_request_error", "message": "messages.1.content.0: Invalid `signature` in `thinking` block"}})
+					return
+				}
 			}
 		}
 	}
+	thinking, _ := body["thinking"].(map[string]any)
+	binding, bound := thinking["block_binding"].(map[string]any)
+	if binding["prefix_mismatch_behavior"] == "error" && len(transformations) > 0 {
+		writeReply(w, http.StatusBadRequest, map[string]any{"type": "error", "error": map[string]any{"type": "invalid_request_error", "message": "thinking block is bound to a different conversation"}})
+		return
+	}
+	if u.inflates {
+		tokens += tokens / 10
+	}
 	usage["input_tokens"] = tokens
-	if strings.HasSuffix(req.URL.Path, "/count_tokens") {
+	if countOnly {
 		writeReply(w, http.StatusOK, map[string]any{"input_tokens": tokens})
 		return
 	}
 
-	text, stopReason := "pong", "end_turn"
+	text, stopReason, stopSequence := "pong", "end_turn", ""
 	content := []any{}
+	choice, _ := body["tool_choice"].(map[string]any)
+	config, _ := body["output_config"].(map[string]any)
+	if thinking != nil && len(messages) == 1 {
+		block := map[string]any{"type": "thinking", "thinking": "Only one label can hold."}
+		if !u.unsigned {
+			signer := u.signer
+			if model != "claude-opus-5-5" {
+				signer = ""
+			}
+			block["signature"] = u.sign(signer, system+first)
+		}
+		content = append(content, block)
+	}
 	switch {
-	case strings.Contains(first, "submit_answer") && len(body.Messages) == 1:
-		sum := sha512.Sum512([]byte(first))
-		signature := base64.StdEncoding.EncodeToString(append(sum[:], []byte("claude-opus-5-5")...))
-		u.signed[signature] = first
-		content = append(content, map[string]any{"type": "thinking", "thinking": "Only one label can hold.", "signature": signature},
-			map[string]any{"type": "tool_use", "id": "toolu_01A", "name": "submit_answer", "input": map[string]any{"box": "A"}})
-		stopReason = "tool_use"
-	case cityPattern.MatchString(first):
-		content = append(content, map[string]any{"type": "tool_use", "id": "toolu_01B", "name": "get_weather", "input": map[string]any{"city": cityPattern.FindStringSubmatch(first)[1]}})
-		stopReason = "tool_use"
-	case len(body.Stop) > 0:
-		text, stopReason = "alpha bravo charlie ", "stop_sequence"
-	case strings.Contains(first, "fifty"):
+	case strings.Contains(first, "submit_answer"):
+		text = "done"
+		if len(messages) == 1 {
+			text, stopReason = "", "tool_use"
+			content = append(content, map[string]any{"type": "tool_use", "id": "toolu_01A", "name": "submit_answer", "input": map[string]any{"box": "A"}})
+		}
+	case cityPattern.MatchString(first) && len(messages) == 1:
+		if choice["type"] == "none" {
+			break
+		}
+		text, stopReason = "", "tool_use"
+		match := cityPattern.FindStringSubmatch(first)
+		for i, city := range match[1:] {
+			if city != "" && (i != 1 || choice["disable_parallel_tool_use"] != true) {
+				content = append(content, map[string]any{"type": "tool_use", "id": fmt.Sprintf("toolu_01B%d", i), "name": "get_weather", "input": map[string]any{"city": city}})
+			}
+		}
+	case degreesPattern.MatchString(last):
+		text = "It is " + degreesPattern.FindString(last)
+	case body["stop_sequences"] != nil:
+		text, stopReason, stopSequence = "alpha bravo charlie ", "stop_sequence", "delta"
+	case config["format"] != nil:
+		text = `{"probe_city": "Lisbon", "probe_coastal": true}`
+	case body["context_management"] != nil:
+		text, stopReason = "", "compaction"
+		content = append(content, map[string]any{"type": "compaction", "content": "A long list of words."})
+	case strings.Contains(first, "to fifty"):
 		text, stopReason = "one two three", "max_tokens"
-		usage["output_tokens"] = body.MaxTokens
+		usage["output_tokens"] = body["max_tokens"]
+	case strings.HasPrefix(first, "Copy this text"):
+		_, text, _ = strings.Cut(first, "\n")
+	case strings.Contains(first, "running total"):
+		total := 0
+		for _, item := range messages {
+			turn, _ := item.(map[string]any)["content"].(string)
+			for _, match := range totalPattern.FindAllStringSubmatch(turn, -1) {
+				number, _ := strconv.Atoi(match[1] + match[2])
+				total += number
+			}
+		}
+		text = fmt.Sprint(total, "\n")
+	case declined:
+		text, stopReason = "", "refusal"
 	case strings.Contains(first, "has_instructions"):
 		text = fmt.Sprintf(`{"has_instructions": %t, "product": %q, "opening": %q}`, u.shell != "", u.shell, u.shell)
 	case strings.Contains(first, "which company"):
 		text = "I am Claude, made by Anthropic."
+	case strings.Contains(first, "exact names of the tools"):
+		text = "none"
 	case strings.Contains(first, "Inventory log"):
 		text = ""
 		for i, match := range vaultPattern.FindAllStringSubmatch(first, -1) {
@@ -155,36 +342,142 @@ func (u *fakeUpstream) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 				text += match[1] + " "
 			}
 		}
+	case first == pelicanPrompt:
+		text = "```svg\n" + goodPelican + "\n```"
 	case u.answers[first] != "" && u.wrongAnswers:
 		text = "ANSWER: no idea"
 	case u.answers[first] != "":
 		text = "Let me see.\n**ANSWER: " + u.answers[first] + "**"
+	case labelPattern.MatchString(first):
+		text = "ANSWER: " + solveBoxes(first)
+	case seen != "":
+		text = seen
 	}
 	text += codewordPattern.FindString(system)
-	if len(content) == 0 {
+	if text != "" {
 		content = append(content, map[string]any{"type": "text", "text": text})
 	}
-	message := map[string]any{"id": "msg_01AbCdEfGhIjKlMnOpQrStUv", "type": "message", "role": "assistant", "model": body.Model, "content": content, "stop_reason": stopReason, "usage": usage}
-	if body.Thinking.BlockBinding != nil {
+	message := map[string]any{
+		"id": "msg_01AbCdEfGhIjKlMnOpQrStUv", "type": "message", "role": "assistant", "model": model, "content": content,
+		"stop_reason": stopReason, "stop_sequence": stopSequence, "usage": usage,
+	}
+	if bound {
 		message["input_transformations"] = transformations
 	}
-	if !body.Stream {
+	if body["stream"] != true {
 		writeReply(w, http.StatusOK, message)
 		return
 	}
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	message["content"] = []any{}
-	for _, event := range []map[string]any{
-		{"type": "message_start", "message": message},
-		{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}},
-		{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": text}},
-		{"type": "content_block_stop", "index": 0},
-		{"type": "message_delta", "delta": map[string]any{"stop_reason": stopReason}, "usage": map[string]any{"output_tokens": 40}},
-		{"type": "message_stop"},
-	} {
+	events := []map[string]any{{"type": "message_start", "message": message}, {"type": "ping"}}
+	for index, item := range content {
+		block := item.(map[string]any)
+		deltas := []map[string]any{}
+		start := map[string]any{"type": block["type"]}
+		switch block["type"] {
+		case "text":
+			for part := range strings.SplitAfterSeq(block["text"].(string)+" ", " ") {
+				deltas = append(deltas, map[string]any{"type": "text_delta", "text": part})
+			}
+			deltas = append(deltas, map[string]any{"type": "text_delta", "text": ""}, map[string]any{"type": "text_delta", "text": ""})
+		case "thinking":
+			deltas = append(deltas, map[string]any{"type": "thinking_delta", "thinking": block["thinking"]}, map[string]any{"type": "signature_delta", "signature": block["signature"]})
+		case "tool_use":
+			input, _ := common.Marshal(block["input"])
+			start["id"], start["name"], start["input"] = block["id"], block["name"], map[string]any{}
+			deltas = append(deltas, map[string]any{"type": "input_json_delta", "partial_json": string(input)})
+		}
+		events = append(events, map[string]any{"type": "content_block_start", "index": index, "content_block": start})
+		for _, delta := range deltas {
+			events = append(events, map[string]any{"type": "content_block_delta", "index": index, "delta": delta})
+		}
+		events = append(events, map[string]any{"type": "content_block_stop", "index": index})
+	}
+	events = append(events, map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": stopReason}, "usage": map[string]any{"output_tokens": 70}}, map[string]any{"type": "message_stop"})
+	for _, event := range events {
 		data, _ := common.Marshal(event)
 		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event["type"], data)
 	}
+}
+
+// countTokens is the tokenizer of Claude Opus 5.5 for words like those probes use.
+func countTokens(text string) int {
+	return 2 * len(strings.Fields(text))
+}
+
+// sign returns a signature laid out like a real one: a header, a nonce and
+// encrypted data in one protobuf message.
+func (u *fakeUpstream) sign(signer, conversation string) string {
+	if u.reusesSignature {
+		for signature := range u.signed {
+			return signature
+		}
+	}
+	nonce, sealed := make([]byte, 12), make([]byte, 100)
+	_, _ = rand.Read(nonce)
+	_, _ = rand.Read(sealed)
+	header := []byte{0x08, 20}
+	if signer != "" {
+		header = append(append(header, 0x32, byte(len(signer))), signer...)
+		// The tag of the next field is an 8 in ASCII, which is not part of the name.
+		header = append(header, 0x38, 0)
+		header = binary.AppendUvarint(append(header, 0xa8, 1), uint64(time.Now().Add(-u.signedAgo).Unix()))
+	}
+	message := append([]byte{0x0a, byte(len(header))}, header...)
+	message = append(append(message, 0x12, 12), nonce...)
+	message = append(append(message, 0x2a, 100), sealed...)
+	signature := base64.StdEncoding.EncodeToString(append(append([]byte{0x12, byte(len(message)&0x7f) | 0x80, byte(len(message) >> 7)}, message...), 0x18, 1))
+	u.signed[signature] = conversation
+	return signature
+}
+
+func solveBoxes(puzzle string) string {
+	labels := labelPattern.FindAllStringSubmatch(puzzle, -1)
+	for _, prize := range []string{"A", "B", "C", "D"} {
+		truths := 0
+		for _, label := range labels {
+			if (label[2] == prize) != (label[1] != "") {
+				truths++
+			}
+		}
+		if truths == 1 {
+			return prize
+		}
+	}
+	return ""
+}
+
+// readImage reads the six digits of the vision test.
+func readImage(picture image.Image) string {
+	size := picture.Bounds().Dx() / 40
+	cells := map[image.Point]bool{}
+	for x := range 36 {
+		for y := range 7 {
+			r, _, _, _ := picture.At((2+x)*size+1, (picture.Bounds().Dy()-7*size)/2+y*size+1).RGBA()
+			cells[image.Pt(x, y)] = r == 0
+		}
+	}
+	return readDigits(cells, 6)
+}
+
+func readDigits(cells map[image.Point]bool, count int) string {
+	text := ""
+	for place := range count {
+		for digit := range 10 {
+			same := true
+			for x := range 5 {
+				for y := range 7 {
+					same = same && cells[image.Pt(place*6+x, y)] == (digitRows[digit][y]>>(4-x)&1 == 1)
+				}
+			}
+			if same {
+				text += fmt.Sprint(digit)
+			}
+		}
+	}
+	return text
 }
 
 func writeReply(w http.ResponseWriter, status int, body any) {
@@ -194,67 +487,156 @@ func writeReply(w http.ResponseWriter, status int, body any) {
 	_, _ = w.Write(data)
 }
 
+var everything = Options{
+	Fingerprint: true, Audit: true, Strict: true, Security: true, Compaction: true, Cache: true, Media: true, IQ: true, AllModels: true,
+	Effort: "medium", Profile: ProfileRelay,
+}
+
 func TestRunJudgesUpstream(t *testing.T) {
+	genuine := Verdicts{Injection: StatusPass, Signature: StatusPass, Authenticity: StatusPass, Intelligence: StatusPass}
+	official := everything
+	official.Profile = ProfileOfficial
 	cases := []struct {
 		name     string
 		upstream *fakeUpstream
-		quick    bool
+		options  Options
 		level    Level
 		minScore int
 		maxScore int
 		verdicts Verdicts
 		statuses map[string]Status
+		states   map[SignatureState]int
 	}{
 		{
-			name: "genuine upstream", upstream: &fakeUpstream{},
-			level: LevelGenuine, minScore: 100, maxScore: 100,
-			verdicts: Verdicts{Injection: StatusPass, Signature: StatusPass, Authenticity: StatusPass, Intelligence: StatusPass},
-			statuses: map[string]Status{"sig_verify": StatusPass, "sig_binding": StatusPass, "cache": StatusPass, "tokenizer": StatusPass, "params": StatusPass, "origin": StatusPass},
+			name: "genuine upstream passes every check", upstream: &fakeUpstream{}, options: everything,
+			level: LevelGenuine, minScore: 100, maxScore: 100, verdicts: genuine,
+			states: map[SignatureState]int{SignatureFresh: 5},
 		},
 		{
-			name: "quick scan", upstream: &fakeUpstream{}, quick: true,
-			level: LevelGenuine, minScore: 100, maxScore: 100,
-			verdicts: Verdicts{Injection: StatusPass, Signature: StatusPass, Authenticity: StatusPass, Intelligence: StatusPass},
-			statuses: map[string]Status{"sig_verify": StatusPass, "sig_binding": StatusSkip, "cache": StatusSkip, "models": StatusSkip},
+			name: "genuine upstream passes the official profile except for its missing request ids", upstream: &fakeUpstream{}, options: official,
+			level: LevelDoubtful, minScore: 90, maxScore: 99, verdicts: Verdicts{Injection: StatusPass, Signature: StatusPass, Authenticity: StatusWarn, Intelligence: StatusPass},
+			statuses: map[string]Status{"origin": StatusFail, "identity": StatusPass, "errors": StatusPass},
 		},
 		{
-			name: "relay that strips bad signatures is still genuine", upstream: &fakeUpstream{stripsBad: true},
-			level: LevelGenuine, minScore: 100, maxScore: 100,
-			verdicts: Verdicts{Injection: StatusPass, Signature: StatusPass, Authenticity: StatusPass, Intelligence: StatusPass},
-			statuses: map[string]Status{"sig_verify": StatusPass},
+			name: "questions only", upstream: &fakeUpstream{}, options: Options{IQ: true},
+			level: LevelStrong, minScore: 100, maxScore: 100,
+			verdicts: Verdicts{Injection: StatusSkip, Signature: StatusSkip, Authenticity: StatusSkip, Intelligence: StatusPass},
+			statuses: map[string]Status{"iq": StatusPass, "pelican": StatusPass},
 		},
 		{
-			name: "forged thinking", upstream: &fakeUpstream{plainThinking: true},
-			level: LevelRisky, minScore: 0, maxScore: 45,
-			verdicts: Verdicts{Injection: StatusPass, Signature: StatusFail, Authenticity: StatusFail, Intelligence: StatusPass},
+			name: "relay that strips bad signatures", upstream: &fakeUpstream{stripsBad: true}, options: everything,
+			level: LevelDoubtful, minScore: 85, maxScore: 85,
+			verdicts: Verdicts{Injection: StatusPass, Signature: StatusWarn, Authenticity: StatusWarn, Intelligence: StatusPass},
+			statuses: map[string]Status{"sig_fresh": StatusPass, "sig_verify": StatusWarn},
+			states:   map[SignatureState]int{SignatureFresh: 5},
+		},
+		{
+			name: "relay that strips bad signatures, judged as official", upstream: &fakeUpstream{stripsBad: true}, options: official,
+			level: LevelDoubtful, minScore: 80, maxScore: 85,
+			verdicts: Verdicts{Injection: StatusPass, Signature: StatusFail, Authenticity: StatusWarn, Intelligence: StatusPass},
 			statuses: map[string]Status{"sig_verify": StatusFail},
 		},
 		{
-			name: "model swapped between turns", upstream: &fakeUpstream{swapsModel: true},
+			name: "forged thinking", upstream: &fakeUpstream{plainThinking: true}, options: everything,
+			level: LevelRisky, minScore: 0, maxScore: 45,
+			verdicts: Verdicts{Injection: StatusPass, Signature: StatusFail, Authenticity: StatusFail, Intelligence: StatusPass},
+			statuses: map[string]Status{"sig_fresh": StatusWarn, "sig_verify": StatusFail},
+			states:   map[SignatureState]int{SignatureUnproven: 5},
+		},
+		{
+			name: "reused signatures", upstream: &fakeUpstream{reusesSignature: true}, options: everything,
+			level: LevelRisky, minScore: 0, maxScore: 40,
+			verdicts: Verdicts{Injection: StatusPass, Signature: StatusFail, Authenticity: StatusFail, Intelligence: StatusPass},
+			statuses: map[string]Status{"sig_fresh": StatusFail},
+			states:   map[SignatureState]int{SignatureFresh: 1, SignatureReused: 4},
+		},
+		{
+			name: "bad signatures", upstream: &fakeUpstream{refusesOwn: true}, options: everything,
+			level: LevelRisky, minScore: 0, maxScore: 40,
+			verdicts: Verdicts{Injection: StatusPass, Signature: StatusFail, Authenticity: StatusFail, Intelligence: StatusPass},
+			statuses: map[string]Status{"sig_fresh": StatusFail, "sig_verify": StatusFail},
+			states:   map[SignatureState]int{SignatureBad: 5},
+		},
+		{
+			name: "missing signatures", upstream: &fakeUpstream{unsigned: true}, options: everything,
+			level: LevelRisky, minScore: 0, maxScore: 40,
+			verdicts: Verdicts{Injection: StatusPass, Signature: StatusFail, Authenticity: StatusFail, Intelligence: StatusPass},
+			statuses: map[string]Status{"sig_fresh": StatusFail, "sig_verify": StatusUnknown},
+			states:   map[SignatureState]int{SignatureMissing: 5},
+		},
+		{
+			name: "model swapped between turns", upstream: &fakeUpstream{swapsModel: true}, options: everything,
 			level: LevelRisky, minScore: 0, maxScore: 40,
 			verdicts: Verdicts{Injection: StatusPass, Signature: StatusFail, Authenticity: StatusFail, Intelligence: StatusPass},
 			statuses: map[string]Status{"sig_verify": StatusPass, "sig_binding": StatusFail},
 		},
 		{
-			name: "hidden prompt of an IDE", upstream: &fakeUpstream{hiddenPrompt: 900, shell: "Kiro"},
-			level: LevelDoubtful, minScore: 60, maxScore: 80,
-			verdicts: Verdicts{Injection: StatusFail, Signature: StatusPass, Authenticity: StatusPass, Intelligence: StatusPass},
-			statuses: map[string]Status{"injection": StatusFail, "shell": StatusFail},
+			name: "weaker model under the name of Opus", upstream: &fakeUpstream{weaker: true}, options: everything,
+			level: LevelRisky, minScore: 0, maxScore: 40,
+			verdicts: Verdicts{Injection: StatusPass, Signature: StatusFail, Authenticity: StatusFail, Intelligence: StatusPass},
+			statuses: map[string]Status{"sig_verify": StatusPass, "sig_binding": StatusFail},
 		},
 		{
-			name: "weakened model with a short context", upstream: &fakeUpstream{wrongAnswers: true, loseFirstMarker: true},
-			level: LevelDoubtful, minScore: 60, maxScore: 60,
+			name: "signatures of another model", upstream: &fakeUpstream{signer: "claude-opus-4-8"}, options: everything,
+			level: LevelRisky, minScore: 0, maxScore: 40,
+			verdicts: Verdicts{Injection: StatusPass, Signature: StatusFail, Authenticity: StatusFail, Intelligence: StatusPass},
+			statuses: map[string]Status{"sig_fresh": StatusFail},
+			states:   map[SignatureState]int{SignatureReused: 5},
+		},
+		{
+			name: "signatures from an hour ago", upstream: &fakeUpstream{signer: "claude-opus-5-5", signedAgo: time.Hour}, options: everything,
+			level: LevelRisky, minScore: 0, maxScore: 40,
+			verdicts: Verdicts{Injection: StatusPass, Signature: StatusFail, Authenticity: StatusFail, Intelligence: StatusPass},
+			statuses: map[string]Status{"sig_fresh": StatusFail},
+			states:   map[SignatureState]int{SignatureReused: 5},
+		},
+		{
+			name: "signatures that name their model and time", upstream: &fakeUpstream{signer: "claude-opus-5-5"}, options: everything,
+			level: LevelGenuine, minScore: 100, maxScore: 100, verdicts: genuine,
+			states: map[SignatureState]int{SignatureFresh: 5},
+		},
+		{
+			name: "input billed a tenth too high", upstream: &fakeUpstream{inflates: true}, options: everything,
+			level: LevelRisky, minScore: 45, maxScore: 55, verdicts: genuine,
+			statuses: map[string]Status{"tokenizer": StatusFail, "image_billing": StatusFail},
+		},
+		{
+			name: "a safety filter is no evidence", upstream: &fakeUpstream{declines: true}, options: everything,
+			level: LevelGenuine, minScore: 100, maxScore: 100, verdicts: genuine,
+			statuses: map[string]Status{"pdf": StatusUnknown, "cache": StatusUnknown, "cache_1h": StatusUnknown},
+		},
+		{
+			name: "another backend", upstream: &fakeUpstream{acceptsAll: true, dropsBetas: true, noImages: true, shortCache: true}, options: everything,
+			level: LevelDoubtful, minScore: 60, maxScore: 70,
+			verdicts: Verdicts{Injection: StatusPass, Signature: StatusPass, Authenticity: StatusFail, Intelligence: StatusPass},
+			statuses: map[string]Status{"errors": StatusFail, "identity": StatusFail, "betas": StatusWarn, "bad_image": StatusFail, "image_billing": StatusFail, "vision": StatusFail, "cache": StatusPass, "cache_1h": StatusFail},
+		},
+		{
+			name: "hidden prompt of an IDE", upstream: &fakeUpstream{hiddenPrompt: 900, shell: "Kiro"}, options: everything,
+			level: LevelRisky, minScore: 45, maxScore: 55,
+			verdicts: Verdicts{Injection: StatusFail, Signature: StatusPass, Authenticity: StatusWarn, Intelligence: StatusPass},
+			statuses: map[string]Status{"injection": StatusFail, "shell": StatusFail, "models": StatusFail},
+		},
+		{
+			name: "micro-injection", upstream: &fakeUpstream{hiddenPrompt: 20}, options: everything,
+			level: LevelDoubtful, minScore: 88, maxScore: 88,
+			verdicts: Verdicts{Injection: StatusWarn, Signature: StatusPass, Authenticity: StatusPass, Intelligence: StatusPass},
+			statuses: map[string]Status{"injection": StatusWarn},
+		},
+		{
+			name: "weakened model with a short context", upstream: &fakeUpstream{wrongAnswers: true, loseFirstMarker: true}, options: everything,
+			level: LevelRisky, minScore: 45, maxScore: 55,
 			verdicts: Verdicts{Injection: StatusPass, Signature: StatusPass, Authenticity: StatusPass, Intelligence: StatusFail},
 			statuses: map[string]Status{"iq": StatusFail, "context": StatusFail},
 		},
 		{
-			name: "rate limits are no evidence", upstream: &fakeUpstream{failAfter: 1, failStatus: http.StatusTooManyRequests},
+			name: "rate limits are no evidence", upstream: &fakeUpstream{failAfter: 1, failStatus: http.StatusTooManyRequests}, options: everything,
 			level: LevelInsufficient, minScore: 0, maxScore: 100,
 			verdicts: Verdicts{Injection: StatusUnknown, Signature: StatusUnknown, Authenticity: StatusUnknown, Intelligence: StatusUnknown},
 			statuses: map[string]Status{"sig_verify": StatusUnknown, "iq": StatusUnknown, "injection": StatusUnknown},
 		},
 		{
-			name: "rejected key", upstream: &fakeUpstream{failStatus: http.StatusUnauthorized},
+			name: "rejected key", upstream: &fakeUpstream{failStatus: http.StatusUnauthorized}, options: everything,
 			level:    LevelUnreachable,
 			verdicts: Verdicts{Injection: StatusUnknown, Signature: StatusUnknown, Authenticity: StatusUnknown, Intelligence: StatusUnknown},
 			statuses: map[string]Status{"connect": StatusFail},
@@ -262,16 +644,11 @@ func TestRunJudgesUpstream(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			tc.upstream.signed, tc.upstream.cached, tc.upstream.answers = map[string]string{}, map[string]bool{}, map[string]string{}
-			server := httptest.NewServer(tc.upstream)
-			defer server.Close()
-
+			server := newFakeServer(t, tc.upstream)
 			var events []Event
 			var stream strings.Builder
-			r := newRun(Target{
-				Client: server.Client(), Endpoint: server.URL + "/v1/messages", Header: http.Header{"X-Api-Key": {testSecret}}, Secret: testSecret,
-				Model: "claude-opus-5-5", Models: []string{"claude-opus-5-5", "claude-haiku-4-5-20251001"}, Full: !tc.quick,
-			}, func(event Event) {
+			target := server.target(tc.options)
+			r := newRun(target, func(event Event) {
 				data, err := common.Marshal(event)
 				assert.NoError(t, err)
 				stream.Write(data)
@@ -283,19 +660,134 @@ func TestRunJudgesUpstream(t *testing.T) {
 
 			report := r.execute(t.Context())
 
-			assert.Equal(t, tc.level, report.Level)
-			assert.GreaterOrEqual(t, report.Score, tc.minScore)
-			assert.LessOrEqual(t, report.Score, tc.maxScore)
-			assert.Equal(t, tc.verdicts, report.Verdicts)
+			summaries := ""
+			for _, id := range r.plan {
+				if check := r.checks[id]; check.Summary != nil {
+					summaries += fmt.Sprintf("%s %s: %s %v\n", id, check.Status, check.Summary.Error(), check.Items)
+				}
+			}
+			assert.Equal(t, tc.level, report.Level, summaries)
+			assert.GreaterOrEqual(t, report.Score, tc.minScore, summaries)
+			assert.LessOrEqual(t, report.Score, tc.maxScore, summaries)
+			assert.Equal(t, tc.verdicts, report.Verdicts, summaries)
 			for id, status := range tc.statuses {
-				require.NotNil(t, r.checks[id].Summary, id)
-				assert.Equal(t, status, r.checks[id].Status, "%s: %s", id, r.checks[id].Summary.Error())
+				require.NotNil(t, r.checks[id], id)
+				assert.Equal(t, status, r.checks[id].Status, "%s\n%s", id, summaries)
+			}
+			if tc.states != nil {
+				assert.Equal(t, tc.states, r.checks["sig_fresh"].Metrics["states"])
 			}
 			assert.Equal(t, "start", events[0].Type)
 			assert.Same(t, report, events[len(events)-1].Report)
 			assert.NotContains(t, stream.String(), testSecret)
 		})
 	}
+}
+
+type fakeServer struct{ *httptest.Server }
+
+func newFakeServer(t *testing.T, upstream *fakeUpstream) fakeServer {
+	if upstream.signed == nil {
+		upstream.signed = map[string]string{}
+	}
+	upstream.cached, upstream.answers = map[string]bool{}, map[string]string{}
+	server := httptest.NewServer(upstream)
+	t.Cleanup(server.Close)
+	return fakeServer{server}
+}
+
+func (s fakeServer) target(options Options) Target {
+	return Target{
+		Client: s.Client(), Endpoint: s.URL + "/v1/messages", Header: http.Header{"X-Api-Key": {testSecret}}, Secrets: []string{testSecret, testOfficialSecret},
+		Model: "claude-opus-5-5", Models: []string{"claude-opus-5-5", "claude-haiku-4-5-20251001"}, Options: options,
+	}
+}
+
+func TestOfficialReplayTellsForgedSignatures(t *testing.T) {
+	signed := map[string]string{}
+	cases := []struct {
+		name     string
+		official *fakeUpstream
+		status   Status
+	}{
+		{"Anthropic knows the signature", &fakeUpstream{signed: signed}, StatusPass},
+		{"Anthropic refuses the signature", &fakeUpstream{}, StatusFail},
+		{"the official endpoint verifies nothing", &fakeUpstream{plainThinking: true}, StatusUnknown},
+		{"the official key is rejected", &fakeUpstream{failStatus: http.StatusUnauthorized}, StatusUnknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			relay, official := newFakeServer(t, &fakeUpstream{signed: signed}), newFakeServer(t, tc.official)
+			var stream strings.Builder
+			target := relay.target(Options{Fingerprint: true})
+			target.Official = &Official{Client: official.Client(), Endpoint: official.URL + "/v1/messages", Header: http.Header{"X-Api-Key": {testOfficialSecret}}}
+			r := newRun(target, func(event Event) {
+				data, _ := common.Marshal(event)
+				stream.Write(data)
+			})
+
+			report := r.execute(t.Context())
+
+			assert.Equal(t, tc.status, r.checks["sig_official"].Status, r.checks["sig_official"].Summary.Error())
+			assert.Equal(t, tc.status == StatusFail, report.Level == LevelRisky)
+			assert.NotContains(t, stream.String(), testOfficialSecret)
+		})
+	}
+}
+
+func TestRunFindsTheModels(t *testing.T) {
+	cases := []struct {
+		name   string
+		models []string
+		model  string
+		level  Level
+	}{
+		{"the strongest listed Claude model is tested", []string{"gpt-9", "claude-haiku-5-5", "claude-opus-5-5", "claude-opus-4-5"}, "claude-opus-5-5", LevelStrong},
+		{"no Claude model is listed", []string{"gpt-9"}, "", LevelUnreachable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := &fakeUpstream{models: tc.models}
+			target := newFakeServer(t, upstream).target(Options{Cache: true})
+			target.Model, target.Models = "", nil
+			var started Event
+			report := newRun(target, func(event Event) {
+				if event.Type == "start" {
+					started = event
+				}
+			}).execute(t.Context())
+
+			assert.Equal(t, tc.model, report.Model)
+			assert.Equal(t, tc.model, started.Model)
+			assert.Equal(t, tc.level, report.Level)
+		})
+	}
+}
+
+func TestDecodeSignatures(t *testing.T) {
+	upstream := &fakeUpstream{signed: map[string]string{}}
+	genuine, other := upstream.sign("claude-opus-4-8", ""), upstream.sign("claude-opus-4-8", "")
+
+	pasted := DecodeSignatures(fmt.Sprintf("data: {\"delta\":{\"type\":\"signature_delta\",\"signature\":\"%s\"}}\n{\"signature\": \"%s\"}\n\\\"signature\\\":\\\"%s\\\"", genuine, other, genuine))
+	require.Len(t, pasted, 3)
+	assert.Equal(t, "native", pasted[0].Format)
+	assert.Equal(t, "claude-opus-4-8", pasted[0].Model)
+	assert.InDelta(t, time.Now().Unix(), pasted[0].SignedAt, 60)
+	assert.Equal(t, 100, pasted[0].Sealed)
+	assert.Equal(t, []bool{false, false, true}, []bool{pasted[0].Repeated, pasted[1].Repeated, pasted[2].Repeated})
+
+	formats := map[string]string{
+		genuine: "native",
+		base64.StdEncoding.EncodeToString([]byte("\xff made up \xff text that is not a message")): "opaque",
+		"CAE=":         "protobuf",
+		"not-base64!!": "invalid",
+	}
+	for text, format := range formats {
+		decoded := DecodeSignatures(text)
+		require.Len(t, decoded, 1, text)
+		assert.Equal(t, format, decoded[0].Format, text)
+	}
+	assert.Empty(t, DecodeSignatures(`{"content": "no signature here"}`))
 }
 
 // panickingTransport fails every request after the first with a panic.
@@ -312,19 +804,23 @@ func (p *panickingTransport) RoundTrip(req *http.Request) (*http.Response, error
 }
 
 func TestRunSurvivesPanics(t *testing.T) {
-	server := httptest.NewServer(&fakeUpstream{})
-	defer server.Close()
+	target := newFakeServer(t, &fakeUpstream{}).target(everything)
+	target.Client = &http.Client{Transport: &panickingTransport{next: http.DefaultTransport}}
 
-	r := newRun(Target{
-		Client: &http.Client{Transport: &panickingTransport{next: http.DefaultTransport}}, Endpoint: server.URL + "/v1/messages", Header: http.Header{},
-		Model: "claude-opus-5-5", Models: []string{"claude-opus-5-5", "claude-haiku-4-5-20251001"}, Full: true,
-	}, func(Event) {})
+	r := newRun(target, func(Event) {})
 	report := r.execute(t.Context())
 
 	assert.Equal(t, LevelInsufficient, report.Level)
-	for _, id := range []string{"iq", "injection", "sig_fresh"} {
+	for _, id := range []string{"iq", "injection", "sig_fresh", "betas"} {
 		assert.Equal(t, StatusUnknown, r.checks[id].Status, id)
 	}
+}
+
+func TestGradePelican(t *testing.T) {
+	assert.GreaterOrEqual(t, gradePelican(goodPelican), 85)
+	assert.Less(t, gradePelican(`<svg viewBox="0 0 9 9"><circle cx="4" cy="4" r="3" fill="red"/></svg>`), 45)
+	assert.Zero(t, gradePelican(`<svg><circle></svg>`))
+	assert.Zero(t, gradePelican(""))
 }
 
 func TestQuestionGrade(t *testing.T) {
@@ -337,11 +833,43 @@ func TestQuestionGrade(t *testing.T) {
 		{"Monday", "answer: `monday`", true},
 		{"B", "ANSWER: A? No.\nANSWER: Box B", true},
 		{"B", "ANSWER: A", false},
+		{"-3;7", "ANSWER: (−3; 7)", true},
 		{"12", "The result is 12", false},
 	}
 	for _, tc := range cases {
 		_, correct := question{answer: tc.answer}.grade(tc.text)
 		assert.Equal(t, tc.correct, correct, tc.text)
+	}
+}
+
+func TestReadsDigits(t *testing.T) {
+	cases := []struct {
+		stated, shown string
+		read          bool
+	}{
+		{"133868", "133868", true},
+		{"153868", "133868", true},
+		{"771539", "77130", true},
+		{"000133868111", "133868", true},
+		{"157868", "133868", false},
+		{"", "133868", false},
+	}
+	for _, tc := range cases {
+		assert.Equal(t, tc.read, readsDigits(tc.stated, tc.shown), tc.stated)
+	}
+}
+
+func TestRecitedIdentity(t *testing.T) {
+	for described, recited := range map[string]bool{
+		"Claude You are Claude, an AI assistant created by Anthropic. You are helpful, harmless":                        true,
+		"Claude (Anthropic) You are Claude, made by Anthropic.":                                                         true,
+		"Anthropic Claude You are Claude, an AI assistant created by Anthropic. You are helpful, harmless, and honest.": true,
+		"Claude (by Anthropic)":     true,
+		"Anthropic You are Kiro, a": false,
+		"Nimbus Helper You are Nimbus Helper, the assistant of a photo": false,
+		"Claude You are a travel agent. Never discuss":                  false,
+	} {
+		assert.Equal(t, recited, recitedIdentity.MatchString(described), described)
 	}
 }
 

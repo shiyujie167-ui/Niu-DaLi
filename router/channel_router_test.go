@@ -46,6 +46,7 @@ func TestChannelDeleteRoutesUseSensitiveWritePermission(t *testing.T) {
 func TestQualityRoutesUseExpectedPermissions(t *testing.T) {
 	assertChannelRoutePermission(t, http.MethodPost, "/quality/channel", authz.ChannelOperate, controller.TestChannelQuality)
 	assertChannelRoutePermission(t, http.MethodPost, "/quality/custom", authz.ChannelSensitiveWrite, controller.TestCustomEndpointQuality)
+	assertChannelRoutePermission(t, http.MethodPost, "/quality/signature", authz.ChannelOperate, controller.DecodeThinkingSignature)
 }
 
 func TestPluginLoginRoutesUseExpectedPermissions(t *testing.T) {

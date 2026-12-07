@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { ALL_CHECKS } from '../constants'
 import type {
   CheckId,
   CheckState,
@@ -24,10 +23,12 @@ import type {
   QualityState,
   QualityTarget,
 } from '../types'
+import { plannedChecks } from './catalog'
 
 export const IDLE_STATE: QualityState = {
   phase: 'idle',
   subject: null,
+  plan: [],
   running: [],
   checks: {},
   report: null,
@@ -47,9 +48,10 @@ export function qualityReducer(
     return {
       ...IDLE_STATE,
       phase: 'running',
+      plan: plannedChecks(target),
       subject: {
         name: target.name,
-        model: target.model,
+        model: target.models[0] ?? '',
         channelId: target.kind === 'channel' ? target.channelId : undefined,
       },
     }
@@ -61,6 +63,12 @@ export function qualityReducer(
 
   const event = action.event
   switch (event.type) {
+    case 'start':
+      return {
+        ...state,
+        plan: event.checks.map((check) => check.id),
+        subject: state.subject && { ...state.subject, model: event.model },
+      }
     case 'running':
       return { ...state, running: [...state.running, event.id] }
     case 'check':
@@ -85,10 +93,10 @@ export function checkState(state: QualityState, id: CheckId): CheckState {
   return over ? 'skip' : 'pending'
 }
 
-/** How many checks have each state, over all checks or the given ones. */
+/** How many checks have each state, over the whole run or the given ones. */
 export function countStates(
   state: QualityState,
-  ids: CheckId[] = ALL_CHECKS.map((check) => check.id)
+  ids: CheckId[] = state.plan
 ): Record<CheckState, number> {
   const counts: Record<CheckState, number> = {
     pass: 0,
@@ -101,4 +109,17 @@ export function countStates(
   }
   for (const id of ids) counts[checkState(state, id)]++
   return counts
+}
+
+/** The worst of several states: a problem first, then what is still open. */
+export function worstState(states: CheckState[]): CheckState {
+  const order: CheckState[] = [
+    'fail',
+    'warn',
+    'running',
+    'pending',
+    'unknown',
+    'pass',
+  ]
+  return order.find((state) => states.includes(state)) ?? 'skip'
 }

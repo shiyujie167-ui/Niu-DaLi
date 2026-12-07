@@ -18,15 +18,21 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { Channel } from '@/features/channels/types'
 
-import type { QualityTarget } from '../types'
+import type { QualityOptions, QualityTarget } from '../types'
 
 export interface LaunchForm {
   kind: QualityTarget['kind']
   channelId: string
   baseUrl: string
   key: string
-  model: string
-  full: boolean
+  /** How the report names a custom endpoint. */
+  name: string
+  /** Separated by commas. Empty for the models the endpoint offers. */
+  models: string
+  proxy: string
+  officialKey: string
+  officialBaseUrl: string
+  options: QualityOptions
 }
 
 // AWS Bedrock and Vertex AI do not serve the Anthropic Messages API directly.
@@ -53,32 +59,45 @@ export function preferredModel(models: string[]): string {
   return models[0] ?? ''
 }
 
+/** The model names in text, which may use Chinese commas, spaces or lines. */
+export function parseModels(text: string): string[] {
+  return [...new Set(text.split(/[\s,，、;；]+/).filter(Boolean))]
+}
+
 /** The target the form describes, or null while it is incomplete. */
 export function buildTarget(
   form: LaunchForm,
-  channel: Pick<Channel, 'id' | 'name'> | undefined
+  channel: Pick<Channel, 'id' | 'name' | 'models'> | undefined
 ): QualityTarget | null {
-  const model = form.model.trim()
-  if (!model) return null
+  const common = {
+    models: parseModels(form.models),
+    options: form.options,
+    officialKey: form.officialKey.trim(),
+    officialBaseUrl: form.officialBaseUrl.trim(),
+  }
   if (form.kind === 'channel') {
     if (!channel) return null
+    if (common.models.length === 0) {
+      const model = preferredModel(claudeModels(channel.models))
+      if (!model) return null
+      common.models = [model]
+    }
     return {
+      ...common,
       kind: 'channel',
       channelId: channel.id,
       name: `#${channel.id} ${channel.name}`,
-      model,
-      full: form.full,
     }
   }
   const baseUrl = form.baseUrl.trim()
   const key = form.key.trim()
   if (!key || !URL.canParse(baseUrl)) return null
   return {
+    ...common,
     kind: 'custom',
     baseUrl,
     key,
-    name: new URL(baseUrl).host,
-    model,
-    full: form.full,
+    proxy: form.proxy.trim(),
+    name: form.name.trim() || new URL(baseUrl).host,
   }
 }

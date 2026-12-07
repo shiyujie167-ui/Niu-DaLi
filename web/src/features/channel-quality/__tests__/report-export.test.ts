@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import i18next from 'i18next'
 import { describe, expect, test } from 'vitest'
 
+import { DEFAULT_OPTIONS } from '../lib/presets'
 import {
   reportFileName,
   reportHtml,
@@ -31,7 +32,7 @@ const HOST = 'relay.example.com'
 function options(anonymous: boolean): ReportOptions {
   const report: ReportOptions['report'] = {
     model: 'claude/opus 5',
-    full: true,
+    options: DEFAULT_OPTIONS,
     started_at: Date.UTC(2026, 11, 7, 1),
     finished_at: Date.UTC(2026, 11, 7, 2),
     level: 'risky',
@@ -57,8 +58,11 @@ function options(anonymous: boolean): ReportOptions {
     models: [
       {
         model: 'm1',
+        status: 'fail',
         available: false,
         latency_ms: 5,
+        signature: 'unknown',
+        reasoning: 'unknown',
         error: `${HOST} is down`,
       },
     ],
@@ -71,6 +75,7 @@ function options(anonymous: boolean): ReportOptions {
     state: {
       phase: 'done',
       subject: { name: '#1 <script>alert(1)</script>', model: report.model },
+      plan: ['shell', 'stream', 'sig_fresh', 'pelican'],
       running: [],
       report,
       checks: {
@@ -102,6 +107,46 @@ function options(anonymous: boolean): ReportOptions {
             key: 'Request failed - {{error}}',
             params: { error: `${HOST} refused` },
           },
+          items: [
+            {
+              name: 'Event order',
+              status: 'unknown',
+              expected: 'message_start',
+              actual: `connect https://${HOST}:8443/v1 (203.0.113.9)`,
+            },
+          ],
+          metrics: { headers: { via: HOST } },
+        },
+        sig_fresh: {
+          id: 'sig_fresh',
+          domain: 'signature',
+          weight: 10,
+          status: 'fail',
+          metrics: {
+            samples: [
+              {
+                name: 'First request',
+                state: 'reused',
+                reason: 'Different requests returned the same signature',
+              },
+            ],
+          },
+        },
+        pelican: {
+          id: 'pelican',
+          domain: 'intelligence',
+          weight: 2,
+          status: 'warn',
+          metrics: {
+            pelicans: [
+              {
+                model: 'claude-opus-5-5',
+                score: 100,
+                svg: '<svg><script>alert(3)</script><circle r="9"/></svg>',
+              },
+              { model: 'm2', score: 0, error: `${HOST} timed out` },
+            ],
+          },
         },
       },
     },
@@ -113,18 +158,37 @@ describe('HTML report', () => {
     new DOMParser().parseFromString(reportHtml(options(false)), 'text/html')
 
   test('never contains markup that came from the upstream or a channel name', () => {
-    expect(page().querySelectorAll('script, img, pre b')).toHaveLength(0)
+    expect(page().querySelectorAll('script, svg, pre b')).toHaveLength(0)
     const text = page().body.textContent
     expect(text).toContain('#1 <script>alert(1)</script>')
     expect(text).toContain('onerror=alert(2)')
     expect(text).toContain(`<b>${HOST}</b>`)
   })
 
+  test('shows what the model drew as an image, where scripts cannot run', () => {
+    const sources = [...page().querySelectorAll('img')].map((image) =>
+      image.getAttribute('src')
+    )
+    expect(sources).toEqual([
+      expect.stringMatching(/^data:image\/svg\+xml;charset=utf-8,%3Csvg/),
+    ])
+  })
+
   test('forbids scripts and outside requests', () => {
     const policy = page().querySelector(
       'meta[http-equiv="Content-Security-Policy"]'
     )
-    expect(policy?.getAttribute('content')).toContain("default-src 'none'")
+    expect(policy?.getAttribute('content')).toBe(
+      "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+    )
+  })
+
+  test('states what each signature and condition proved to be', () => {
+    const text = page().body.textContent
+    expect(text).toContain('Reused signature')
+    expect(text).toContain('Different requests returned the same signature')
+    expect(text).toContain('Event order')
+    expect(text).toContain('message_start')
   })
 })
 
@@ -137,7 +201,10 @@ describe('anonymous report', () => {
 
     const shared = render(options(true))
     expect(shared).not.toContain(HOST)
+    expect(shared).not.toContain('203.0.113.9')
     expect(shared).not.toContain('alert(1)')
+    expect(shared).toContain('Event order')
+    expect(shared).toContain('claude-opus-5-5')
     expect(shared).toContain('Anonymous channel')
     expect(shared).toContain('m1')
   })

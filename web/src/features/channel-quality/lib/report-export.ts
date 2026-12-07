@@ -16,102 +16,34 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { TFunction } from 'i18next'
-
 import { formatDateTimeStr } from '@/lib/format'
 
-import {
-  CHECK_LABEL_KEYS,
-  DOMAINS,
-  LEVEL_META,
-  STATE_META,
-  type Tone,
-  VERDICTS,
-} from '../constants'
-import type { IQItem, QualityReport, QualityState } from '../types'
+import { LEVEL_META, STATE_META, VERDICTS } from '../constants'
+import { CHECK_LABEL_KEYS, DOMAINS } from './catalog'
 import { checkState } from './quality-state'
+import {
+  reportContent,
+  reportFileName,
+  reportJson,
+  type ReportOptions,
+  subjectName,
+} from './report-content'
 import { REPORT_CSS } from './report-css'
+import {
+  escapeHtml,
+  modelSection,
+  pelicanSection,
+  reasoningSection,
+  signatureSection,
+  TONE_COLORS,
+} from './report-sections'
 
-const TONE_COLORS: Record<Tone, string> = {
-  success: '#16a37b',
-  warning: '#d58a0c',
-  danger: '#dc3b3b',
-  info: '#2b87d1',
-  neutral: '#7d8794',
-}
-
-export interface ReportOptions {
-  state: QualityState
-  report: QualityReport
-  anonymous: boolean
-  t: TFunction
-  language: string
-}
-
-function escapeHtml(value: unknown): string {
-  return String(value).replaceAll(
-    /[&<>"']/g,
-    (character) => `&#${character.charCodeAt(0)};`
-  )
-}
-
-function subjectName(options: ReportOptions): string {
-  if (options.anonymous) return options.t('Anonymous channel')
-  return options.state.subject?.name ?? ''
-}
-
-/**
- * What a report may show. Upstream replies and errors can name the channel's
- * host, so an anonymous report leaves them out.
- */
-function reportContent(options: ReportOptions) {
-  const { checks } = options.state
-  const { models } = options.report
-  if (!options.anonymous) return { checks, models }
-  const shared: QualityState['checks'] = {}
-  for (const { evidence: _evidence, ...check } of Object.values(checks)) {
-    const summary = check.summary && {
-      key: check.summary.key,
-      params: {
-        ...check.summary.params,
-        ...(check.summary.params?.error != null && { error: '…' }),
-      },
-    }
-    shared[check.id] = { ...check, summary }
-  }
-  return {
-    checks: shared,
-    models: models?.map(({ error: _error, ...model }) => model),
-  }
-}
-
-export function reportJson(options: ReportOptions): string {
-  const { checks, models } = reportContent(options)
-  return JSON.stringify(
-    {
-      channel: subjectName(options),
-      ...options.report,
-      models,
-      checks: Object.values(checks),
-    },
-    null,
-    2
-  )
-}
-
-export function reportFileName(
-  options: ReportOptions,
-  extension: string
-): string {
-  const day = new Date(options.report.finished_at).toISOString().slice(0, 10)
-  const model = options.report.model.replaceAll(/[^a-z0-9.-]+/gi, '-')
-  return `claude-quality-${model}-${day}.${extension}`
-}
+export { reportFileName, reportJson, type ReportOptions }
 
 /** A self-contained page: no scripts, no outside requests, and every value escaped. */
 export function reportHtml(options: ReportOptions): string {
   const { state, report, t } = options
-  const { checks, models: modelResults = [] } = reportContent(options)
+  const content = reportContent(options)
   const level = LEVEL_META[report.level]
   const stats = report.stats
   const title = t('Claude channel quality report')
@@ -131,40 +63,38 @@ export function reportHtml(options: ReportOptions): string {
 
   const verdicts = VERDICTS.map((verdict) => {
     const status = report.verdicts[verdict.id]
-    const value = verdict.values[status === 'skip' ? 'unknown' : status]
-    return `<div class="tile" style="--tone:${TONE_COLORS[STATE_META[status].tone]}"><span>${escapeHtml(t(verdict.labelKey))}</span><b class="tone">${escapeHtml(t(value))}</b></div>`
+    return `<div class="tile" style="--tone:${TONE_COLORS[STATE_META[status].tone]}"><span>${escapeHtml(t(verdict.labelKey))}</span><b class="tone">${escapeHtml(t(verdict.values[status]))}</b></div>`
   }).join('')
 
   const domains = DOMAINS.map((domain) => {
     const rows = domain.checks
+      .filter((check) => state.plan.includes(check.id))
       .map(({ id, labelKey }) => {
-        const check = checks[id]
+        const check = content.checks[id]
         const meta = STATE_META[checkState(state, id)]
         const summary = check?.summary
           ? t(check.summary.key, check.summary.params)
           : ''
+        const items = (check?.items ?? [])
+          .map(
+            (item) =>
+              `<tr style="--tone:${TONE_COLORS[STATE_META[item.status].tone]}"><td><i class="dot"></i></td><td>${escapeHtml(t(item.name))}</td><td>${escapeHtml(item.expected || '–')}</td><td>${escapeHtml(item.actual || '–')}</td></tr>`
+          )
+          .join('')
+        const conditions = items
+          ? `<details><summary>${escapeHtml(t('Conditions'))} (${check?.items?.length})</summary><table><tr><th></th><th></th><th>${escapeHtml(t('Expected'))}</th><th>${escapeHtml(t('Actual'))}</th></tr>${items}</table></details>`
+          : ''
         const evidence = check?.evidence
           ? `<details><summary>JSON</summary><pre>${escapeHtml(JSON.stringify(check.evidence, null, 2))}</pre></details>`
           : ''
-        return `<li style="--tone:${TONE_COLORS[meta.tone]}"><div class="row"><i></i><strong>${escapeHtml(t(labelKey))}</strong><em>${escapeHtml(t(meta.labelKey))}</em></div><p>${escapeHtml(summary)}</p>${evidence}</li>`
+        return `<li style="--tone:${TONE_COLORS[meta.tone]}"><div class="row"><i class="dot"></i><strong>${escapeHtml(t(labelKey))}</strong><em>${escapeHtml(t(meta.labelKey))}</em></div><p>${escapeHtml(summary)}</p>${conditions}${evidence}</li>`
       })
       .join('')
-    return `<section class="card"><h2>${escapeHtml(t(domain.labelKey))}</h2><ul>${rows}</ul></section>`
+    return rows
+      ? `<section class="card"><h2>${escapeHtml(t(domain.labelKey))}</h2><ul>${rows}</ul></section>`
+      : ''
   }).join('')
 
-  const items = (checks.iq?.metrics?.items ?? []) as IQItem[]
-  const iq = items
-    .map(
-      (item) =>
-        `<tr><td>${item.correct ? '✓' : '✗'}</td><td>${escapeHtml(t(item.name))}</td><td>${escapeHtml(item.expected)}</td><td>${escapeHtml(item.stated || '–')}</td></tr>`
-    )
-    .join('')
-  const models = modelResults
-    .map(
-      (model) =>
-        `<tr><td>${model.available ? '✓' : '✗'}</td><td>${escapeHtml(model.model)}</td><td>${model.latency_ms} ms</td></tr>`
-    )
-    .join('')
   const deductions = report.deductions
     .map(
       (deduction) =>
@@ -177,7 +107,7 @@ export function reportHtml(options: ReportOptions): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
 <title>${escapeHtml(title)}</title>
 <style>${REPORT_CSS}</style>
 </head>
@@ -193,9 +123,11 @@ export function reportHtml(options: ReportOptions): string {
 </header>
 <div class="grid four">${verdicts}</div>
 <div class="grid six">${tiles}</div>
+${signatureSection(content.checks, t)}
 <div class="grid two">${domains}</div>
-${iq ? `<section class="card"><h2>${escapeHtml(t('Reasoning test'))}</h2><table>${iq}</table></section>` : ''}
-${models ? `<section class="card"><h2>${escapeHtml(t('Model availability'))}</h2><table>${models}</table></section>` : ''}
+${reasoningSection(content.checks, t)}
+${pelicanSection(content.checks, t)}
+${modelSection(content.models, t)}
 </body>
 </html>`
 }

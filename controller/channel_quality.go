@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/service/claudeprobe"
 	"github.com/QuantumNous/new-api/setting/reasoning"
 
@@ -25,14 +27,67 @@ import (
 // qualityPingInterval keeps proxies from closing the stream during a slow probe.
 const qualityPingInterval = 15 * time.Second
 
+// maxPastedSignatureBytes bounds the text of an offline signature decode.
+const maxPastedSignatureBytes = 2 << 20
+
+// qualityTestSettings are the settings both kinds of quality tests take.
+type qualityTestSettings struct {
+	Models          []string            `json:"models"`
+	Options         claudeprobe.Options `json:"options"`
+	OfficialKey     string              `json:"official_key"`
+	OfficialBaseURL string              `json:"official_base_url"`
+}
+
+// target starts a probe target from the settings. An official key replays
+// signatures at an address the admin names, so that request is SSRF-protected.
+func (s *qualityTestSettings) target() (claudeprobe.Target, error) {
+	target := claudeprobe.Target{Options: s.Options}
+	for _, name := range s.Models {
+		if name = strings.TrimSpace(name); name != "" && !slices.Contains(target.Models, name) {
+			target.Models = append(target.Models, name)
+		}
+	}
+	if !slices.Contains([]string{"low", "medium", "high", "xhigh", "max"}, target.Options.Effort) {
+		target.Options.Effort = ""
+	}
+	key := strings.TrimSpace(s.OfficialKey)
+	if key == "" {
+		return target, nil
+	}
+	endpoint, err := claudeMessagesURL(cmp.Or(strings.TrimSpace(s.OfficialBaseURL), constant.GetChannelBaseURL(constant.ChannelTypeAnthropic)))
+	if err != nil {
+		return target, err
+	}
+	if err := service.ValidateSSRFProtectedFetchURL(endpoint); err != nil {
+		return target, err
+	}
+	target.Official = &claudeprobe.Official{Client: withoutRedirects(service.GetSSRFProtectedHTTPClient()), Endpoint: endpoint, Header: GetClaudeAuthHeader(key)}
+	target.Secrets = append(target.Secrets, key)
+	return target, nil
+}
+
 // TestChannelQuality probes a saved Claude channel and streams the results.
 func TestChannelQuality(c *gin.Context) {
 	var req struct {
-		ChannelID int    `json:"channel_id"`
-		Model     string `json:"model"`
-		Full      bool   `json:"full"`
+		ChannelID int `json:"channel_id"`
+		qualityTestSettings
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || req.ChannelID <= 0 || strings.TrimSpace(req.Model) == "" {
+	if err := c.ShouldBindJSON(&req); err != nil || req.ChannelID <= 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	// Naming an address to send requests to takes the same permission as testing
+	// a custom endpoint.
+	if strings.TrimSpace(req.OfficialKey) != "" && !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
+		common.ApiErrorT(c, "You are not allowed to use an official key")
+		return
+	}
+	target, err := req.target()
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if len(target.Models) == 0 {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
@@ -81,11 +136,16 @@ func TestChannelQuality(c *gin.Context) {
 
 	// Probes name the model the way the relay would name it upstream.
 	c.Set("model_mapping", channel.GetModelMapping())
-	var upstreamModels []string
-	for _, name := range append([]string{strings.TrimSpace(req.Model)}, channel.GetModels()...) {
-		if !strings.Contains(strings.ToLower(name), "claude") && len(upstreamModels) > 0 {
-			continue
+	names := target.Models
+	if target.Options.AllModels {
+		for _, name := range channel.GetModels() {
+			if strings.Contains(strings.ToLower(name), "claude") {
+				names = append(names, name)
+			}
 		}
+	}
+	var upstreamModels []string
+	for _, name := range names {
 		info := &relaycommon.RelayInfo{
 			OriginModelName: name,
 			ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: reasoning.BaseModelName(name)},
@@ -99,43 +159,75 @@ func TestChannelQuality(c *gin.Context) {
 		}
 	}
 
-	streamQualityTest(c, claudeprobe.Target{
-		Client: client, Endpoint: endpoint, Header: headers, Secret: key,
-		Model: upstreamModels[0], Models: upstreamModels, Full: req.Full,
-	})
+	target.Client, target.Endpoint, target.Header = client, endpoint, headers
+	target.Secrets = append(target.Secrets, key)
+	target.Model, target.Models = upstreamModels[0], upstreamModels
+	streamQualityTest(c, target)
 }
 
 // TestCustomEndpointQuality probes an endpoint that is not saved as a channel.
 // The results quote its replies, so the request goes through the SSRF-protected
-// client.
+// client. A proxy makes the connection itself; like the proxy of a channel, it
+// is trusted to whoever may edit channel credentials.
 func TestCustomEndpointQuality(c *gin.Context) {
 	var req struct {
 		BaseURL string `json:"base_url"`
 		Key     string `json:"key"`
-		Model   string `json:"model"`
-		Full    bool   `json:"full"`
+		Proxy   string `json:"proxy"`
+		qualityTestSettings
 	}
 	err := c.ShouldBindJSON(&req)
-	key, modelName := strings.TrimSpace(req.Key), strings.TrimSpace(req.Model)
-	if err != nil || key == "" || modelName == "" {
+	key := strings.TrimSpace(req.Key)
+	if err != nil || key == "" {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	endpoint, err := claudeMessagesURL(req.BaseURL)
+	target, err := req.target()
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	if err := service.ValidateSSRFProtectedFetchURL(endpoint); err != nil {
+	if target.Endpoint, err = claudeMessagesURL(req.BaseURL); err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	headers := GetClaudeAuthHeader(key)
-	headers.Set("Authorization", "Bearer "+key)
-	streamQualityTest(c, claudeprobe.Target{
-		Client: service.GetSSRFProtectedHTTPClient(), Endpoint: endpoint, Header: headers, Secret: key,
-		Model: modelName, Models: []string{modelName}, Full: req.Full,
-	})
+	if err := service.ValidateSSRFProtectedFetchURL(target.Endpoint); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	target.Client = service.GetSSRFProtectedHTTPClient()
+	if strings.TrimSpace(req.Proxy) != "" {
+		if err := service.ValidateProxyURL(req.Proxy); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		if target.Client, err = service.GetHttpClientWithProxy(req.Proxy); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	}
+	target.Header = GetClaudeAuthHeader(key)
+	target.Header.Set("Authorization", "Bearer "+key)
+	target.Secrets = append(target.Secrets, key)
+	// Without a name, the probe asks the endpoint for its models.
+	if len(target.Models) > 0 {
+		target.Model = target.Models[0]
+	}
+	streamQualityTest(c, target)
+}
+
+// DecodeThinkingSignature reads pasted thinking signatures without sending them
+// anywhere.
+func DecodeThinkingSignature(c *gin.Context) {
+	var req struct {
+		Text string `json:"text"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxPastedSignatureBytes)
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	common.ApiSuccess(c, claudeprobe.DecodeSignatures(req.Text))
 }
 
 // claudeMessagesURL accepts a base URL with or without its /v1/messages path.
@@ -149,11 +241,15 @@ func claudeMessagesURL(baseURL string) (string, error) {
 	return base + "/v1/messages", nil
 }
 
+// withoutRedirects keeps a key from following a redirect to another host.
+func withoutRedirects(client *http.Client) *http.Client {
+	fixed := *client
+	fixed.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &fixed
+}
+
 func streamQualityTest(c *gin.Context, target claudeprobe.Target) {
-	// The key must not follow a redirect to another host.
-	client := *target.Client
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	target.Client = &client
+	target.Client = withoutRedirects(target.Client)
 	target.RetryDelay = 2 * time.Second
 
 	c.Header("Content-Type", "text/event-stream")
@@ -188,7 +284,8 @@ func streamQualityTest(c *gin.Context, target claudeprobe.Target) {
 				common.SysError(common.LogText("failed to encode a quality test event: %s", err.Error()))
 				return
 			}
-			line = fmt.Sprintf("data: %s\n\n", data)
+			// A reply can quote the key in any field that is shown.
+			line = fmt.Sprintf("data: %s\n\n", target.Mask(string(data)))
 		case <-ping.C:
 		case <-ctx.Done():
 			return
