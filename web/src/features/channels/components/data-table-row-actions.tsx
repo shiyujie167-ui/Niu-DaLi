@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
 import type { Row } from '@tanstack/react-table'
 import {
   MoreHorizontal,
@@ -26,6 +27,7 @@ import {
   Gauge,
   DollarSign,
   Download,
+  Fingerprint,
   Copy,
   Power,
   PowerOff,
@@ -52,6 +54,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { claudeModels, isTestable } from '@/features/channel-quality/lib/launch'
 import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,
@@ -81,6 +84,7 @@ interface DataTableRowActionsProps {
 
 export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const { t } = useTranslation()
+  const navigate = useNavigate()
   const layout = useContext(ChannelRowActionsLayoutContext)
   const channel = row.original
   const modelFetchable = useChannelModelFetchable(channel)
@@ -284,6 +288,23 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
               <PlugZap size={16} />
             </DropdownMenuShortcut>
           </DropdownMenuItem>
+
+          {/* Quality test (only for channels that serve Claude models) */}
+          {isTestable(channel) && claudeModels(channel.models).length > 0 && (
+            <DropdownMenuItem
+              onClick={() =>
+                void navigate({
+                  to: '/channel-quality',
+                  search: { channel: channel.id },
+                })
+              }
+            >
+              {t('Quality test')}
+              <DropdownMenuShortcut>
+                <Fingerprint size={16} />
+              </DropdownMenuShortcut>
+            </DropdownMenuItem>
+          )}
 
           {/* Query Balance */}
           {balanceQueryable && (

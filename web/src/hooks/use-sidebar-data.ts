@@ -22,6 +22,7 @@ import {
   ClipboardList,
   CreditCard,
   FileText,
+  Fingerprint,
   FlaskConical,
   Key,
   LayoutDashboard,
@@ -137,6 +138,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Channels'),
             url: '/channels',
             icon: Radio,
+          },
+          {
+            title: t('Channel quality'),
+            url: '/channel-quality',
+            icon: Fingerprint,
           },
           {
             title: t('Models'),
