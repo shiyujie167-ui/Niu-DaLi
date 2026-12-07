@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,6 +121,118 @@ func TestClaudeStreamHandlerEndsAtMessageStop(t *testing.T) {
 
 	_, err = fmt.Fprint(pw, "data: {\"type\":\"ping\"}\n\n")
 	require.ErrorIs(t, err, io.ErrClosedPipe, "the upstream body should be closed once message_stop is relayed")
+}
+
+// A channel param override can make the upstream stream for a client that asked
+// for JSON. The client must get, and be billed for, the non-streaming reply.
+func TestNonStreamClientGetsJSONFromStreamingUpstream(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	const start = `data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"cache_read_input_tokens":70,"cache_creation_input_tokens":30,"output_tokens":1,"service_tier":"standard"}}}
+
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}
+
+data: {"type":"ping"}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Let me "}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"see"}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"c2ln"}}
+
+data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}
+
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"你好 <b>\n"}}
+
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"\"bye\""}}
+
+data: {"type":"content_block_delta","index":1,"delta":{"type":"citations_delta","citation":{"type":"char_location","cited_text":"x"}}}
+
+data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"get","input":{},"caller":{"type":"direct"}}}
+
+data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"id\":90071992"}}
+
+data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"54740993}"}}
+
+data: {"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"toolu_2","name":"get","input":{}}}
+
+data: {"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"cut\":"}}
+
+data: {"type":"message_delta","delta":{"stop_reason":"max_tokens","stop_sequence":null},"usage":{"output_tokens":42,"cache_read_input_tokens":null}}
+
+`
+	const stop = "data: {\"type\":\"message_stop\"}\n\n"
+
+	for _, tc := range []struct {
+		name         string
+		upstream     string
+		wantBody     string
+		wantDoErr    string
+		wantReplyErr string
+	}{
+		{
+			name:     "complete",
+			upstream: start + stop,
+			wantBody: `{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"thinking","thinking":"Let me see","signature":"c2ln"},{"type":"text","text":"你好 <b>\n\"bye\"","citations":[{"type":"char_location","cited_text":"x"}]},{"type":"tool_use","id":"toolu_1","name":"get","input":{"id":9007199254740993},"caller":{"type":"direct"}},{"type":"tool_use","id":"toolu_2","name":"get","input":{}}],"stop_reason":"max_tokens","stop_sequence":null,"usage":{"input_tokens":10,"cache_read_input_tokens":70,"cache_creation_input_tokens":30,"output_tokens":42,"service_tier":"standard","cache_creation":{"ephemeral_5m_input_tokens":30}}}`,
+		},
+		{
+			name:         "upstream error event",
+			upstream:     start + `data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}` + "\n\n",
+			wantReplyErr: "Overloaded",
+		},
+		{
+			name:      "cut off",
+			upstream:  start,
+			wantDoErr: "upstream stream ended before message_stop",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+				_, _ = io.WriteString(w, tc.upstream)
+			}))
+			t.Cleanup(server.Close)
+
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader("{}"))
+			info := &relaycommon.RelayInfo{
+				RelayFormat: types.RelayFormatClaude,
+				ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: server.URL, UpstreamModelName: "claude-opus-5-5"},
+			}
+			adaptor := &Adaptor{}
+			resp, err := adaptor.DoRequest(c, info, strings.NewReader("{}"))
+			if tc.wantDoErr != "" {
+				require.ErrorContains(t, err, tc.wantDoErr)
+				return
+			}
+			require.NoError(t, err)
+			usage, apiErr := adaptor.DoResponse(c, resp.(*http.Response), info)
+			if tc.wantReplyErr != "" {
+				require.NotNil(t, apiErr)
+				assert.Equal(t, http.StatusInternalServerError, apiErr.StatusCode)
+				assert.Contains(t, apiErr.Error(), tc.wantReplyErr)
+				assert.Empty(t, recorder.Body.String())
+				return
+			}
+			require.Nil(t, apiErr)
+			assert.Equal(t, "application/json", recorder.Header().Get("Content-Type"))
+			assert.JSONEq(t, tc.wantBody, recorder.Body.String())
+			assert.Contains(t, recorder.Body.String(), "9007199254740993", "tool input must keep its exact digits")
+
+			billed, ok := usage.(*dto.Usage)
+			require.True(t, ok)
+			canonical, ok := billed.BillingUsage.CanonicalUsage()
+			require.True(t, ok)
+			assert.Equal(t, 42, canonical.CompletionTokens)
+			assert.Equal(t, 70, billed.PromptTokensDetails.CachedTokens)
+			assert.Equal(t, 30, billed.PromptTokensDetails.CachedCreationTokens)
+			assert.Equal(t, 10, billed.PromptTokens)
+		})
+	}
 }
 
 func TestResponseOpenAI2ClaudeToolUseInputIsObject(t *testing.T) {
