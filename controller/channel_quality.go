@@ -3,11 +3,13 @@ package controller
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -19,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/service/claudeprobe"
 	"github.com/QuantumNous/new-api/setting/reasoning"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
@@ -29,6 +32,21 @@ const qualityPingInterval = 15 * time.Second
 
 // maxPastedSignatureBytes bounds the text of an offline signature decode.
 const maxPastedSignatureBytes = 2 << 20
+
+// How long a quality test may take. Checks that have not finished by then end
+// as inconclusive.
+const (
+	adminTestLimit   = time.Hour
+	visitorTestLimit = 20 * time.Minute
+)
+
+// What the tests of visitors may take from the gateway at any time.
+const (
+	maxVisitorTests        = 8
+	maxVisitorTestsPerIP   = 2
+	maxVisitorReplyBytes   = 24 << 20
+	visitorTestConcurrency = 4
+)
 
 // qualityTestSettings are the settings both kinds of quality tests take.
 type qualityTestSettings struct {
@@ -162,23 +180,53 @@ func TestChannelQuality(c *gin.Context) {
 	target.Client, target.Endpoint, target.Header = client, endpoint, headers
 	target.Secrets = append(target.Secrets, key)
 	target.Model, target.Models = upstreamModels[0], upstreamModels
-	streamQualityTest(c, target)
+	streamQualityTest(c, target, adminTestLimit)
+}
+
+// customEndpoint is an endpoint that is not saved as a channel.
+type customEndpoint struct {
+	BaseURL string `json:"base_url"`
+	Key     string `json:"key"`
+	qualityTestSettings
+}
+
+// target addresses the endpoint. The results quote its replies, so the requests
+// go through the SSRF-protected client.
+func (e *customEndpoint) target() (claudeprobe.Target, error) {
+	target, err := e.qualityTestSettings.target()
+	if err != nil {
+		return target, err
+	}
+	key := strings.TrimSpace(e.Key)
+	if key == "" {
+		return target, common.NewMessage("Invalid parameters")
+	}
+	if target.Endpoint, err = claudeMessagesURL(e.BaseURL); err != nil {
+		return target, err
+	}
+	if err := service.ValidateSSRFProtectedFetchURL(target.Endpoint); err != nil {
+		return target, err
+	}
+	target.Client = service.GetSSRFProtectedHTTPClient()
+	target.Header = GetClaudeAuthHeader(key)
+	target.Header.Set("Authorization", "Bearer "+key)
+	target.Secrets = append(target.Secrets, key)
+	// Without a name, the probe asks the endpoint for its models.
+	if len(target.Models) > 0 {
+		target.Model = target.Models[0]
+	}
+	return target, nil
 }
 
 // TestCustomEndpointQuality probes an endpoint that is not saved as a channel.
-// The results quote its replies, so the request goes through the SSRF-protected
-// client. A proxy makes the connection itself; like the proxy of a channel, it
-// is trusted to whoever may edit channel credentials.
+// A proxy makes the connection itself; like the proxy of a channel, it is
+// trusted to whoever may edit channel credentials.
 func TestCustomEndpointQuality(c *gin.Context) {
 	var req struct {
-		BaseURL string `json:"base_url"`
-		Key     string `json:"key"`
-		Proxy   string `json:"proxy"`
-		qualityTestSettings
+		Proxy string `json:"proxy"`
+		customEndpoint
 	}
-	err := c.ShouldBindJSON(&req)
-	key := strings.TrimSpace(req.Key)
-	if err != nil || key == "" {
+	if err := c.ShouldBindJSON(&req); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
@@ -187,15 +235,6 @@ func TestCustomEndpointQuality(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if target.Endpoint, err = claudeMessagesURL(req.BaseURL); err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	if err := service.ValidateSSRFProtectedFetchURL(target.Endpoint); err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	target.Client = service.GetSSRFProtectedHTTPClient()
 	if strings.TrimSpace(req.Proxy) != "" {
 		if err := service.ValidateProxyURL(req.Proxy); err != nil {
 			common.ApiError(c, err)
@@ -206,14 +245,73 @@ func TestCustomEndpointQuality(c *gin.Context) {
 			return
 		}
 	}
-	target.Header = GetClaudeAuthHeader(key)
-	target.Header.Set("Authorization", "Bearer "+key)
-	target.Secrets = append(target.Secrets, key)
-	// Without a name, the probe asks the endpoint for its models.
-	if len(target.Models) > 0 {
-		target.Model = target.Models[0]
+	streamQualityTest(c, target, adminTestLimit)
+}
+
+// visitorTests counts the running tests of visitors by IP address.
+var visitorTests = struct {
+	sync.Mutex
+	byIP map[string]int
+}{byIP: map[string]int{}}
+
+// beginVisitorTest reserves a test for an address until the returned function
+// is called. It returns nil when too many are running.
+func beginVisitorTest(ip string) func() {
+	visitorTests.Lock()
+	defer visitorTests.Unlock()
+	running := 0
+	for _, count := range visitorTests.byIP {
+		running += count
 	}
-	streamQualityTest(c, target)
+	if running >= maxVisitorTests || visitorTests.byIP[ip] >= maxVisitorTestsPerIP {
+		return nil
+	}
+	visitorTests.byIP[ip]++
+	return func() {
+		visitorTests.Lock()
+		defer visitorTests.Unlock()
+		visitorTests.byIP[ip]--
+		if visitorTests.byIP[ip] == 0 {
+			delete(visitorTests.byIP, ip)
+		}
+	}
+}
+
+// TestVisitorEndpointQuality probes an endpoint for anyone who opens the public
+// test page. It takes no proxy and no official key, and reaches only public
+// addresses, whatever the gateway itself may fetch.
+func TestVisitorEndpointQuality(c *gin.Context) {
+	fetch := system_setting.GetFetchSetting()
+	if !fetch.EnableSSRFProtection || fetch.AllowPrivateIp || !fetch.ApplyIPFilterForDomain {
+		common.ApiErrorT(c, "Public tests are off until the SSRF protection of this site blocks private addresses")
+		return
+	}
+	var req customEndpoint
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	req.OfficialKey = ""
+	req.Options.Concurrency = visitorTestConcurrency
+	req.Options.Compaction = false
+	target, err := req.target()
+	if err != nil {
+		// Why an address is blocked would describe the network of the server.
+		if _, shown := errors.AsType[*common.Message](err); !shown {
+			err = common.NewMessage("This address cannot be tested")
+		}
+		common.ApiError(c, err)
+		return
+	}
+	target.ReplyLimit = maxVisitorReplyBytes
+
+	end := beginVisitorTest(c.ClientIP())
+	if end == nil {
+		common.ApiErrorT(c, "Too many tests are running. Try again in a few minutes")
+		return
+	}
+	defer end()
+	streamQualityTest(c, target, visitorTestLimit)
 }
 
 // DecodeThinkingSignature reads pasted thinking signatures without sending them
@@ -248,7 +346,7 @@ func withoutRedirects(client *http.Client) *http.Client {
 	return &fixed
 }
 
-func streamQualityTest(c *gin.Context, target claudeprobe.Target) {
+func streamQualityTest(c *gin.Context, target claudeprobe.Target, limit time.Duration) {
 	target.Client = withoutRedirects(target.Client)
 	target.RetryDelay = 2 * time.Second
 
@@ -259,10 +357,13 @@ func streamQualityTest(c *gin.Context, target claudeprobe.Target) {
 
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
+	// A test that takes too long still reports what it found.
+	testCtx, stopTest := context.WithTimeout(ctx, limit)
+	defer stopTest()
 	events := make(chan claudeprobe.Event)
 	gopool.Go(func() {
 		defer close(events)
-		claudeprobe.Run(ctx, target, func(event claudeprobe.Event) {
+		claudeprobe.Run(testCtx, target, func(event claudeprobe.Event) {
 			select {
 			case events <- event:
 			case <-ctx.Done():

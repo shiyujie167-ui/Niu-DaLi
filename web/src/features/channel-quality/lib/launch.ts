@@ -92,6 +92,10 @@ export function buildTarget(
   const baseUrl = form.baseUrl.trim()
   const key = form.key.trim()
   if (!key || !URL.canParse(baseUrl)) return null
+  if (form.kind === 'visitor') {
+    const name = new URL(baseUrl).host
+    return { ...common, kind: 'visitor', baseUrl, key, name }
+  }
   return {
     ...common,
     kind: 'custom',

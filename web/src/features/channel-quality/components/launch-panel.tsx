@@ -51,6 +51,7 @@ export function LaunchPanel(props: {
   const [settingsOpen, setSettingsOpen] = useState(true)
   const [decoderOpen, setDecoderOpen] = useState(false)
   const { form, update, canTestCustom, target } = props.launch
+  const isVisitor = form.kind === 'visitor'
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault()
@@ -68,19 +69,23 @@ export function LaunchPanel(props: {
           className='flex flex-col gap-4'
           onSubmit={handleSubmit}
         >
-          <Tabs
-            value={form.kind}
-            onValueChange={(kind: LaunchForm['kind']) =>
-              update({ kind, models: '' })
-            }
-          >
-            <TabsList>
-              <TabsTrigger value='channel'>{t('Saved channel')}</TabsTrigger>
-              {canTestCustom && (
-                <TabsTrigger value='custom'>{t('Custom endpoint')}</TabsTrigger>
-              )}
-            </TabsList>
-          </Tabs>
+          {!isVisitor && (
+            <Tabs
+              value={form.kind}
+              onValueChange={(kind: LaunchForm['kind']) =>
+                update({ kind, models: '' })
+              }
+            >
+              <TabsList>
+                <TabsTrigger value='channel'>{t('Saved channel')}</TabsTrigger>
+                {canTestCustom && (
+                  <TabsTrigger value='custom'>
+                    {t('Custom endpoint')}
+                  </TabsTrigger>
+                )}
+              </TabsList>
+            </Tabs>
+          )}
           <LaunchFields launch={props.launch} disabled={props.running} />
 
           <Collapsible
@@ -92,12 +97,14 @@ export function LaunchPanel(props: {
               <div className='-m-1 flex flex-col gap-3 p-1'>
                 <ModelChips launch={props.launch} disabled={props.running} />
                 <PresetCards launch={props.launch} disabled={props.running} />
-                <AdvancedSettings
-                  launch={props.launch}
-                  disabled={props.running}
-                  anonymous={props.anonymous}
-                  onAnonymousChange={props.onAnonymousChange}
-                />
+                {!isVisitor && (
+                  <AdvancedSettings
+                    launch={props.launch}
+                    disabled={props.running}
+                    anonymous={props.anonymous}
+                    onAnonymousChange={props.onAnonymousChange}
+                  />
+                )}
               </div>
             </CollapsibleContent>
 
@@ -139,28 +146,36 @@ export function LaunchPanel(props: {
                   {t('Start test')}
                 </Button>
               )}
-              <Button
-                type='button'
-                variant='outline'
-                onClick={() => setDecoderOpen(true)}
-              >
-                <ScanSearch aria-hidden='true' />
-                {t('Decode signatures offline')}
-              </Button>
+              {!isVisitor && (
+                <Button
+                  type='button'
+                  variant='outline'
+                  onClick={() => setDecoderOpen(true)}
+                >
+                  <ScanSearch aria-hidden='true' />
+                  {t('Decode signatures offline')}
+                </Button>
+              )}
               <CollapsibleTrigger render={<Button variant='ghost' />}>
                 <Settings2 aria-hidden='true' />
                 {settingsOpen ? t('Hide test settings') : t('Test settings')}
               </CollapsibleTrigger>
               <p className='text-muted-foreground basis-full text-xs'>
-                {t(
-                  'Requests go straight to the upstream and use its quota. Keys are not saved.'
-                )}
+                {isVisitor
+                  ? t(
+                      'The server of this site sends the test requests, which use the balance of your key. Your key is not saved.'
+                    )
+                  : t(
+                      'Requests go straight to the upstream and use its quota. Keys are not saved.'
+                    )}
               </p>
             </div>
           </Collapsible>
         </form>
       </CardContent>
-      <DecodeDialog open={decoderOpen} onOpenChange={setDecoderOpen} />
+      {!isVisitor && (
+        <DecodeDialog open={decoderOpen} onOpenChange={setDecoderOpen} />
+      )}
     </Card>
   )
 }

@@ -934,6 +934,11 @@ export const STATIC_I18N_KEYS = [
   'Channel priorities changed. Refresh and try again.',
   'Invalid channel priority move',
   'Channel priority is outside the sortable range',
+  // Public Claude test page: API errors.
+  'Public tests are off until the SSRF protection of this site blocks private addresses',
+  'This address cannot be tested',
+  'Too many tests are running. Try again in a few minutes',
+  'You started many tests. Try again later',
   // Claude channel quality: check names, verdicts and probe results.
   '1-hour cache',
   '12 questions with new numbers every time',

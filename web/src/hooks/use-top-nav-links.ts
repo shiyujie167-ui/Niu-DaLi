@@ -39,6 +39,7 @@ export type TopNavLink = {
  *   console: true,
  *   pricing: { enabled: true, requireAuth: false },
  *   rankings: { enabled: true, requireAuth: false },
+ *   claudeCheck: { enabled: true, requireAuth: false },
  *   docs: true,
  *   about: true
  * }
@@ -84,6 +85,15 @@ export function useTopNavLinks(): TopNavLink[] {
   if (rankings && typeof rankings === 'object' && rankings.enabled) {
     const requiresAuth = rankings.requireAuth && !isAuthed
     links.push({ title: t('Rankings'), href: '/rankings', requiresAuth })
+  }
+
+  const claudeCheck = modules.claudeCheck
+  if (claudeCheck.enabled) {
+    links.push({
+      title: t('Claude authenticity test'),
+      href: '/claude-check',
+      requiresAuth: claudeCheck.requireAuth && !isAuthed,
+    })
   }
 
   // Infinite Canvas — a separate workspace (infinite-canvas) served on its own

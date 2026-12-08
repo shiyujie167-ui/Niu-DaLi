@@ -21,6 +21,7 @@ import {
   createServerError,
   requireServerSuccess,
 } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import type { QualityEvent, QualityTarget, ThinkingSignature } from './types'
 
@@ -38,20 +39,33 @@ export async function runQualityTest(
     official_key: target.officialKey,
     official_base_url: target.officialBaseUrl,
   }
-  const body =
-    target.kind === 'channel'
-      ? { channel_id: target.channelId, ...settings }
-      : {
-          base_url: target.baseUrl,
-          key: target.key,
-          proxy: target.proxy,
-          ...settings,
-        }
-  const response = await fetch(`/api/channel/quality/${target.kind}`, {
+  let path = `/api/channel/quality/${target.kind}`
+  let body: Record<string, unknown>
+  if (target.kind === 'channel') {
+    body = { channel_id: target.channelId, ...settings }
+  } else if (target.kind === 'custom') {
+    body = {
+      base_url: target.baseUrl,
+      key: target.key,
+      proxy: target.proxy,
+      ...settings,
+    }
+  } else {
+    path = '/api/claude-check'
+    body = {
+      base_url: target.baseUrl,
+      key: target.key,
+      models: target.models,
+      options: target.options,
+    }
+  }
+  // Visitors of the public page have no session to refresh.
+  const isSignedIn = Boolean(useAuthStore.getState().auth.user)
+  const response = await fetch(path, {
     method: 'POST',
     credentials: 'include',
     headers: {
-      ...(await getFreshAuthHeaders()),
+      ...(isSignedIn ? await getFreshAuthHeaders() : {}),
       // The gateway's gzip would hold back every event until the test ends.
       Accept: 'text/event-stream',
       'Content-Type': 'application/json',
@@ -66,6 +80,11 @@ export async function runQualityTest(
     !contentType.includes('text/event-stream')
   ) {
     const failure: unknown = await response.json().catch(() => null)
+    if (!failure && response.status === 429) {
+      throw createServerError({
+        message_key: 'You started many tests. Try again later',
+      })
+    }
     throw createServerError(failure ?? { status: response.status })
   }
 

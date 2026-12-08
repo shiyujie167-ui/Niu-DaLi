@@ -26,6 +26,7 @@ export type HeaderNavModulesConfig = {
   console: boolean
   pricing: HeaderNavAccessConfig
   rankings: HeaderNavAccessConfig
+  claudeCheck: HeaderNavAccessConfig
   docs: boolean
   about: boolean
   [key: string]: boolean | HeaderNavAccessConfig
@@ -47,6 +48,10 @@ export const HEADER_NAV_DEFAULT: HeaderNavModulesConfig = {
   },
   rankings: {
     enabled: true,
+    requireAuth: false,
+  },
+  claudeCheck: {
+    enabled: false,
     requireAuth: false,
   },
   docs: true,
@@ -101,6 +106,7 @@ const cloneHeaderNavDefault = (): HeaderNavModulesConfig => ({
   ...HEADER_NAV_DEFAULT,
   pricing: { ...HEADER_NAV_DEFAULT.pricing },
   rankings: { ...HEADER_NAV_DEFAULT.rankings },
+  claudeCheck: { ...HEADER_NAV_DEFAULT.claudeCheck },
 })
 
 const parseAccessModule = (
@@ -149,15 +155,12 @@ export function parseHeaderNavModules(
       ...base,
       pricing: { ...base.pricing },
       rankings: { ...base.rankings },
+      claudeCheck: { ...base.claudeCheck },
     }
 
     Object.entries(parsed).forEach(([key, raw]) => {
-      if (key === 'pricing') {
-        result.pricing = parseAccessModule(raw, base.pricing)
-        return
-      }
-      if (key === 'rankings') {
-        result.rankings = parseAccessModule(raw, base.rankings)
+      if (key === 'pricing' || key === 'rankings' || key === 'claudeCheck') {
+        result[key] = parseAccessModule(raw, base[key])
         return
       }
 

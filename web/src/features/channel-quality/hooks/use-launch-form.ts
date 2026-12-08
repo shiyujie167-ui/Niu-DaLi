@@ -44,17 +44,10 @@ const SUGGESTED_MODELS = [
   'claude-haiku-5-5',
 ]
 
-export function useLaunchForm(initialChannelId: number | undefined) {
-  const user = useAuthStore((s) => s.auth.user)
-  // Naming an address or a key of one's own takes this permission.
-  const canTestCustom = hasPermission(
-    user,
-    ADMIN_PERMISSION_RESOURCES.CHANNEL,
-    ADMIN_PERMISSION_ACTIONS.SENSITIVE_WRITE
-  )
+function useFormState(initial: Partial<LaunchForm>) {
   const [form, setForm] = useState<LaunchForm>({
     kind: 'channel',
-    channelId: initialChannelId ? String(initialChannelId) : '',
+    channelId: '',
     baseUrl: '',
     key: '',
     name: '',
@@ -63,6 +56,7 @@ export function useLaunchForm(initialChannelId: number | undefined) {
     officialKey: '',
     officialBaseUrl: '',
     options: DEFAULT_OPTIONS,
+    ...initial,
   })
   const update = useCallback(
     (change: Partial<LaunchForm>) =>
@@ -77,6 +71,21 @@ export function useLaunchForm(initialChannelId: number | undefined) {
       })),
     []
   )
+  return { form, update, updateOptions }
+}
+
+export function useLaunchForm(initialChannelId: number | undefined) {
+  const user = useAuthStore((s) => s.auth.user)
+  // Naming an address or a key of one's own takes this permission.
+  const canTestCustom = hasPermission(
+    user,
+    ADMIN_PERMISSION_RESOURCES.CHANNEL,
+    ADMIN_PERMISSION_ACTIONS.SENSITIVE_WRITE
+  )
+  const state = useFormState({
+    channelId: initialChannelId ? String(initialChannelId) : '',
+  })
+  const { form } = state
 
   const channelsQuery = useQuery({
     queryKey: ['channel-quality', 'channels'],
@@ -98,9 +107,7 @@ export function useLaunchForm(initialChannelId: number | undefined) {
     isChannel && channel ? claudeModels(channel.models) : SUGGESTED_MODELS
 
   return {
-    form,
-    update,
-    updateOptions,
+    ...state,
     canTestCustom,
     channels,
     /** Model names worth offering. */
@@ -112,3 +119,19 @@ export function useLaunchForm(initialChannelId: number | undefined) {
 }
 
 export type LaunchFormState = ReturnType<typeof useLaunchForm>
+
+/** The form of the public page. It suggests testing the site it belongs to. */
+export function useVisitorLaunchForm(): LaunchFormState {
+  const state = useFormState({
+    kind: 'visitor',
+    baseUrl: window.location.origin,
+  })
+  return {
+    ...state,
+    canTestCustom: false,
+    channels: [],
+    models: SUGGESTED_MODELS,
+    defaultModel: '',
+    target: buildTarget(state.form, undefined),
+  }
+}

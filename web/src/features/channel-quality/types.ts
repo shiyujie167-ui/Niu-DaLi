@@ -248,6 +248,8 @@ export type QualityTarget = {
 } & (
   | { kind: 'channel'; channelId: number }
   | { kind: 'custom'; baseUrl: string; key: string; proxy: string }
+  /** What anyone may test on the public page. */
+  | { kind: 'visitor'; baseUrl: string; key: string }
 )
 
 export type QualityPhase = 'idle' | 'running' | 'done' | 'stopped'

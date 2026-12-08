@@ -69,8 +69,14 @@ export function LaunchFields(props: {
       </div>
     )
   }
+  const isVisitor = form.kind === 'visitor'
   return (
-    <div className='grid gap-3 sm:grid-cols-2 xl:grid-cols-4'>
+    <div
+      className={cn(
+        'grid gap-3 sm:grid-cols-2',
+        isVisitor ? 'xl:grid-cols-3' : 'xl:grid-cols-4'
+      )}
+    >
       <PlainField
         id='quality-url'
         label={t('Base URL')}
@@ -87,13 +93,15 @@ export function LaunchFields(props: {
         placeholder='sk-…'
         disabled={props.disabled}
       />
-      <PlainField
-        id='quality-name'
-        label={t('Channel name (optional)')}
-        value={form.name}
-        onValueChange={(name) => update({ name })}
-        disabled={props.disabled}
-      />
+      {!isVisitor && (
+        <PlainField
+          id='quality-name'
+          label={t('Channel name (optional)')}
+          value={form.name}
+          onValueChange={(name) => update({ name })}
+          disabled={props.disabled}
+        />
+      )}
       {modelField}
     </div>
   )

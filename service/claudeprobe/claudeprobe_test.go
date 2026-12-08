@@ -816,6 +816,34 @@ func TestRunSurvivesPanics(t *testing.T) {
 	}
 }
 
+func TestRunReadsNoMoreThanItsLimit(t *testing.T) {
+	target := newFakeServer(t, &fakeUpstream{}).target(everything)
+	target.ReplyLimit = 4 << 10
+	r := newRun(target, func(Event) {})
+	report := r.execute(t.Context())
+
+	// What was read before the limit still counts, what came later does not.
+	assert.Equal(t, StatusPass, r.checks["connect"].Status)
+	assert.Equal(t, LevelInsufficient, report.Level)
+	assert.LessOrEqual(t, r.unread.Load(), int64(0))
+}
+
+// An endpoint picks the size of its replies, and the run keeps the evidence of
+// all of them until it ends.
+func TestEvidenceKeepsLittleOfALargeReply(t *testing.T) {
+	list, fields := make([]any, 5000), map[string]any{}
+	for i := range list {
+		list[i] = "x"
+		fields[strconv.Itoa(i)] = "x"
+	}
+	r := newRun(Target{}, func(Event) {})
+
+	kept := r.evidence(map[string]any{"list": list, "fields": fields}).(map[string]any)
+
+	assert.Len(t, kept["list"], maxEvidenceItems)
+	assert.Len(t, kept["fields"], maxEvidenceItems)
+}
+
 func TestGradePelican(t *testing.T) {
 	assert.GreaterOrEqual(t, gradePelican(goodPelican), 85)
 	assert.Less(t, gradePelican(`<svg viewBox="0 0 9 9"><circle cx="4" cy="4" r="3" fill="red"/></svg>`), 45)

@@ -55,6 +55,8 @@ const headerNavSchema = z.object({
   pricingRequireAuth: z.boolean(),
   rankingsEnabled: z.boolean(),
   rankingsRequireAuth: z.boolean(),
+  claudeCheckEnabled: z.boolean(),
+  claudeCheckRequireAuth: z.boolean(),
   docs: z.boolean(),
   about: z.boolean(),
 })
@@ -89,6 +91,8 @@ const toFormValues = (config: HeaderNavModulesConfig): HeaderNavFormValues => ({
     config.rankings?.requireAuth === undefined
       ? HEADER_NAV_DEFAULT.rankings.requireAuth
       : Boolean(config.rankings.requireAuth),
+  claudeCheckEnabled: config.claudeCheck.enabled,
+  claudeCheckRequireAuth: config.claudeCheck.requireAuth,
   docs:
     config.docs === undefined ? HEADER_NAV_DEFAULT.docs : Boolean(config.docs),
   about:
@@ -130,6 +134,10 @@ export function HeaderNavigationSection({
         ...(config.rankings ?? HEADER_NAV_DEFAULT.rankings),
         enabled: values.rankingsEnabled,
         requireAuth: values.rankingsRequireAuth,
+      },
+      claudeCheck: {
+        enabled: values.claudeCheckEnabled,
+        requireAuth: values.claudeCheckRequireAuth,
       },
     }
 
@@ -178,7 +186,10 @@ export function HeaderNavigationSection({
   const accessModules: Array<{
     enabledKey: keyof HeaderNavFormValues
     requireAuthKey: keyof HeaderNavFormValues
-    requireAuthDependsOn: 'pricingEnabled' | 'rankingsEnabled'
+    requireAuthDependsOn:
+      | 'pricingEnabled'
+      | 'rankingsEnabled'
+      | 'claudeCheckEnabled'
     title: string
     description: string
     requireAuthTitle: string
@@ -204,6 +215,19 @@ export function HeaderNavigationSection({
       requireAuthTitle: t('Require login to view rankings'),
       requireAuthDescription: t(
         'Visitors must authenticate before accessing the rankings page.'
+      ),
+    },
+    {
+      enabledKey: 'claudeCheckEnabled',
+      requireAuthKey: 'claudeCheckRequireAuth',
+      requireAuthDependsOn: 'claudeCheckEnabled',
+      title: t('Claude authenticity test'),
+      description: t(
+        'Public page at /claude-check. This server sends the test requests of its visitors.'
+      ),
+      requireAuthTitle: t('Require login to run tests'),
+      requireAuthDescription: t(
+        'Visitors must authenticate before accessing the test page.'
       ),
     },
   ]

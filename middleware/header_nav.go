@@ -14,9 +14,13 @@ type headerNavAccess struct {
 	RequireAuth bool
 }
 
+// ClaudeCheckModule is the public Claude test page. It sends requests from this
+// server for anyone, so it stays off until an admin turns it on.
+const ClaudeCheckModule = "claudeCheck"
+
 func getHeaderNavAccess(module string) headerNavAccess {
 	fallback := headerNavAccess{
-		Enabled:     true,
+		Enabled:     module != ClaudeCheckModule,
 		RequireAuth: false,
 	}
 
