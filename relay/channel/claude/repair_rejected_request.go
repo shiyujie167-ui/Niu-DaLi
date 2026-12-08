@@ -21,12 +21,15 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-// A request can hold several mistakes, and the upstream names one at a time.
-const maxRequestRepairs = 3
+const (
+	// A request can hold several mistakes, and the upstream names one at a time.
+	maxRequestRepairs = 3
+	maxUnreadResends  = 2
+)
 
 // A rejectedRequestRepair fixes the mistake that the upstream's message names by
 // containing rejection. repair returns the body unchanged when it finds nothing
-// to fix.
+// to fix. Without a repair, the request is sent again as it is.
 type rejectedRequestRepair struct {
 	rejection string
 	repair    func(body []byte, message string) ([]byte, error)
@@ -50,6 +53,8 @@ var rejectedRequestRepairs = []rejectedRequestRepair{
 	{".input_schema", repairInputSchemas},
 	{"Only HTTPS URLs are supported", useHTTPSSources},
 	{"which is the maximum allowed number of output tokens", lowerMaxTokens},
+	// The upstream lost the request before running it, so nothing runs twice.
+	{"Failed to read request body", nil},
 }
 
 // signatureRepair is what a channel with claude_signature_repair fixes. One
@@ -73,6 +78,7 @@ func (a *Adaptor) repairRejectedRequest(c *gin.Context, info *relaycommon.RelayI
 		repairs = append(repairs, signatureRepair)
 	}
 	var body []byte
+	unreadResends := 0
 	for range maxRequestRepairs {
 		if resp.StatusCode != http.StatusBadRequest {
 			return resp, nil
@@ -103,11 +109,18 @@ func (a *Adaptor) repairRejectedRequest(c *gin.Context, info *relaycommon.RelayI
 			}
 		}
 		matched := repairs[index]
-		repaired, err := matched.repair(body, message)
-		if err != nil || bytes.Equal(repaired, body) {
-			return resp, nil
+		if matched.repair == nil {
+			if unreadResends == maxUnreadResends {
+				return resp, nil
+			}
+			unreadResends++
+		} else {
+			repaired, err := matched.repair(body, message)
+			if err != nil || bytes.Equal(repaired, body) {
+				return resp, nil
+			}
+			body = repaired
 		}
-		body = repaired
 		if resp, err = channel.DoApiRequest(a, c, info, bytes.NewReader(body)); err != nil {
 			return nil, err
 		}

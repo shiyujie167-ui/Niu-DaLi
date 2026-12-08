@@ -577,6 +577,7 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 		noResult   = "messages.1: `tool_use` ids were found without `tool_result` blocks immediately after: a. Each `tool_use` block must have a corresponding `tool_result` block in the next message."
 		signature  = "messages.1.content.0: Invalid `signature` in `thinking` block"
 		tooMany    = "max_tokens: 200000 > 128000, which is the maximum allowed number of output tokens for claude-sonnet-5-5"
+		unread     = "Failed to read request body"
 		user       = `{"role":"user","content":"hi"}`
 		call       = `{"type":"tool_use","id":"a","name":"f","input":{}}`
 		callTurn   = `{"role":"assistant","content":[` + call + `]}`
@@ -594,8 +595,10 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 		signatures bool
 		rejections []string
 		body       string
-		// want is the body sent last; empty when the rejection stands.
-		want string
+		// want is the body sent last; empty when the rejection stands, after
+		// resends more attempts.
+		want    string
+		resends int
 	}{
 		{
 			name:       "edited thinking is dropped from every turn",
@@ -712,6 +715,24 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 			want:       `{"messages":[` + callTurn + `],"max_tokens":128000}`,
 		},
 		{
+			name:       "a request the upstream could not read is sent again",
+			rejections: []string{unread, unread},
+			body:       messages(user),
+			want:       messages(user),
+		},
+		{
+			name:       "a request the upstream cannot read at all is given up",
+			rejections: []string{unread, unread, unread},
+			body:       messages(user),
+			resends:    2,
+		},
+		{
+			name:       "a repaired request the upstream could not read stays repaired",
+			rejections: []string{tooMany, unread},
+			body:       `{"max_tokens":200000}`,
+			want:       `{"max_tokens":128000}`,
+		},
+		{
 			name:       "a rejection with nothing to fix stands",
 			rejections: []string{edited},
 			body:       messages(user),
@@ -761,7 +782,7 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 			require.NotEmpty(t, sent)
 			assert.Equal(t, tt.body, sent[0])
 			if tt.want == "" {
-				assert.Len(t, sent, 1)
+				assert.Len(t, sent, 1+tt.resends)
 				assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
 				assert.Equal(t, reject(tt.rejections[0]), string(reply))
 				return
