@@ -8,11 +8,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/relay/channel/claude"
 	"github.com/QuantumNous/new-api/relay/channel/minimax"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	"github.com/QuantumNous/new-api/relay/channel/sub2api"
@@ -862,4 +864,103 @@ func TestRelayPrivacyLeavesLocalValidationAndPricingIntact(t *testing.T) {
 	recorder = httptest.NewRecorder()
 	engine.ServeHTTP(recorder, httptest.NewRequest("POST", "/test", nil))
 	assert.Equal(t, "partial-audio", recorder.Body.String())
+}
+
+func TestClaudeJSONKeepAlive(t *testing.T) {
+	withErrorPassthrough(t)
+	service.InitHttpClient()
+	const (
+		answer      = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
+		rejection   = `{"type":"error","error":{"type":"overloaded_error","message":"busy at https://private.invalid/v1"}}`
+		clientError = `{"type":"error","error":{"type":"api_error","message":"busy at https://***"}}`
+		interval    = 30 * time.Second
+	)
+	tests := []struct {
+		name string
+		off  bool
+		// waited is how long the client has waited when the upstream is called.
+		waited time.Duration
+		// headersFirst is an upstream that sends its headers ahead of its body.
+		headersFirst   bool
+		upstreamStatus int
+		upstreamBody   string
+		wantKeepAlive  bool
+		wantStatus     int
+		wantBody       string
+	}{
+		{"a wait for the upstream to answer", false, interval, false, http.StatusOK, answer, true, http.StatusOK, answer},
+		{"a wait for the upstream's body", false, interval - 200*time.Millisecond, true, http.StatusOK, answer, true, http.StatusOK, answer},
+		{"an error after a wait", false, interval, false, http.StatusServiceUnavailable, rejection, true, http.StatusOK, clientError},
+		{"an error at once", false, 0, false, http.StatusServiceUnavailable, rejection, false, http.StatusServiceUnavailable, clientError},
+		{"a wait past the limit", false, 11 * time.Minute, false, http.StatusOK, answer, false, http.StatusOK, answer},
+		{"a channel without the setting", true, interval, false, http.StatusOK, answer, false, http.StatusOK, answer},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			release := make(chan struct{})
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Upstream-Trace", "private")
+				if tt.headersFirst {
+					w.WriteHeader(tt.upstreamStatus)
+					w.(http.Flusher).Flush()
+				}
+				if tt.wantKeepAlive {
+					select {
+					case <-release:
+					case <-time.After(5 * time.Second):
+					}
+				}
+				if !tt.headersFirst {
+					w.WriteHeader(tt.upstreamStatus)
+				}
+				_, _ = io.WriteString(w, tt.upstreamBody)
+			}))
+			defer upstream.Close()
+			gateway := httptest.NewServer(privacyRouter(func(c *gin.Context) {
+				common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://private.invalid")
+				info := &relaycommon.RelayInfo{
+					StartTime:   time.Now().Add(-tt.waited),
+					RelayFormat: types.RelayFormatClaude,
+					ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: upstream.URL},
+				}
+				info.ChannelOtherSettings.ClaudeJSONKeepAlive = !tt.off
+				adaptor := &claude.Adaptor{}
+				response, err := adaptor.DoRequest(c, info, strings.NewReader("{}"))
+				if !assert.NoError(t, err) {
+					return
+				}
+				resp := response.(*http.Response)
+				if resp.StatusCode == http.StatusOK {
+					_, apiError := adaptor.DoResponse(c, resp, info)
+					assert.Nil(t, apiError)
+					return
+				}
+				apiError := service.RelayErrorHandler(c.Request.Context(), resp, false)
+				c.JSON(apiError.StatusCode, gin.H{"type": "error", "error": gin.H{"type": "api_error", "message": apiError.Error()}})
+			}))
+			defer gateway.Close()
+
+			client := &http.Client{Timeout: 10 * time.Second}
+			response, err := client.Post(gateway.URL+"/test", "application/json", strings.NewReader("{}"))
+			require.NoError(t, err)
+			defer response.Body.Close()
+			if tt.wantKeepAlive {
+				blank := make([]byte, 1)
+				_, err = io.ReadFull(response.Body, blank)
+				require.NoError(t, err)
+				require.Equal(t, "\n", string(blank))
+				close(release)
+			}
+			body, err := io.ReadAll(response.Body)
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.wantStatus, response.StatusCode)
+			assert.JSONEq(t, tt.wantBody, string(body))
+			assert.True(t, strings.HasPrefix(string(body), "{"), "only a wait is answered with a blank line")
+			assert.Contains(t, response.Header.Get("Content-Type"), "application/json")
+			assert.Equal(t, "local-request", response.Header.Get(common.RequestIdKey))
+			assert.Empty(t, response.Header.Get("X-Upstream-Trace"))
+		})
+	}
 }

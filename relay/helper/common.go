@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 
+	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 )
@@ -116,18 +117,67 @@ func StartStreamKeepAlive(c *gin.Context, interval time.Duration) func() {
 
 // keepAliveWriter 返回 c.Writer 链上的请求保活，包括被其他 writer（如请求插件的回复检查）包裹的情况。
 func keepAliveWriter(c *gin.Context) *streamKeepAliveWriter {
+	writer, _ := findWriter[*streamKeepAliveWriter](c)
+	return writer
+}
+
+// findWriter returns the first T among c.Writer and the writers it wraps.
+func findWriter[T any](c *gin.Context) (T, bool) {
 	var writer http.ResponseWriter = c.Writer
 	for writer != nil {
-		if keepAlive, ok := writer.(*streamKeepAliveWriter); ok {
-			return keepAlive
+		if found, ok := writer.(T); ok {
+			return found, true
 		}
 		unwrapper, ok := writer.(interface{ Unwrap() http.ResponseWriter })
 		if !ok {
-			return nil
+			break
 		}
 		writer = unwrapper.Unwrap()
 	}
-	return nil
+	var none T
+	return none, false
+}
+
+// The JSON keep-alive counts both from the start of the request. Clients and
+// proxies commonly give up after a minute without a byte. Past ten minutes an
+// upstream is as likely to fail as to answer, and the client should be free to.
+const (
+	jsonKeepAliveInterval = 30 * time.Second
+	jsonKeepAliveLimit    = 10 * time.Minute
+)
+
+// StartJSONKeepAlive sends the client whitespace, which JSON allows in front of
+// a document, while a JSON response is not ready yet. The first one commits the
+// response with status 200, so an error that comes later can only be told in
+// the body. The caller must not use c.Writer until the returned function, which
+// ends the keep-alive, has returned.
+func StartJSONKeepAlive(c *gin.Context, requestStart time.Time) func() {
+	writer, ok := findWriter[interface{ WriteJSONKeepAlive() error }](c)
+	if !ok {
+		return func() {}
+	}
+	ctx, cancel := context.WithDeadline(c.Request.Context(), requestStart.Add(jsonKeepAliveLimit))
+	done := make(chan struct{})
+	gopool.Go(func() {
+		defer close(done)
+		timer := time.NewTimer(time.Until(requestStart.Add(jsonKeepAliveInterval)))
+		defer timer.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+				if ctx.Err() != nil || writer.WriteJSONKeepAlive() != nil {
+					return
+				}
+				timer.Reset(jsonKeepAliveInterval)
+			}
+		}
+	})
+	return func() {
+		cancel()
+		<-done
+	}
 }
 
 func (writer *streamKeepAliveWriter) keepAlive(ctx context.Context, interval time.Duration) {

@@ -110,10 +110,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			// they carry the unmasked message: the client's own parameters stay
 			// readable. Realtime errors bypass that writer and mask the channel's
 			// upstream addresses here.
-			if relayFormat != types.RelayFormatOpenAIRealtime && c.Writer.Written() &&
-				strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
-				writeRelayStreamError(c, relayFormat, newAPIError)
-				return
+			if relayFormat != types.RelayFormatOpenAIRealtime && c.Writer.Written() {
+				if strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
+					writeRelayStreamError(c, relayFormat, newAPIError)
+					return
+				}
+				markCommittedResponseFailed(c, newAPIError)
 			}
 			if relayFormat != types.RelayFormatOpenAIRealtime {
 				c.Header("Content-Type", "application/json; charset=utf-8")
@@ -280,14 +282,20 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 }
 
-func writeRelayStreamError(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError) {
-	// 心跳提交响应头后，最终错误继续通过同一个流返回。
+// markCommittedResponseFailed tells the model request limit that a response
+// whose status 200 already went out, such as with a keep-alive, has failed.
+func markCommittedResponseFailed(c *gin.Context, apiError *types.NewAPIError) {
 	status, _ := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyResponseStreamStatus)
 	if status == nil {
 		status = relaycommon.NewStreamStatus()
 		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, status)
 	}
 	status.MarkFailed(string(apiError.GetErrorCode()), string(apiError.GetErrorType()), apiError.StatusCode)
+}
+
+func writeRelayStreamError(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError) {
+	// 心跳提交响应头后，最终错误继续通过同一个流返回。
+	markCommittedResponseFailed(c, apiError)
 	// The relay privacy writer filters this event like an HTTP error body. The
 	// upstream addresses are also masked here, so the event never depends on
 	// that writer alone; addresses the client sent stay readable.

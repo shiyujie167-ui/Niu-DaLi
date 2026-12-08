@@ -354,6 +354,7 @@ const SENSITIVE_FORM_FIELDS = [
   'allow_speed',
   'claude_beta_query',
   'claude_request_repair',
+  'claude_json_keep_alive',
   'ollama_openai_chat',
   'disable_task_polling_sleep',
   'upstream_model_update_check_enabled',
@@ -2170,6 +2171,32 @@ export function ChannelMutateDrawer({
             <FormDescription>
               {t(
                 'When the upstream returns 400 for a malformed request, fix the known mistakes and send it again. No effect with body passthrough.'
+              )}
+            </FormDescription>
+          </div>
+          <FormControl>
+            <Switch
+              disabled={sensitiveLocked}
+              checked={field.value === true}
+              onCheckedChange={field.onChange}
+            />
+          </FormControl>
+        </FormItem>
+      )}
+    />
+  )
+
+  const claudeJSONKeepAliveFields = currentType === 14 && (
+    <FormField
+      control={form.control}
+      name='claude_json_keep_alive'
+      render={({ field }) => (
+        <FormItem className='flex items-center justify-between px-4 py-3'>
+          <div className='space-y-0.5'>
+            <FormLabel>{t('Keep non-streaming requests alive')}</FormLabel>
+            <FormDescription>
+              {t(
+                'Send blank characters every 30 seconds while a non-streaming response is not ready, so that clients do not time out. An error after that is returned with status 200.'
               )}
             </FormDescription>
           </div>
@@ -5132,6 +5159,7 @@ export function ChannelMutateDrawer({
                 {formatFields}
                 {ollamaOpenAIChatFields}
                 {claudeRequestRepairFields}
+                {claudeJSONKeepAliveFields}
                 {thinkingFields}
                 {passthroughFields}
                 {systemPromptFields}

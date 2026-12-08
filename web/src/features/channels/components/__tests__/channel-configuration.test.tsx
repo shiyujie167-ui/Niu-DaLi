@@ -1759,7 +1759,7 @@ test('configuration from fields unsupported by the selected provider stays unmar
     setting:
       '{"task_plugin_key":"video-a","force_format":true,"responses_websocket_enabled":true}',
     settings:
-      '{"allow_speed":true,"allow_service_tier":true,"upstream_model_update_check_enabled":true,"ollama_openai_chat":true,"claude_request_repair":true}',
+      '{"allow_speed":true,"allow_service_tier":true,"upstream_model_update_check_enabled":true,"ollama_openai_chat":true,"claude_request_repair":true,"claude_json_keep_alive":true}',
   }
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
@@ -1776,6 +1776,9 @@ test('configuration from fields unsupported by the selected provider stays unmar
   ).not.toBeInTheDocument()
   expect(
     screen.queryByRole('switch', { name: 'Repair rejected Claude requests' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('switch', { name: 'Keep non-streaming requests alive' })
   ).not.toBeInTheDocument()
 })
 
@@ -1809,35 +1812,37 @@ test('an Ollama channel marks a saved OpenAI-compatible chat setting in Request 
   })
 })
 
-test('a Claude channel marks a saved request repair setting in Request & Response and saves the toggled value', async () => {
-  editingChannel = {
-    ...editingChannel,
-    type: 14,
-    settings: '{"claude_request_repair":true}',
+test.each([
+  ['claude_request_repair', 'Repair rejected Claude requests'],
+  ['claude_json_keep_alive', 'Keep non-streaming requests alive'],
+])(
+  'a Claude channel marks a saved %s setting in Request & Response and saves the toggled value',
+  async (setting, label) => {
+    editingChannel = {
+      ...editingChannel,
+      type: 14,
+      settings: JSON.stringify({ [setting]: true }),
+    }
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    const requestTab = screen.getByRole('tab', { name: /Request & Response/ })
+    expect(requestTab).toHaveAccessibleName(/Configured/)
+    await user.click(requestTab)
+    const toggle = screen.getByRole('switch', { name: label })
+    expect(toggle).toBeChecked()
+    await user.click(toggle)
+    expect(toggle).not.toBeChecked()
+    expect(requestTab).not.toHaveAccessibleName(/Configured/)
+    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    const payload = put.mock.calls[0]?.[1] as { settings: string }
+    expect(JSON.parse(payload.settings)).toMatchObject({ [setting]: false })
   }
-  const put = vi
-    .spyOn(api, 'put')
-    .mockResolvedValue({ data: { success: true } })
-  const user = userEvent.setup()
-  render(<ConfigurationHarness currentRow={editingChannel} />)
-  await screen.findByDisplayValue('Existing channel')
-  const requestTab = screen.getByRole('tab', { name: /Request & Response/ })
-  expect(requestTab).toHaveAccessibleName(/Configured/)
-  await user.click(requestTab)
-  const toggle = screen.getByRole('switch', {
-    name: 'Repair rejected Claude requests',
-  })
-  expect(toggle).toBeChecked()
-  await user.click(toggle)
-  expect(toggle).not.toBeChecked()
-  expect(requestTab).not.toHaveAccessibleName(/Configured/)
-  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
-  await waitFor(() => expect(put).toHaveBeenCalled())
-  const payload = put.mock.calls[0]?.[1] as { settings: string }
-  expect(JSON.parse(payload.settings)).toMatchObject({
-    claude_request_repair: false,
-  })
-})
+)
 
 test('a saved upstream TLS verification skip marks Other Settings and turning it off saves the setting without it', async () => {
   editingChannel = {
