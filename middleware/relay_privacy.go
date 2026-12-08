@@ -167,6 +167,23 @@ func (w *relayPrivacyWriter) Flush() {
 	w.ResponseWriter.Flush()
 }
 
+// WriteJSONKeepAlive sends a blank line ahead of a JSON response. It goes to the
+// client at once: this writer holds back the response itself until it is whole.
+func (w *relayPrivacyWriter) WriteJSONKeepAlive() error {
+	if w.mode == "" {
+		w.Header().Set("Content-Type", "application/json")
+	}
+	w.prepare()
+	if w.mode != "json" || w.pending.Len() > 0 || w.jsonWritten {
+		return errors.New("the response has already started")
+	}
+	if _, err := w.ResponseWriter.WriteString("\n"); err != nil {
+		return err
+	}
+	w.ResponseWriter.Flush()
+	return nil
+}
+
 func (w *relayPrivacyWriter) finish() {
 	w.prepare()
 	if w.mode == "binary" {

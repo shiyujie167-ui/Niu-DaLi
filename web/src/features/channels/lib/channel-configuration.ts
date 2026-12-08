@@ -70,6 +70,7 @@ const CONFIGURATION_BLOCKS = {
       'responses_websocket_enabled',
       'ollama_openai_chat',
       'claude_request_repair',
+      'claude_json_keep_alive',
       'system_prompt',
       'system_prompt_override',
     ],
@@ -179,7 +180,8 @@ export function getChannelConfigurationState(
         (pluginChannel && plugin?.responsesWebsocket === true)) &&
         values.responses_websocket_enabled) ||
       (values.type === CHANNEL_TYPE_OLLAMA && values.ollama_openai_chat) ||
-      (values.type === 14 && values.claude_request_repair) ||
+      (values.type === 14 &&
+        (values.claude_request_repair || values.claude_json_keep_alive)) ||
       values.system_prompt?.trim() ||
       values.system_prompt_override
     ),

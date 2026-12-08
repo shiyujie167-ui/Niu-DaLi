@@ -301,6 +301,26 @@ func TestRelayStreamErrorAfterKeepAlive(t *testing.T) {
 	}
 }
 
+func TestRelayErrorAfterJSONKeepAlive(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-opus-5-5"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Header("Content-Type", "application/json")
+	_, err := c.Writer.WriteString("\n")
+	require.NoError(t, err)
+
+	Relay(c, types.RelayFormatClaude)
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var response map[string]any
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+	require.Equal(t, "error", response["type"])
+	status, ok := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyResponseStreamStatus)
+	require.True(t, ok)
+	require.True(t, status.ResponseFailed(), "a failed request must not consume the successful-request rate limit")
+}
+
 func TestStreamKeepAliveCancellation(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)

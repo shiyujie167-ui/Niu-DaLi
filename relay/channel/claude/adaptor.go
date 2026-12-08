@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -162,7 +163,37 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 	return claudeRequest, nil
 }
 
-func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (any, error) {
+// keepAliveBody is an upstream response whose client is kept waiting: reading
+// it to its end, or closing it, ends the keep-alive.
+type keepAliveBody struct {
+	io.ReadCloser
+	stop func()
+}
+
+func (b *keepAliveBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		b.stop()
+	}
+	return n, err
+}
+
+func (b *keepAliveBody) Close() error {
+	b.stop()
+	return b.ReadCloser.Close()
+}
+
+func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (response any, err error) {
+	if !info.IsStream && info.ChannelOtherSettings.ClaudeJSONKeepAlive {
+		stop := helper.StartJSONKeepAlive(c, info.StartTime)
+		defer func() {
+			if resp, ok := response.(*http.Response); ok {
+				resp.Body = &keepAliveBody{ReadCloser: resp.Body, stop: stop}
+			} else {
+				stop()
+			}
+		}()
+	}
 	resp, err := channel.DoApiRequest(a, c, info, requestBody)
 	if err != nil {
 		return nil, err
