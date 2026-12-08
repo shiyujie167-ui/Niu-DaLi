@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"regexp"
@@ -57,8 +58,8 @@ func repairClaudeSystem(c *gin.Context, request *dto.ClaudeRequest) {
 	request.System = repaired
 }
 
-// repairClaudeToolUseIDs renames tool_use ids that have characters Claude does
-// not allow or that repeat within a message, together with the tool_result
+// repairClaudeToolUseIDs renames tool_use ids that are empty, have characters
+// Claude does not allow, or repeat within a message, together with the tool_result
 // blocks that answer them.
 func repairClaudeToolUseIDs(request *dto.ClaudeRequest) {
 	// upstreamIDs maps a client id to the ids sent for it, in order, for the
@@ -81,7 +82,7 @@ func repairClaudeToolUseIDs(request *dto.ClaudeRequest) {
 			case block["type"] == "tool_use" && message.Role == "assistant":
 				field = "id"
 				id, _ := block[field].(string)
-				base := invalidToolUseIDChars.ReplaceAllString(id, "_")
+				base := cmp.Or(invalidToolUseIDChars.ReplaceAllString(id, "_"), "_")
 				newID = base
 				for n := 2; used[newID]; n++ {
 					newID = fmt.Sprintf("%s_%d", base, n)

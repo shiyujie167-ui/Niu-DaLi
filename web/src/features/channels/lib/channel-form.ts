@@ -357,6 +357,7 @@ export const channelFormSchema = z
     allow_inference_geo: z.boolean().optional(), // OpenAI/Anthropic: inference geography
     allow_speed: z.boolean().optional(), // Anthropic: speed mode control
     claude_beta_query: z.boolean().optional(), // Anthropic: beta query passthrough
+    claude_request_repair: z.boolean().optional(), // Anthropic: fix a request rejected with a 400 and send it again
     ollama_openai_chat: z.boolean().optional(), // Ollama: OpenAI-compatible /v1/chat/completions instead of native /api/chat
     disable_task_polling_sleep: z.boolean().optional(),
     // Upstream model update settings (stored in settings JSON)
@@ -578,6 +579,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   allow_inference_geo: false,
   allow_speed: false,
   claude_beta_query: false,
+  claude_request_repair: false,
   ollama_openai_chat: false,
   disable_task_polling_sleep: false,
   upstream_model_update_check_enabled: false,
@@ -664,6 +666,7 @@ export function transformChannelToFormDefaults(
   let allowInferenceGeo = false
   let allowSpeed = false
   let claudeBetaQuery = false
+  let claudeRequestRepair = false
   let ollamaOpenAIChat = false
   let disableTaskPollingSleep = false
   let upstreamModelUpdateCheckEnabled = false
@@ -691,6 +694,7 @@ export function transformChannelToFormDefaults(
       allowInferenceGeo = parsed.allow_inference_geo === true
       allowSpeed = parsed.allow_speed === true
       claudeBetaQuery = parsed.claude_beta_query === true
+      claudeRequestRepair = parsed.claude_request_repair === true
       ollamaOpenAIChat = parsed.ollama_openai_chat === true
       disableTaskPollingSleep = parsed.disable_task_polling_sleep === true
       upstreamModelUpdateCheckEnabled =
@@ -763,6 +767,7 @@ export function transformChannelToFormDefaults(
     allow_inference_geo: allowInferenceGeo,
     allow_speed: allowSpeed,
     claude_beta_query: claudeBetaQuery,
+    claude_request_repair: claudeRequestRepair,
     ollama_openai_chat: ollamaOpenAIChat,
     disable_task_polling_sleep: disableTaskPollingSleep,
     allow_safety_identifier: allowSafetyIdentifier,
@@ -923,11 +928,14 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     delete settingsObj.allow_speed
   }
 
-  // Only the Anthropic adaptor supports forcing the Claude beta query.
+  // Only the Anthropic adaptor supports forcing the Claude beta query and
+  // repairing rejected requests.
   if (formData.type === 14) {
     settingsObj.claude_beta_query = formData.claude_beta_query === true
-  } else if ('claude_beta_query' in settingsObj) {
+    settingsObj.claude_request_repair = formData.claude_request_repair === true
+  } else {
     delete settingsObj.claude_beta_query
+    delete settingsObj.claude_request_repair
   }
 
   // Only the Ollama adaptor can switch chat completions to the OpenAI-compatible endpoint.

@@ -2,6 +2,7 @@ package relayconvert
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -55,6 +56,15 @@ func ApplyClaudeThinkingModel(claudeRequest *dto.ClaudeRequest, info convmeta.Me
 		recorder.RecordConversionDiagnostics(ctx, collector.Diagnostics())
 	}
 	return err
+}
+
+// ClaudeInputSchema returns a tool's JSON Schema in a form Claude accepts as
+// input_schema: it adds a missing type and flattens a top-level oneOf, anyOf
+// or allOf. A schema that needs neither is returned unchanged. ok is false
+// when the schema is not a JSON object.
+func ClaudeInputSchema(schema json.RawMessage) (accepted json.RawMessage, ok bool) {
+	accepted, _, ok = sharedclaude.FunctionParametersToInputSchema(schema)
+	return accepted, ok
 }
 
 func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*dto.OpenAIResponsesRequest, error) {

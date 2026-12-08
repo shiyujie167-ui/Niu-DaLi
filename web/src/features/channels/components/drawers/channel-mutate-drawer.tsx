@@ -353,6 +353,7 @@ const SENSITIVE_FORM_FIELDS = [
   'allow_inference_geo',
   'allow_speed',
   'claude_beta_query',
+  'claude_request_repair',
   'ollama_openai_chat',
   'disable_task_polling_sleep',
   'upstream_model_update_check_enabled',
@@ -2143,6 +2144,32 @@ export function ChannelMutateDrawer({
             <FormDescription>
               {t(
                 'Send chat completions to the OpenAI-compatible /v1/chat/completions instead of the native Ollama /api/chat'
+              )}
+            </FormDescription>
+          </div>
+          <FormControl>
+            <Switch
+              disabled={sensitiveLocked}
+              checked={field.value === true}
+              onCheckedChange={field.onChange}
+            />
+          </FormControl>
+        </FormItem>
+      )}
+    />
+  )
+
+  const claudeRequestRepairFields = currentType === 14 && (
+    <FormField
+      control={form.control}
+      name='claude_request_repair'
+      render={({ field }) => (
+        <FormItem className='flex items-center justify-between px-4 py-3'>
+          <div className='space-y-0.5'>
+            <FormLabel>{t('Repair rejected Claude requests')}</FormLabel>
+            <FormDescription>
+              {t(
+                'When the upstream returns 400 for a malformed request, fix the known mistakes and send it again. No effect with body passthrough.'
               )}
             </FormDescription>
           </div>
@@ -5104,6 +5131,7 @@ export function ChannelMutateDrawer({
                 />
                 {formatFields}
                 {ollamaOpenAIChatFields}
+                {claudeRequestRepairFields}
                 {thinkingFields}
                 {passthroughFields}
                 {systemPromptFields}
