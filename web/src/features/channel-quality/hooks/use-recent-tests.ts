@@ -29,28 +29,31 @@ export interface RecentTest {
   score: number
 }
 
-const STORAGE_KEY = 'channel-quality-recent'
 const MAX_RECENT = 12
 
-function readRecent(): RecentTest[] {
+function readRecent(storageKey: string): RecentTest[] {
   try {
-    const stored: unknown = JSON.parse(
-      localStorage.getItem(STORAGE_KEY) ?? '[]'
-    )
+    const stored: unknown = JSON.parse(localStorage.getItem(storageKey) ?? '[]')
     return Array.isArray(stored) ? (stored as RecentTest[]) : []
   } catch {
     return []
   }
 }
 
-/** The latest verdicts on this device. Keys and raw evidence are not kept. */
-export function useRecentTests() {
-  const [recent, setRecent] = useState(readRecent)
+/**
+ * The latest verdicts on this device. Keys and raw evidence are not kept. Each
+ * page has a storage key of its own, so the public one never names a channel.
+ */
+export function useRecentTests(storageKey: string) {
+  const [recent, setRecent] = useState(() => readRecent(storageKey))
 
-  const save = useCallback((next: RecentTest[]) => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
-    setRecent(next)
-  }, [])
+  const save = useCallback(
+    (next: RecentTest[]) => {
+      localStorage.setItem(storageKey, JSON.stringify(next))
+      setRecent(next)
+    },
+    [storageKey]
+  )
 
   const add = useCallback(
     (target: QualityTarget, report: QualityReport) => {
@@ -62,9 +65,9 @@ export function useRecentTests() {
         level: report.level,
         score: report.score,
       }
-      save([entry, ...readRecent()].slice(0, MAX_RECENT))
+      save([entry, ...readRecent(storageKey)].slice(0, MAX_RECENT))
     },
-    [save]
+    [save, storageKey]
   )
 
   const clear = useCallback(() => save([]), [save])

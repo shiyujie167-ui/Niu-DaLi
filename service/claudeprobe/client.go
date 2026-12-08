@@ -10,7 +10,9 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -22,6 +24,8 @@ const (
 	maxResponseBytes = 4 << 20
 	// Long prompts and signatures are cut to this many runes in the evidence.
 	maxEvidenceRunes = 360
+	// Longer lists, objects and sets of headers are cut in the evidence too.
+	maxEvidenceItems = 100
 	// answerTokens is the output limit of probes that read the answer.
 	answerTokens = 4096
 )
@@ -288,12 +292,12 @@ func (r *run) attempt(ctx context.Context, req request, body map[string]any) (x 
 	x.Status = resp.StatusCode
 	x.Headers = make(map[string]string, len(resp.Header))
 	for name := range resp.Header {
-		if name != "Set-Cookie" {
-			x.Headers[strings.ToLower(name)] = r.clip(resp.Header.Get(name))
+		if name != "Set-Cookie" && len(x.Headers) < maxEvidenceItems {
+			x.Headers[strings.ToLower(r.clip(name))] = r.clip(resp.Header.Get(name))
 		}
 	}
 
-	limited := io.LimitReader(resp.Body, maxResponseBytes)
+	limited := io.LimitReader(replyReader{resp.Body, &r.unread}, maxResponseBytes)
 	if x.Status == http.StatusOK && strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
 		err = x.readStream(limited, started)
 		x.LatencyMs = time.Since(started).Milliseconds()
@@ -497,6 +501,21 @@ func networkError(err error) string {
 	return common.MaskSensitiveInfo(err.Error())
 }
 
+// replyReader reads a reply as far as the run may still read.
+type replyReader struct {
+	body   io.Reader
+	unread *atomic.Int64
+}
+
+func (r replyReader) Read(buffer []byte) (int, error) {
+	if r.unread.Load() <= 0 {
+		return 0, errors.New("the endpoint sent more data than a test reads")
+	}
+	n, err := r.body.Read(buffer)
+	r.unread.Add(-int64(n))
+	return n, err
+}
+
 // evidence copies a value into plain JSON with secrets removed and long text cut.
 func (r *run) evidence(value any) any {
 	raw, err := common.Marshal(value)
@@ -515,13 +534,20 @@ func (r *run) shorten(value any) any {
 	case string:
 		return r.clip(typed)
 	case []any:
-		for i := range typed {
-			typed[i] = r.shorten(typed[i])
+		// A copy, so that what is cut off does not stay in memory.
+		kept := slices.Clone(typed[:min(len(typed), maxEvidenceItems)])
+		for i := range kept {
+			kept[i] = r.shorten(kept[i])
 		}
+		return kept
 	case map[string]any:
+		kept := make(map[string]any, min(len(typed), maxEvidenceItems))
 		for name := range typed {
-			typed[name] = r.shorten(typed[name])
+			if len(kept) < maxEvidenceItems {
+				kept[name] = r.shorten(typed[name])
+			}
 		}
+		return kept
 	}
 	return value
 }

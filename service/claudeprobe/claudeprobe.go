@@ -5,11 +5,14 @@
 package claudeprobe
 
 import (
+	"cmp"
 	"context"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -36,6 +39,7 @@ type Target struct {
 	Official   *Official
 	Options    Options
 	RetryDelay time.Duration
+	ReplyLimit int64 // most bytes of replies to read in the whole run, 0 for any number
 }
 
 // Official is an endpoint known to be Anthropic's. It replays the signatures
@@ -168,6 +172,7 @@ type run struct {
 	questions   []question
 	startedAt   time.Time
 	slots       chan struct{}
+	unread      atomic.Int64 // how much of the replies may still be read
 	unreachable bool
 
 	mu        sync.Mutex
@@ -200,6 +205,7 @@ func newRun(target Target, emit func(Event)) *run {
 		checks:    map[string]*Check{},
 		styles:    map[string]int{},
 	}
+	r.unread.Store(cmp.Or(target.ReplyLimit, math.MaxInt64))
 	options := target.Options
 	planned := map[string]bool{
 		groupCore: true, groupFingerprint: options.Fingerprint, groupOfficial: options.Fingerprint && target.Official != nil,

@@ -90,6 +90,28 @@ func TestHeaderNavModuleAuthAllowsDefaultPublicAccess(t *testing.T) {
 	require.Equal(t, http.StatusOK, recorder.Code)
 }
 
+func TestClaudeCheckStaysOffUntilAnAdminTurnsItOn(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		options string
+		status  int
+	}{
+		{"nothing saved", "", http.StatusForbidden},
+		{"saved before the page existed", `{"pricing":{"enabled":true}}`, http.StatusForbidden},
+		{"unreadable settings", `{`, http.StatusForbidden},
+		{"turned on", `{"claudeCheck":{"enabled":true}}`, http.StatusOK},
+		{"turned on for users", `{"claudeCheck":{"enabled":true,"requireAuth":true}}`, http.StatusUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withHeaderNavModules(t, tc.options)
+
+			recorder := performHeaderNavRequest(t, HeaderNavModuleAuth(ClaudeCheckModule), false)
+
+			require.Equal(t, tc.status, recorder.Code)
+		})
+	}
+}
+
 func TestHeaderNavModuleAuthRejectsDisabledPricing(t *testing.T) {
 	raw := `{"pricing":{"enabled":false,"requireAuth":false}}`
 	withHeaderNavModules(t, raw)

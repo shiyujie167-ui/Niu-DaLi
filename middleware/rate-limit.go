@@ -205,6 +205,12 @@ func UserCriticalRateLimit(scope string) func(c *gin.Context) {
 	)
 }
 
+// VisitorTestRateLimit limits the public Claude test page, where every request
+// makes the gateway send dozens.
+func VisitorTestRateLimit() func(c *gin.Context) {
+	return rateLimitFactory(20, 60*60, "VT")
+}
+
 func DownloadRateLimit() func(c *gin.Context) {
 	return rateLimitFactory(common.DownloadRateLimitNum, common.DownloadRateLimitDuration, "DW")
 }

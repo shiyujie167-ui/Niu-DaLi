@@ -34,7 +34,11 @@ import { RunningTicker } from './running-ticker'
 import { ScoreGauge } from './score-gauge'
 import { StatTile } from './stat-tile'
 
-export function VerdictHero(props: { state: QualityState }) {
+export function VerdictHero(props: {
+  state: QualityState
+  /** What to do first, shown until a test starts. */
+  invitation: string
+}) {
   const { t, i18n } = useTranslation()
   const reduced = useReducedMotion()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -47,7 +51,7 @@ export function VerdictHero(props: { state: QualityState }) {
   const level = report ? LEVEL_META[report.level] : null
   let tone = level ? TONE_STYLES[level.tone] : TONE_STYLES.neutral
   let pill = t('Ready')
-  let title = t('Choose a channel and start the test')
+  let title = props.invitation
   if (level) {
     pill = t(level.labelKey)
     title = t(level.titleKey)
