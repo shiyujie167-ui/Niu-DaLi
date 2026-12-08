@@ -167,6 +167,12 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 	if err != nil {
 		return nil, err
 	}
+	passThrough := model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled
+	if info.ChannelOtherSettings.ClaudeRequestRepair && !passThrough {
+		if resp, err = a.repairRejectedRequest(c, info, requestBody, resp); err != nil {
+			return nil, err
+		}
+	}
 	// A channel param override can turn streaming on for a client that asked
 	// for JSON.
 	if !info.IsStream && resp.StatusCode == http.StatusOK && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {

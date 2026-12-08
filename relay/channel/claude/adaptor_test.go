@@ -3,8 +3,10 @@ package claude
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -441,6 +443,11 @@ func TestConvertClaudeRequestRepairsMalformedInput(t *testing.T) {
 			want: toolMessages("claude-opus-5-5", "x", "x_2", "x", "x_2"),
 		},
 		{
+			name: "an empty id gets a valid one",
+			body: toolMessages("claude-opus-5-5", "", "y", "", "y"),
+			want: toolMessages("claude-opus-5-5", "_", "y", "_", "y"),
+		},
+		{
 			name: "valid ids repeated across turns are kept",
 			body: `{"model":"claude-opus-5-5","max_tokens":64,"messages":[` + fmt.Sprintf(toolTurn, "x", "y", "x", "y") + `,` + fmt.Sprintf(toolTurn, "x", "y", "x", "y") + `]}`,
 			want: `{"model":"claude-opus-5-5","max_tokens":64,"messages":[` + fmt.Sprintf(toolTurn, "x", "y", "x", "y") + `,` + fmt.Sprintf(toolTurn, "x", "y", "x", "y") + `]}`,
@@ -474,6 +481,198 @@ func TestConvertClaudeRequestRepairsMalformedInput(t *testing.T) {
 			unchanged, err := common.Marshal(&client)
 			require.NoError(t, err)
 			assert.JSONEq(t, tt.body, string(unchanged))
+		})
+	}
+}
+
+func TestDoRequestRepairsRejectedRequest(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const (
+		edited     = "messages.1.content.0: `thinking` or `redacted_thinking` blocks in the latest assistant message cannot be modified. These blocks must remain as they were in the original response."
+		noResult   = "messages.1: `tool_use` ids were found without `tool_result` blocks immediately after: a. Each `tool_use` block must have a corresponding `tool_result` block in the next message."
+		signature  = "messages.1.content.0: Invalid `signature` in `thinking` block"
+		noForced   = "claude-opus-5-5 does not support forced tool_choice; use auto or none"
+		user       = `{"role":"user","content":"hi"}`
+		call       = `{"type":"tool_use","id":"a","name":"f","input":{}}`
+		callTurn   = `{"role":"assistant","content":[` + call + `]}`
+		resultTurn = `{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"1"}]}`
+	)
+	messages := func(items ...string) string {
+		return `{"model":"claude-opus-5-5","messages":[` + strings.Join(items, ",") + `],"max_tokens":64}`
+	}
+
+	tests := []struct {
+		name       string
+		off        bool
+		rejections []string
+		body       string
+		// want is the body sent last; empty when the rejection stands.
+		want string
+	}{
+		{
+			name:       "edited thinking is dropped from every turn",
+			rejections: []string{edited},
+			body: messages(user, `{"role":"assistant","content":[{"type":"thinking","thinking":"x","signature":"s"},`+call+`]}`, resultTurn,
+				`{"role":"assistant","content":[{"type":"redacted_thinking","data":"d"}]}`,
+				`{"role":"system","content":[],"output_config":{"effort":"high"}}`,
+				`{"role":"assistant","content":[{"type":"thinking","thinking":"y","signature":"s"},{"type":"text","text":"<ok>"}]}`, user),
+			want: messages(user, callTurn, resultTurn,
+				`{"role":"system","content":[],"output_config":{"effort":"high"}}`,
+				`{"role":"assistant","content":[{"type":"text","text":"<ok>"}]}`, user),
+		},
+		{
+			name:       "an unanswered tool call gets an empty result",
+			rejections: []string{noResult},
+			body:       messages(user, callTurn, resultTurn, callTurn, user),
+			want: messages(user, callTurn, resultTurn, callTurn,
+				`{"role":"user","content":[{"type":"tool_result","tool_use_id":"a"},{"type":"text","text":"hi"}]}`),
+		},
+		{
+			name:       "a tool result after other content moves to the front",
+			rejections: []string{noResult},
+			body:       messages(user, callTurn, user, resultTurn),
+			want: messages(user, callTurn,
+				`{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"1"},{"type":"text","text":"hi"}]}`),
+		},
+		{
+			name:       "tool inputs become objects",
+			rejections: []string{"messages.1.content.0.tool_use.input: Input should be an object"},
+			body:       messages(user, `{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"f","input":"{\"n\":1}"},{"type":"tool_use","id":"b","name":"f","input":null},{"type":"tool_use","id":"c","name":"f","input":["x"]}]}`),
+			want:       messages(user, `{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"f","input":{"n":1}},{"type":"tool_use","id":"b","name":"f","input":{}},{"type":"tool_use","id":"c","name":"f","input":{"input":["x"]}}]}`),
+		},
+		{
+			name:       "blank messages are dropped",
+			rejections: []string{"messages.1.content.0.text: text content blocks must contain non-whitespace text"},
+			body:       messages(user, `{"role":"assistant","content":" "}`, `{"role":"assistant","content":[]}`, `{"role":"user","content":[{"type":"text","text":"\n"},{"type":"text","text":"hi"}]}`),
+			want:       messages(user, `{"role":"user","content":[{"type":"text","text":"hi"}]}`),
+		},
+		{
+			name:       "a blank question is left to the client",
+			rejections: []string{"messages: text content blocks must contain non-whitespace text"},
+			body:       messages(`{"role":"user","content":""}`),
+		},
+		{
+			name:       "only rejected tool schemas change",
+			rejections: []string{"tools.1.custom.input_schema: input_schema does not support oneOf, allOf, or anyOf at the top level"},
+			body:       `{"tools":[{"name":"a","input_schema":{"type":"object","properties":{"z":{},"b":{}}}},{"name":"b","input_schema":{"type":"object","anyOf":[{"properties":{"z":{"type":"string"}}}]}},{"type":"web_search_20250305","name":"web_search"}]}`,
+			want:       `{"tools":[{"name":"a","input_schema":{"type":"object","properties":{"z":{},"b":{}}}},{"name":"b","input_schema":{"type":"object","properties":{"z":{"type":"string"}}}},{"type":"web_search_20250305","name":"web_search"}]}`,
+		},
+		{
+			name:       "media is fetched over https",
+			rejections: []string{"Only HTTPS URLs are supported."},
+			body:       messages(`{"role":"user","content":[{"type":"image","source":{"type":"url","url":"http://a/b.png"}},{"type":"tool_result","tool_use_id":"a","content":[{"type":"image","source":{"type":"url","url":"http://a/c.png"}}]}]}`),
+			want:       messages(`{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://a/b.png"}},{"type":"tool_result","tool_use_id":"a","content":[{"type":"image","source":{"type":"url","url":"https://a/c.png"}}]}]}`),
+		},
+		{
+			name:       "forced tool choice becomes auto",
+			rejections: []string{noForced},
+			body:       `{"tool_choice":{"type":"tool","name":"f","disable_parallel_tool_use":true}}`,
+			want:       `{"tool_choice":{"type":"auto","disable_parallel_tool_use":true}}`,
+		},
+		{
+			name:       "a thinking budget becomes an effort",
+			rejections: []string{`"thinking.type.enabled" is not supported for this model. Use "thinking.type.adaptive" and "output_config.effort" to control thinking behavior.`},
+			body:       `{"thinking":{"type":"enabled","budget_tokens":4096}}`,
+			want:       `{"thinking":{"type":"adaptive","display":"summarized"},"output_config":{"effort":"medium"}}`,
+		},
+		{
+			name:       "disabled thinking becomes the least there is",
+			rejections: []string{"claude-opus-5-5 requires adaptive thinking; received thinking.type=disabled; omit thinking or use thinking.type=adaptive and output_config.effort"},
+			body:       `{"thinking":{"type":"disabled"}}`,
+			want:       `{"thinking":{"type":"adaptive"},"output_config":{"effort":"low"}}`,
+		},
+		{
+			name:       "disabled thinking becomes between_tools where there is one",
+			rejections: []string{"claude-sonnet-5-5 requires adaptive thinking or thinking.type=between_tools; omit thinking or use one of those modes"},
+			body:       `{"thinking":{"type":"disabled"},"output_config":{"effort":"max"}}`,
+			want:       `{"thinking":{"type":"between_tools"},"output_config":{"effort":"high"}}`,
+		},
+		{
+			name:       "a field the thinking mode does not have is dropped",
+			rejections: []string{"thinking.adaptive.budget_tokens: Extra inputs are not permitted"},
+			body:       `{"thinking":{"type":"adaptive","budget_tokens":4096}}`,
+			want:       `{"thinking":{"type":"adaptive"}}`,
+		},
+		{
+			name:       "max_tokens is lowered to the model's limit",
+			rejections: []string{"max_tokens: 200000 > 128000, which is the maximum allowed number of output tokens for claude-sonnet-5-5"},
+			body:       `{"max_tokens":200000}`,
+			want:       `{"max_tokens":128000}`,
+		},
+		{
+			name:       "max_tokens is never raised",
+			rejections: []string{"max_tokens: 200 > 128000, which is the maximum allowed number of output tokens for claude-sonnet-5-5"},
+			body:       `{"max_tokens":200}`,
+		},
+		{
+			name:       "two mistakes are fixed in turn",
+			rejections: []string{noForced, "adaptive thinking is not supported on this model"},
+			body:       `{"tool_choice":{"type":"any"},"thinking":{"type":"adaptive"}}`,
+			want:       `{"tool_choice":{"type":"auto"}}`,
+		},
+		{
+			name:       "a forged signature is left to the client",
+			rejections: []string{signature},
+			body:       messages(user, `{"role":"assistant","content":[{"type":"thinking","thinking":"x","signature":"s"}]}`, user),
+		},
+		{
+			name:       "a rejection with nothing to fix stands",
+			rejections: []string{edited},
+			body:       messages(user),
+		},
+		{
+			name:       "a channel without the setting repairs nothing",
+			off:        true,
+			rejections: []string{noForced},
+			body:       `{"tool_choice":{"type":"any"}}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var sent []string
+			reject := func(message string) string {
+				return fmt.Sprintf(`{"type":"error","error":{"type":"invalid_request_error","message":%q}}`, message)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				sent = append(sent, string(body))
+				w.Header().Set("Content-Type", "application/json")
+				if len(sent) > len(tt.rejections) {
+					_, _ = io.WriteString(w, `{"type":"message"}`)
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, reject(tt.rejections[len(sent)-1]))
+			}))
+			t.Cleanup(server.Close)
+
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: server.URL, UpstreamModelName: "claude-opus-5-5"}}
+			info.ChannelOtherSettings.ClaudeRequestRepair = !tt.off
+			body, closer, err := relaycommon.NewOutboundJSONBody([]byte(tt.body))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = closer.Close() })
+
+			out, err := (&Adaptor{}).DoRequest(c, info, body)
+			require.NoError(t, err)
+			resp := out.(*http.Response)
+			defer resp.Body.Close()
+			reply, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+
+			require.NotEmpty(t, sent)
+			assert.Equal(t, tt.body, sent[0])
+			if tt.want == "" {
+				assert.Len(t, sent, 1)
+				assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+				assert.Equal(t, reject(tt.rejections[0]), string(reply))
+				return
+			}
+			require.Len(t, sent, len(tt.rejections)+1)
+			assert.Equal(t, tt.want, sent[len(sent)-1])
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.Equal(t, `{"type":"message"}`, string(reply))
 		})
 	}
 }
