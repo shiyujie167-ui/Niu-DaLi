@@ -358,6 +358,7 @@ export const channelFormSchema = z
     allow_speed: z.boolean().optional(), // Anthropic: speed mode control
     claude_beta_query: z.boolean().optional(), // Anthropic: beta query passthrough
     claude_request_repair: z.boolean().optional(), // Anthropic: fix a request rejected with a 400 and send it again
+    claude_signature_repair: z.boolean().optional(), // Anthropic: drop the thinking of a request rejected for its signature and send it again
     claude_json_keep_alive: z.boolean().optional(), // Anthropic: send whitespace while a non-streaming response is not ready
     claude_cache_session: z.boolean().optional(), // Anthropic: add a session ID to requests that use prompt caching
     ollama_openai_chat: z.boolean().optional(), // Ollama: OpenAI-compatible /v1/chat/completions instead of native /api/chat
@@ -582,6 +583,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   allow_speed: false,
   claude_beta_query: false,
   claude_request_repair: false,
+  claude_signature_repair: false,
   claude_json_keep_alive: false,
   claude_cache_session: false,
   ollama_openai_chat: false,
@@ -671,6 +673,7 @@ export function transformChannelToFormDefaults(
   let allowSpeed = false
   let claudeBetaQuery = false
   let claudeRequestRepair = false
+  let claudeSignatureRepair = false
   let claudeJSONKeepAlive = false
   let claudeCacheSession = false
   let ollamaOpenAIChat = false
@@ -701,6 +704,7 @@ export function transformChannelToFormDefaults(
       allowSpeed = parsed.allow_speed === true
       claudeBetaQuery = parsed.claude_beta_query === true
       claudeRequestRepair = parsed.claude_request_repair === true
+      claudeSignatureRepair = parsed.claude_signature_repair === true
       claudeJSONKeepAlive = parsed.claude_json_keep_alive === true
       claudeCacheSession = parsed.claude_cache_session === true
       ollamaOpenAIChat = parsed.ollama_openai_chat === true
@@ -776,6 +780,7 @@ export function transformChannelToFormDefaults(
     allow_speed: allowSpeed,
     claude_beta_query: claudeBetaQuery,
     claude_request_repair: claudeRequestRepair,
+    claude_signature_repair: claudeSignatureRepair,
     claude_json_keep_alive: claudeJSONKeepAlive,
     claude_cache_session: claudeCacheSession,
     ollama_openai_chat: ollamaOpenAIChat,
@@ -943,12 +948,15 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
   if (formData.type === 14) {
     settingsObj.claude_beta_query = formData.claude_beta_query === true
     settingsObj.claude_request_repair = formData.claude_request_repair === true
+    settingsObj.claude_signature_repair =
+      formData.claude_signature_repair === true
     settingsObj.claude_json_keep_alive =
       formData.claude_json_keep_alive === true
     settingsObj.claude_cache_session = formData.claude_cache_session === true
   } else {
     delete settingsObj.claude_beta_query
     delete settingsObj.claude_request_repair
+    delete settingsObj.claude_signature_repair
     delete settingsObj.claude_json_keep_alive
     delete settingsObj.claude_cache_session
   }

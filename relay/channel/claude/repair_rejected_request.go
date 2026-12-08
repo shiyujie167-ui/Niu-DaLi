@@ -34,11 +34,12 @@ type rejectedRequestRepair struct {
 
 // rejectedRequestRepairs lists what a channel with claude_request_repair fixes.
 //
-// Mistakes that only the client can resolve are left out: a forged thinking
-// signature, a conversation that is too long, an assistant prefill, an
-// unreadable image, or a safeguards field the upstream does not offer. So are
-// thinking and tool_choice settings the model does not have: tools that compare
-// a channel with the official API expect those to be rejected.
+// Mistakes that only the client can resolve are left out: a conversation that is
+// too long, an assistant prefill, an unreadable image, or a safeguards field the
+// upstream does not offer. So are thinking and tool_choice settings the model
+// does not have: tools that compare a channel with the official API expect those
+// to be rejected. They expect it of a forged thinking signature too, so that has
+// a setting of its own.
 var rejectedRequestRepairs = []rejectedRequestRepair{
 	{"blocks in the latest assistant message cannot be modified", dropThinkingBlocks},
 	{"ids were found without `tool_result` blocks", addMissingToolResults},
@@ -51,6 +52,10 @@ var rejectedRequestRepairs = []rejectedRequestRepair{
 	{"which is the maximum allowed number of output tokens", lowerMaxTokens},
 }
 
+// signatureRepair is what a channel with claude_signature_repair fixes. One
+// invalid block fails every later turn of its conversation.
+var signatureRepair = rejectedRequestRepair{"Invalid `signature` in `thinking` block", dropThinkingBlocks}
+
 // repairRejectedRequest sends a request the upstream rejected with a 400 again
 // after fixing the mistake the rejection names, and returns the last response.
 // Only rejected requests are changed: editing one the upstream accepts would
@@ -59,6 +64,13 @@ func (a *Adaptor) repairRejectedRequest(c *gin.Context, info *relaycommon.RelayI
 	replayable, ok := requestBody.(common.ReplayableBody)
 	if !ok {
 		return resp, nil
+	}
+	var repairs []rejectedRequestRepair
+	if info.ChannelOtherSettings.ClaudeRequestRepair {
+		repairs = append(repairs, rejectedRequestRepairs...)
+	}
+	if info.ChannelOtherSettings.ClaudeSignatureRepair {
+		repairs = append(repairs, signatureRepair)
 	}
 	var body []byte
 	for range maxRequestRepairs {
@@ -73,7 +85,7 @@ func (a *Adaptor) repairRejectedRequest(c *gin.Context, info *relaycommon.RelayI
 		resp.Body = io.NopCloser(bytes.NewReader(rejection))
 
 		message := gjson.GetBytes(rejection, "error.message").String()
-		index := slices.IndexFunc(rejectedRequestRepairs, func(candidate rejectedRequestRepair) bool {
+		index := slices.IndexFunc(repairs, func(candidate rejectedRequestRepair) bool {
 			return strings.Contains(message, candidate.rejection)
 		})
 		if index < 0 {
@@ -90,7 +102,7 @@ func (a *Adaptor) repairRejectedRequest(c *gin.Context, info *relaycommon.RelayI
 				return nil, err
 			}
 		}
-		matched := rejectedRequestRepairs[index]
+		matched := repairs[index]
 		repaired, err := matched.repair(body, message)
 		if err != nil || bytes.Equal(repaired, body) {
 			return resp, nil

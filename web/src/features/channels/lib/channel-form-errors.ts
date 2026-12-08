@@ -53,6 +53,7 @@ const ADVANCED_SETTINGS_FIELDS = new Set<FieldPath<ChannelFormValues>>([
   'allow_speed',
   'claude_beta_query',
   'claude_request_repair',
+  'claude_signature_repair',
   'claude_json_keep_alive',
   'claude_cache_session',
   'ollama_openai_chat',

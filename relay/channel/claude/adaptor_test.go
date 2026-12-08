@@ -587,8 +587,11 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 	}
 
 	tests := []struct {
-		name       string
+		name string
+		// off turns claude_request_repair off, signatures turns
+		// claude_signature_repair on.
 		off        bool
+		signatures bool
 		rejections []string
 		body       string
 		// want is the body sent last; empty when the rejection stands.
@@ -686,6 +689,29 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 			body:       messages(user, `{"role":"assistant","content":[{"type":"thinking","thinking":"x","signature":"s"}]}`, user),
 		},
 		{
+			name:       "a channel can drop the thinking of an invalid signature",
+			off:        true,
+			signatures: true,
+			rejections: []string{signature},
+			body: messages(user, `{"role":"assistant","content":[{"type":"thinking","thinking":"x","signature":"s"},`+call+`]}`, resultTurn,
+				`{"role":"assistant","content":[{"type":"redacted_thinking","data":"d"},{"type":"text","text":"ok"}]}`, user),
+			want: messages(user, callTurn, resultTurn, `{"role":"assistant","content":[{"type":"text","text":"ok"}]}`, user),
+		},
+		{
+			name:       "a channel that only repairs signatures leaves other mistakes to the client",
+			off:        true,
+			signatures: true,
+			rejections: []string{tooMany},
+			body:       `{"max_tokens":200000}`,
+		},
+		{
+			name:       "an invalid signature and another mistake are fixed in turn",
+			signatures: true,
+			rejections: []string{signature + `. The block is bound to a different conversation. Remove the block, or set ` + "`thinking.block_binding.prefix_mismatch_behavior`" + ` to "drop_block".`, tooMany},
+			body:       `{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"x","signature":"s"},` + call + `]}],"max_tokens":200000}`,
+			want:       `{"messages":[` + callTurn + `],"max_tokens":128000}`,
+		},
+		{
 			name:       "a rejection with nothing to fix stands",
 			rejections: []string{edited},
 			body:       messages(user),
@@ -720,6 +746,7 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: server.URL, UpstreamModelName: "claude-opus-5-5"}}
 			info.ChannelOtherSettings.ClaudeRequestRepair = !tt.off
+			info.ChannelOtherSettings.ClaudeSignatureRepair = tt.signatures
 			body, closer, err := relaycommon.NewOutboundJSONBody([]byte(tt.body))
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = closer.Close() })
