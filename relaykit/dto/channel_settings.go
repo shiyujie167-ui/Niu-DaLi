@@ -125,6 +125,7 @@ type ChannelOtherSettings struct {
 	ClaudeBetaQuery                       bool                  `json:"claude_beta_query,omitempty"`          // Claude 渠道是否强制追加 ?beta=true
 	ClaudeRequestRepair                   bool                  `json:"claude_request_repair,omitempty"`      // Claude 渠道：上游以 400 拒绝格式有误的请求时，是否修正后重发
 	ClaudeJSONKeepAlive                   bool                  `json:"claude_json_keep_alive,omitempty"`     // Claude 渠道：等待非流式响应时，是否定期发送空白字符，避免客户端超时断开
+	ClaudeCacheSession                    bool                  `json:"claude_cache_session,omitempty"`       // Claude 渠道：请求使用提示词缓存但没有会话 ID 时，是否在 metadata.user_id 中补上
 	AllowServiceTier                      bool                  `json:"allow_service_tier,omitempty"`         // 是否允许 service_tier 透传（默认过滤以避免额外计费）
 	AllowInferenceGeo                     bool                  `json:"allow_inference_geo,omitempty"`        // 是否允许 inference_geo 透传（仅 Claude，默认过滤以满足数据驻留合规
 	AllowSpeed                            bool                  `json:"allow_speed,omitempty"`                // 是否允许 speed 透传（仅 Claude，默认过滤以避免意外切换推理速度模式）

@@ -355,6 +355,7 @@ const SENSITIVE_FORM_FIELDS = [
   'claude_beta_query',
   'claude_request_repair',
   'claude_json_keep_alive',
+  'claude_cache_session',
   'ollama_openai_chat',
   'disable_task_polling_sleep',
   'upstream_model_update_check_enabled',
@@ -2197,6 +2198,32 @@ export function ChannelMutateDrawer({
             <FormDescription>
               {t(
                 'Send blank characters every 30 seconds while a non-streaming response is not ready, so that clients do not time out. An error after that is returned with status 200.'
+              )}
+            </FormDescription>
+          </div>
+          <FormControl>
+            <Switch
+              disabled={sensitiveLocked}
+              checked={field.value === true}
+              onCheckedChange={field.onChange}
+            />
+          </FormControl>
+        </FormItem>
+      )}
+    />
+  )
+
+  const claudeCacheSessionFields = currentType === 14 && (
+    <FormField
+      control={form.control}
+      name='claude_cache_session'
+      render={({ field }) => (
+        <FormItem className='flex items-center justify-between px-4 py-3'>
+          <div className='space-y-0.5'>
+            <FormLabel>{t('Add session IDs for prompt caching')}</FormLabel>
+            <FormDescription>
+              {t(
+                "When a request caches its prompt but has no session ID, put one in metadata.user_id in place of the client's value, so that an upstream with several accounts keeps requests with the same prompt on one account."
               )}
             </FormDescription>
           </div>
@@ -5160,6 +5187,7 @@ export function ChannelMutateDrawer({
                 {ollamaOpenAIChatFields}
                 {claudeRequestRepairFields}
                 {claudeJSONKeepAliveFields}
+                {claudeCacheSessionFields}
                 {thinkingFields}
                 {passthroughFields}
                 {systemPromptFields}

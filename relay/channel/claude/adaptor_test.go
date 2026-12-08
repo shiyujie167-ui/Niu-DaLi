@@ -485,6 +485,91 @@ func TestConvertClaudeRequestRepairsMalformedInput(t *testing.T) {
 	}
 }
 
+func TestConvertClaudeRequestAddsCacheSession(t *testing.T) {
+	const (
+		cacheControl = `,"cache_control":{"type":"ephemeral"}}`
+		question     = `{"type":"text","text":"What is this?"}`
+	)
+	long := strings.Repeat("Claude caches long prompts. ", 50)
+	block := func(text string) string { return fmt.Sprintf(`{"type":"text","text":%q`, text) }
+	cachedSystem := `"system":[` + block(long) + cacheControl + `]`
+	ask := func(content string) string { return `"messages":[{"role":"user","content":` + content + `}]` }
+	userID := func(id string) string { return fmt.Sprintf(`"metadata":{"user_id":%q}`, id) }
+	sentUserID := func(t *testing.T, off bool, model string, gatewayUserID int, fields ...string) string {
+		var client dto.ClaudeRequest
+		require.NoError(t, common.UnmarshalJsonStr(`{"model":"`+model+`","max_tokens":64,`+strings.Join(fields, ",")+`}`, &client))
+		request, err := common.DeepCopy(&client)
+		require.NoError(t, err)
+		info := &relaycommon.RelayInfo{UserId: gatewayUserID, Request: &client, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: model}}
+		info.ChannelOtherSettings.ClaudeCacheSession = !off
+
+		out, err := (&Adaptor{}).ConvertClaudeRequest(nil, info, request)
+		require.NoError(t, err)
+		var metadata dto.ClaudeMetadata
+		if raw := out.(*dto.ClaudeRequest).Metadata; raw != nil {
+			require.NoError(t, common.Unmarshal(raw, &metadata))
+		}
+		return metadata.UserId
+	}
+	const model = "claude-opus-5-5"
+	want := sentUserID(t, false, model, 1, cachedSystem, ask(`"What is this?"`))
+	require.Regexp(t, `^\{"session_id":"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"\}$`, want)
+
+	same := map[string][]string{
+		"another question":                   {cachedSystem, ask(`"And that?"`)},
+		"a later turn":                       {cachedSystem, `"messages":[{"role":"user","content":"What is this?"},{"role":"assistant","content":"A"},{"role":"user","content":"Why?"}]`},
+		"other text after the cached prompt": {`"system":[` + block(long) + cacheControl + `,` + block("Today is Monday.") + `}]`, ask(`"What is this?"`)},
+		"a breakpoint that moves on":         {cachedSystem, ask(`[` + block(long) + `},` + block("And that?") + cacheControl + `]`)},
+	}
+	for name, fields := range same {
+		t.Run(name+" keeps the session", func(t *testing.T) {
+			assert.Equal(t, want, sentUserID(t, false, model, 1, fields...))
+		})
+	}
+
+	t.Run("a cached document keeps its session whatever is asked about it", func(t *testing.T) {
+		document := block(long) + cacheControl
+		first := sentUserID(t, false, model, 1, ask(`[`+document+`,`+question+`]`))
+		assert.NotEmpty(t, first)
+		assert.Equal(t, first, sentUserID(t, false, model, 1, ask(`[`+document+`,`+block("And that?")+`}]`)))
+	})
+
+	t.Run("sessions are not shared", func(t *testing.T) {
+		asked := ask(`"What is this?"`)
+		sessions := []string{
+			want,
+			sentUserID(t, false, model, 2, cachedSystem, asked),
+			sentUserID(t, false, "claude-sonnet-5-5", 1, cachedSystem, asked),
+			sentUserID(t, false, model, 1, cachedSystem, asked, userID("123")),
+			sentUserID(t, false, model, 1, `"system":[`+block("New. "+long)+cacheControl+`]`, asked),
+			sentUserID(t, false, model, 1, cachedSystem, asked, `"tools":[{"name":"f","input_schema":{"type":"object"}}]`),
+		}
+		for i, session := range sessions {
+			assert.Contains(t, session, "session_id")
+			assert.NotContains(t, sessions[:i], session)
+		}
+	})
+
+	kept := []struct {
+		name   string
+		off    bool
+		fields []string
+		want   string
+	}{
+		{name: "the setting is off", off: true, fields: []string{cachedSystem, userID("123")}, want: "123"},
+		{name: "the client sent a session", fields: []string{cachedSystem, userID(`{"session_id":"abc"}`)}, want: `{"session_id":"abc"}`},
+		{name: "the client sent a session in the old form", fields: []string{cachedSystem, userID("user_1_account__session_2")}, want: "user_1_account__session_2"},
+		{name: "nothing is cached", fields: []string{`"system":[` + block(long) + `}]`, userID("123")}, want: "123"},
+		{name: "the cached prompt is too short", fields: []string{`"system":[` + block("Be brief.") + cacheControl + `]`, userID("123")}, want: "123"},
+		{name: "the only breakpoint moves on", fields: []string{ask(`[` + question + `,` + block(long) + cacheControl + `]`), userID("123")}, want: "123"},
+	}
+	for _, tt := range kept {
+		t.Run("the client's user id stays when "+tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, sentUserID(t, tt.off, model, 1, tt.fields...))
+		})
+	}
+}
+
 func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const (
