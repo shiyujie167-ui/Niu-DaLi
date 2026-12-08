@@ -491,7 +491,7 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 		edited     = "messages.1.content.0: `thinking` or `redacted_thinking` blocks in the latest assistant message cannot be modified. These blocks must remain as they were in the original response."
 		noResult   = "messages.1: `tool_use` ids were found without `tool_result` blocks immediately after: a. Each `tool_use` block must have a corresponding `tool_result` block in the next message."
 		signature  = "messages.1.content.0: Invalid `signature` in `thinking` block"
-		noForced   = "claude-opus-5-5 does not support forced tool_choice; use auto or none"
+		tooMany    = "max_tokens: 200000 > 128000, which is the maximum allowed number of output tokens for claude-sonnet-5-5"
 		user       = `{"role":"user","content":"hi"}`
 		call       = `{"type":"tool_use","id":"a","name":"f","input":{}}`
 		callTurn   = `{"role":"assistant","content":[` + call + `]}`
@@ -564,38 +564,8 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 			want:       messages(`{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://a/b.png"}},{"type":"tool_result","tool_use_id":"a","content":[{"type":"image","source":{"type":"url","url":"https://a/c.png"}}]}]}`),
 		},
 		{
-			name:       "forced tool choice becomes auto",
-			rejections: []string{noForced},
-			body:       `{"tool_choice":{"type":"tool","name":"f","disable_parallel_tool_use":true}}`,
-			want:       `{"tool_choice":{"type":"auto","disable_parallel_tool_use":true}}`,
-		},
-		{
-			name:       "a thinking budget becomes an effort",
-			rejections: []string{`"thinking.type.enabled" is not supported for this model. Use "thinking.type.adaptive" and "output_config.effort" to control thinking behavior.`},
-			body:       `{"thinking":{"type":"enabled","budget_tokens":4096}}`,
-			want:       `{"thinking":{"type":"adaptive","display":"summarized"},"output_config":{"effort":"medium"}}`,
-		},
-		{
-			name:       "disabled thinking becomes the least there is",
-			rejections: []string{"claude-opus-5-5 requires adaptive thinking; received thinking.type=disabled; omit thinking or use thinking.type=adaptive and output_config.effort"},
-			body:       `{"thinking":{"type":"disabled"}}`,
-			want:       `{"thinking":{"type":"adaptive"},"output_config":{"effort":"low"}}`,
-		},
-		{
-			name:       "disabled thinking becomes between_tools where there is one",
-			rejections: []string{"claude-sonnet-5-5 requires adaptive thinking or thinking.type=between_tools; omit thinking or use one of those modes"},
-			body:       `{"thinking":{"type":"disabled"},"output_config":{"effort":"max"}}`,
-			want:       `{"thinking":{"type":"between_tools"},"output_config":{"effort":"high"}}`,
-		},
-		{
-			name:       "a field the thinking mode does not have is dropped",
-			rejections: []string{"thinking.adaptive.budget_tokens: Extra inputs are not permitted"},
-			body:       `{"thinking":{"type":"adaptive","budget_tokens":4096}}`,
-			want:       `{"thinking":{"type":"adaptive"}}`,
-		},
-		{
 			name:       "max_tokens is lowered to the model's limit",
-			rejections: []string{"max_tokens: 200000 > 128000, which is the maximum allowed number of output tokens for claude-sonnet-5-5"},
+			rejections: []string{tooMany},
 			body:       `{"max_tokens":200000}`,
 			want:       `{"max_tokens":128000}`,
 		},
@@ -606,9 +576,24 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 		},
 		{
 			name:       "two mistakes are fixed in turn",
-			rejections: []string{noForced, "adaptive thinking is not supported on this model"},
-			body:       `{"tool_choice":{"type":"any"},"thinking":{"type":"adaptive"}}`,
-			want:       `{"tool_choice":{"type":"auto"}}`,
+			rejections: []string{tooMany, "Only HTTPS URLs are supported."},
+			body:       `{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"http://a/b.png"}}]}],"max_tokens":200000}`,
+			want:       `{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://a/b.png"}}]}],"max_tokens":128000}`,
+		},
+		{
+			name:       "a forced tool choice is left to the client",
+			rejections: []string{"claude-opus-5-5 does not support forced tool_choice; use auto or none"},
+			body:       `{"tool_choice":{"type":"tool","name":"f"}}`,
+		},
+		{
+			name:       "a thinking mode the model lacks is left to the client",
+			rejections: []string{`"thinking.type.enabled" is not supported for this model. Use "thinking.type.adaptive" and "output_config.effort" to control thinking behavior.`},
+			body:       `{"thinking":{"type":"enabled","budget_tokens":4096}}`,
+		},
+		{
+			name:       "a field the thinking mode lacks is left to the client",
+			rejections: []string{"thinking.adaptive.budget_tokens: Extra inputs are not permitted"},
+			body:       `{"thinking":{"type":"adaptive","budget_tokens":4096}}`,
 		},
 		{
 			name:       "a forged signature is left to the client",
@@ -623,8 +608,8 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 		{
 			name:       "a channel without the setting repairs nothing",
 			off:        true,
-			rejections: []string{noForced},
-			body:       `{"tool_choice":{"type":"any"}}`,
+			rejections: []string{tooMany},
+			body:       `{"max_tokens":200000}`,
 		},
 	}
 	for _, tt := range tests {
