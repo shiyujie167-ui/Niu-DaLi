@@ -142,6 +142,7 @@ export interface ChannelOtherSettings {
   allow_speed?: boolean
   claude_beta_query?: boolean
   claude_request_repair?: boolean
+  claude_signature_repair?: boolean
   claude_json_keep_alive?: boolean
   claude_cache_session?: boolean
   ollama_openai_chat?: boolean

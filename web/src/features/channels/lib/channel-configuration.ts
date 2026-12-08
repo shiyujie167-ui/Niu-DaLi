@@ -70,6 +70,7 @@ const CONFIGURATION_BLOCKS = {
       'responses_websocket_enabled',
       'ollama_openai_chat',
       'claude_request_repair',
+      'claude_signature_repair',
       'claude_json_keep_alive',
       'claude_cache_session',
       'system_prompt',
@@ -183,6 +184,7 @@ export function getChannelConfigurationState(
       (values.type === CHANNEL_TYPE_OLLAMA && values.ollama_openai_chat) ||
       (values.type === 14 &&
         (values.claude_request_repair ||
+          values.claude_signature_repair ||
           values.claude_json_keep_alive ||
           values.claude_cache_session)) ||
       values.system_prompt?.trim() ||

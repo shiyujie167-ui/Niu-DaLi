@@ -354,6 +354,7 @@ const SENSITIVE_FORM_FIELDS = [
   'allow_speed',
   'claude_beta_query',
   'claude_request_repair',
+  'claude_signature_repair',
   'claude_json_keep_alive',
   'claude_cache_session',
   'ollama_openai_chat',
@@ -2172,6 +2173,32 @@ export function ChannelMutateDrawer({
             <FormDescription>
               {t(
                 'When the upstream returns 400 for a malformed request, fix the known mistakes and send it again. No effect with body passthrough.'
+              )}
+            </FormDescription>
+          </div>
+          <FormControl>
+            <Switch
+              disabled={sensitiveLocked}
+              checked={field.value === true}
+              onCheckedChange={field.onChange}
+            />
+          </FormControl>
+        </FormItem>
+      )}
+    />
+  )
+
+  const claudeSignatureRepairFields = currentType === 14 && (
+    <FormField
+      control={form.control}
+      name='claude_signature_repair'
+      render={({ field }) => (
+        <FormItem className='flex items-center justify-between px-4 py-3'>
+          <div className='space-y-0.5'>
+            <FormLabel>{t('Repair invalid thinking signatures')}</FormLabel>
+            <FormDescription>
+              {t(
+                'When the upstream returns 400 for an invalid thinking signature, remove the thinking from the conversation history and send the request again. Signature tests then get a normal response instead of the 400. No effect with body passthrough.'
               )}
             </FormDescription>
           </div>
@@ -5186,6 +5213,7 @@ export function ChannelMutateDrawer({
                 {formatFields}
                 {ollamaOpenAIChatFields}
                 {claudeRequestRepairFields}
+                {claudeSignatureRepairFields}
                 {claudeJSONKeepAliveFields}
                 {claudeCacheSessionFields}
                 {thinkingFields}
