@@ -14,7 +14,6 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
@@ -37,7 +36,9 @@ type rejectedRequestRepair struct {
 //
 // Mistakes that only the client can resolve are left out: a forged thinking
 // signature, a conversation that is too long, an assistant prefill, an
-// unreadable image, or a safeguards field the upstream does not offer.
+// unreadable image, or a safeguards field the upstream does not offer. So are
+// thinking and tool_choice settings the model does not have: tools that compare
+// a channel with the official API expect those to be rejected.
 var rejectedRequestRepairs = []rejectedRequestRepair{
 	{"blocks in the latest assistant message cannot be modified", dropThinkingBlocks},
 	{"ids were found without `tool_result` blocks", addMissingToolResults},
@@ -47,13 +48,6 @@ var rejectedRequestRepairs = []rejectedRequestRepair{
 	{"cannot be set for empty text blocks", dropBlankText},
 	{".input_schema", repairInputSchemas},
 	{"Only HTTPS URLs are supported", useHTTPSSources},
-	{"does not support forced tool_choice", releaseToolChoice},
-	{`tool_choice: type "tool" and "any" are not supported`, releaseToolChoice},
-	{"requires adaptive thinking", useAcceptedThinking},
-	{`"thinking.type.`, useAcceptedThinking},
-	{"adaptive thinking is not supported on this model", removeThinking},
-	{"thinking.adaptive.", dropThinkingField},
-	{"thinking.disabled.", dropThinkingField},
 	{"which is the maximum allowed number of output tokens", lowerMaxTokens},
 }
 
@@ -304,65 +298,6 @@ func repairInputSchemas(body []byte, _ string) ([]byte, error) {
 		tools = append(tools, raw)
 	}
 	return sjson.SetRawBytes(body, "tools", []byte(rawArray(tools)))
-}
-
-// releaseToolChoice lets the model choose whether to call a tool, for models
-// that cannot be forced to.
-func releaseToolChoice(body []byte, _ string) ([]byte, error) {
-	body, err := sjson.SetBytes(body, "tool_choice.type", "auto")
-	if err != nil {
-		return nil, err
-	}
-	return sjson.DeleteBytes(body, "tool_choice.name")
-}
-
-// useAcceptedThinking replaces a thinking mode the model does not have with
-// the closest one it does.
-func useAcceptedThinking(body []byte, message string) ([]byte, error) {
-	thinking := gjson.GetBytes(body, "thinking")
-	if !thinking.Exists() {
-		return body, nil
-	}
-	effort := gjson.GetBytes(body, "output_config.effort").String()
-	mode, newEffort := `{"type":"adaptive"}`, effort
-	switch {
-	case thinking.Get("type").String() == "enabled":
-		// A client that sets a budget comes from models that show thinking.
-		mode = `{"type":"adaptive","display":"summarized"}`
-		if thinking.Get("display").String() == "omitted" {
-			mode = `{"type":"adaptive","display":"omitted"}`
-		}
-		if budget := thinking.Get("budget_tokens").Int(); effort == "" && budget > 0 {
-			newEffort = string(reasoning.EffortFromBudget(int(budget)))
-		}
-	case strings.Contains(message, "or thinking.type=between_tools"):
-		mode = `{"type":"between_tools"}`
-		if effort == string(reasoning.EffortXHigh) || effort == string(reasoning.EffortMax) {
-			newEffort = string(reasoning.EffortHigh)
-		}
-	case effort == "":
-		// The client wants no thinking, so keep it short.
-		newEffort = string(reasoning.EffortLow)
-	}
-	body, err := sjson.SetRawBytes(body, "thinking", []byte(mode))
-	if err != nil || newEffort == effort {
-		return body, err
-	}
-	return sjson.SetBytes(body, "output_config.effort", newEffort)
-}
-
-func removeThinking(body []byte, _ string) ([]byte, error) {
-	return sjson.DeleteBytes(body, "thinking")
-}
-
-var rejectedThinkingField = regexp.MustCompile(`thinking\.\w+\.(budget_tokens|display): `)
-
-func dropThinkingField(body []byte, message string) ([]byte, error) {
-	match := rejectedThinkingField.FindStringSubmatch(message)
-	if match == nil {
-		return body, nil
-	}
-	return sjson.DeleteBytes(body, "thinking."+match[1])
 }
 
 var rejectedMaxTokens = regexp.MustCompile(`max_tokens: \d+ > (\d+)`)
