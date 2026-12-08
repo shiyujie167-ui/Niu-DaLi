@@ -1759,7 +1759,7 @@ test('configuration from fields unsupported by the selected provider stays unmar
     setting:
       '{"task_plugin_key":"video-a","force_format":true,"responses_websocket_enabled":true}',
     settings:
-      '{"allow_speed":true,"allow_service_tier":true,"upstream_model_update_check_enabled":true,"ollama_openai_chat":true,"claude_request_repair":true,"claude_json_keep_alive":true}',
+      '{"allow_speed":true,"allow_service_tier":true,"upstream_model_update_check_enabled":true,"ollama_openai_chat":true,"claude_request_repair":true,"claude_json_keep_alive":true,"claude_cache_session":true}',
   }
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
@@ -1779,6 +1779,9 @@ test('configuration from fields unsupported by the selected provider stays unmar
   ).not.toBeInTheDocument()
   expect(
     screen.queryByRole('switch', { name: 'Keep non-streaming requests alive' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('switch', { name: 'Add session IDs for prompt caching' })
   ).not.toBeInTheDocument()
 })
 
@@ -1815,6 +1818,7 @@ test('an Ollama channel marks a saved OpenAI-compatible chat setting in Request 
 test.each([
   ['claude_request_repair', 'Repair rejected Claude requests'],
   ['claude_json_keep_alive', 'Keep non-streaming requests alive'],
+  ['claude_cache_session', 'Add session IDs for prompt caching'],
 ])(
   'a Claude channel marks a saved %s setting in Request & Response and saves the toggled value',
   async (setting, label) => {

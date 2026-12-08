@@ -42,6 +42,9 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 	if strings.HasPrefix(request.Model, "claude-") {
 		repairClaudeSystem(c, request)
 		repairClaudeToolUseIDs(request)
+		if info.ChannelOtherSettings.ClaudeCacheSession {
+			addCacheSession(request, info.UserId)
+		}
 	}
 	if err := relayconvert.ApplyClaudeThinkingModel(request, info); err != nil {
 		return nil, err

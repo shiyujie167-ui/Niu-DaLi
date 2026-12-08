@@ -143,6 +143,7 @@ export interface ChannelOtherSettings {
   claude_beta_query?: boolean
   claude_request_repair?: boolean
   claude_json_keep_alive?: boolean
+  claude_cache_session?: boolean
   ollama_openai_chat?: boolean
   disable_task_polling_sleep?: boolean
   upstream_model_update_check_enabled?: boolean
