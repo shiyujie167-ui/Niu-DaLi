@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -17,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/sjson"
 )
 
 func TestConvertClaudeRequestTreatsZeroMaxTokensAsUnset(t *testing.T) {
@@ -572,11 +574,15 @@ func TestConvertClaudeRequestAddsCacheSession(t *testing.T) {
 
 func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
 	const (
 		edited     = "messages.1.content.0: `thinking` or `redacted_thinking` blocks in the latest assistant message cannot be modified. These blocks must remain as they were in the original response."
 		noResult   = "messages.1: `tool_use` ids were found without `tool_result` blocks immediately after: a. Each `tool_use` block must have a corresponding `tool_result` block in the next message."
 		signature  = "messages.1.content.0: Invalid `signature` in `thinking` block"
 		tooMany    = "max_tokens: 200000 > 128000, which is the maximum allowed number of output tokens for claude-sonnet-5-5"
+		tooLong    = "prompt is too long: 1107318 tokens > 1000000 maximum"
 		unread     = "Failed to read request body"
 		user       = `{"role":"user","content":"hi"}`
 		call       = `{"type":"tool_use","id":"a","name":"f","input":{}}`
@@ -590,9 +596,12 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 	tests := []struct {
 		name string
 		// off turns claude_request_repair off, signatures turns
-		// claude_signature_repair on.
+		// claude_signature_repair on. streamed sends each rejection the way
+		// some upstreams do: 200, a ping, and the rejection as the text of an
+		// api_error event.
 		off        bool
 		signatures bool
+		streamed   bool
 		rejections []string
 		body       string
 		// want is the body sent last; empty when the rejection stands, after
@@ -738,6 +747,20 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 			body:       messages(user),
 		},
 		{
+			name:       "a rejection inside a stream is answered as a 400",
+			streamed:   true,
+			rejections: []string{tooLong},
+			body:       messages(user),
+		},
+		{
+			name:       "mistakes rejected inside streams are fixed in turn",
+			signatures: true,
+			streamed:   true,
+			rejections: []string{signature, tooMany},
+			body:       `{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"x","signature":"s"},` + call + `]}],"max_tokens":200000}`,
+			want:       `{"messages":[` + callTurn + `],"max_tokens":128000}`,
+		},
+		{
 			name:       "a channel without the setting repairs nothing",
 			off:        true,
 			rejections: []string{tooMany},
@@ -758,8 +781,14 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 					_, _ = io.WriteString(w, `{"type":"message"}`)
 					return
 				}
+				rejection := tt.rejections[len(sent)-1]
+				if tt.streamed {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, rejectionStream(t, rejection))
+					return
+				}
 				w.WriteHeader(http.StatusBadRequest)
-				_, _ = io.WriteString(w, reject(tt.rejections[len(sent)-1]))
+				_, _ = io.WriteString(w, reject(rejection))
 			}))
 			t.Cleanup(server.Close)
 
@@ -784,13 +813,68 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 			if tt.want == "" {
 				assert.Len(t, sent, 1+tt.resends)
 				assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
-				assert.Equal(t, reject(tt.rejections[0]), string(reply))
+				assert.JSONEq(t, reject(tt.rejections[0]), string(reply))
 				return
 			}
 			require.Len(t, sent, len(tt.rejections)+1)
 			assert.Equal(t, tt.want, sent[len(sent)-1])
 			assert.Equal(t, http.StatusOK, resp.StatusCode)
 			assert.Equal(t, `{"type":"message"}`, string(reply))
+		})
+	}
+}
+
+// rejectionStream is how some upstreams reject a streaming request: 200, a
+// ping, and the invalid_request_error as the text of an api_error event.
+func rejectionStream(t *testing.T, message string) string {
+	wrapped := fmt.Sprintf("{'type':'error','error':{'type':'invalid_request_error','message':'%s'},'request_id':'req_1'}", message)
+	event, err := sjson.Set(`{"error":{"type":"api_error"},"type":"error"}`, "error.message", wrapped)
+	require.NoError(t, err)
+	return "event: ping\ndata: {\"type\":\"ping\"}\n\nevent: error\ndata: " + event + "\n\n"
+}
+
+func TestDoRequestKeepsAcceptedStreams(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const (
+		started  = "event: ping\ndata: {\"type\":\"ping\"}\n\nevent: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+		overload = "event: ping\ndata: {\"type\":\"ping\"}\n\nevent: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"
+	)
+	tests := []struct {
+		name   string
+		off    bool
+		stream string
+	}{
+		{name: "a stream that starts a message", stream: started},
+		{name: "a server error inside a stream", stream: overload},
+		{name: "a streamed rejection on a channel without repairs", off: true, stream: rejectionStream(t, "prompt is too long: 1107318 tokens > 1000000 maximum")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name+" is relayed as it came", func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, tt.stream)
+			}))
+			t.Cleanup(server.Close)
+
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: server.URL, UpstreamModelName: "claude-opus-5-5"}, IsStream: true}
+			info.ChannelOtherSettings.ClaudeRequestRepair = !tt.off
+			body, closer, err := relaycommon.NewOutboundJSONBody([]byte(`{"model":"claude-opus-5-5","stream":true}`))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = closer.Close() })
+
+			out, err := (&Adaptor{}).DoRequest(c, info, body)
+			require.NoError(t, err)
+			resp := out.(*http.Response)
+			defer resp.Body.Close()
+			reply, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.Equal(t, tt.stream, string(reply))
 		})
 	}
 }
