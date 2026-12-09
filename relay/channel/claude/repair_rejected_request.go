@@ -3,12 +3,15 @@ package claude
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -16,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -69,7 +73,8 @@ var signatureRepair = rejectedRequestRepair{"Invalid `signature` in `thinking` b
 // after fixing the mistake the rejection names, and returns the last response.
 // Only rejected requests are changed: editing one the upstream accepts would
 // cost it its prompt cache and the thinking signatures bound to its history.
-func (a *Adaptor) repairRejectedRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader, resp *http.Response) (*http.Response, error) {
+// upload follows the attempt that resp answers.
+func (a *Adaptor) repairRejectedRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader, resp *http.Response, upload *uploadTrace) (*http.Response, error) {
 	replayable, ok := requestBody.(common.ReplayableBody)
 	if !ok {
 		return resp, nil
@@ -114,6 +119,7 @@ func (a *Adaptor) repairRejectedRequest(c *gin.Context, info *relaycommon.RelayI
 		}
 		matched := repairs[index]
 		if matched.repair == nil {
+			logger.LogWarn(c, common.LogText("Claude upstream could not read the request body: %s", upload.describe(resp)))
 			if unreadResends == maxUnreadResends {
 				return resp, nil
 			}
@@ -125,7 +131,16 @@ func (a *Adaptor) repairRejectedRequest(c *gin.Context, info *relaycommon.RelayI
 			}
 			body = repaired
 		}
-		if resp, err = channel.DoApiRequest(a, c, info, bytes.NewReader(body)); err != nil {
+		// A body the upstream could not read goes again on a connection of its
+		// own, away from the channel's shared HTTP/2 connection.
+		sendSetting := info.ChannelSetting
+		if matched.repair == nil {
+			info.ChannelSetting.HTTPProtocol = dto.HTTPProtocolHTTP1
+		}
+		upload = traceUpload(c)
+		resp, err = channel.DoApiRequest(a, c, info, bytes.NewReader(body))
+		info.ChannelSetting = sendSetting
+		if err != nil {
 			return nil, err
 		}
 		if err = answerStreamedRejection(c, resp); err != nil {
@@ -211,6 +226,68 @@ frames:
 		io.Closer
 	}{io.MultiReader(&held, reader), upstream}
 	return nil
+}
+
+// uploadTrace follows how far one attempt got: whether the whole request body
+// left before the upstream answered tells a body the upstream failed to read
+// from one that never arrived whole.
+type uploadTrace struct {
+	start time.Time
+
+	mu           sync.Mutex
+	reused       bool
+	written      bool
+	writtenAfter time.Duration
+	writeErr     error
+	answerAfter  time.Duration
+}
+
+// traceUpload makes the next upstream request report to a new uploadTrace.
+func traceUpload(c *gin.Context) *uploadTrace {
+	upload := &uploadTrace{start: time.Now()}
+	common.SetContextKey(c, constant.ContextKeyUpstreamTrace, &httptrace.ClientTrace{
+		GotConn: func(conn httptrace.GotConnInfo) {
+			upload.mu.Lock()
+			defer upload.mu.Unlock()
+			upload.reused = conn.Reused
+		},
+		WroteRequest: func(wrote httptrace.WroteRequestInfo) {
+			upload.mu.Lock()
+			defer upload.mu.Unlock()
+			upload.written = true
+			upload.writtenAfter = time.Since(upload.start)
+			upload.writeErr = wrote.Err
+		},
+		GotFirstResponseByte: func() {
+			upload.mu.Lock()
+			defer upload.mu.Unlock()
+			upload.answerAfter = time.Since(upload.start)
+		},
+	})
+	return upload
+}
+
+// describe reports the attempt resp answers, without any request content.
+func (u *uploadTrace) describe(resp *http.Response) string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	declared := int64(-1)
+	if resp.Request != nil {
+		declared = resp.Request.ContentLength
+	}
+	sent := "not all sent when the answer came"
+	switch {
+	case u.written && u.writeErr != nil:
+		sent = fmt.Sprintf("sending failed after %d ms: %v", u.writtenAfter.Milliseconds(), u.writeErr)
+	case u.written:
+		sent = fmt.Sprintf("all sent after %d ms", u.writtenAfter.Milliseconds())
+	}
+	connection := "new connection"
+	if u.reused {
+		connection = "reused connection"
+	}
+	return fmt.Sprintf("declared %d bytes, %s; answered after %d ms over %s, %s; upstream request id %q",
+		declared, sent, u.answerAfter.Milliseconds(), resp.Proto, connection, resp.Header.Get("X-Request-Id"))
 }
 
 // contentBlocks returns a message's content as blocks; text content is one.

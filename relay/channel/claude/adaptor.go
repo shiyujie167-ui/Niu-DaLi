@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -197,17 +200,22 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 			}
 		}()
 	}
+	passThrough := model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled
+	repair := (info.ChannelOtherSettings.ClaudeRequestRepair || info.ChannelOtherSettings.ClaudeSignatureRepair) && !passThrough
+	var upload *uploadTrace
+	if repair {
+		upload = traceUpload(c)
+		defer common.SetContextKey(c, constant.ContextKeyUpstreamTrace, (*httptrace.ClientTrace)(nil))
+	}
 	resp, err := channel.DoApiRequest(a, c, info, requestBody)
 	if err != nil {
 		return nil, err
 	}
-	passThrough := model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled
-	repair := info.ChannelOtherSettings.ClaudeRequestRepair || info.ChannelOtherSettings.ClaudeSignatureRepair
-	if repair && !passThrough {
+	if repair {
 		if err = answerStreamedRejection(c, resp); err != nil {
 			return nil, err
 		}
-		if resp, err = a.repairRejectedRequest(c, info, requestBody, resp); err != nil {
+		if resp, err = a.repairRejectedRequest(c, info, requestBody, resp, upload); err != nil {
 			return nil, err
 		}
 	}
