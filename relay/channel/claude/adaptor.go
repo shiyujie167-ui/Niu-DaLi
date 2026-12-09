@@ -204,6 +204,9 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 	passThrough := model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled
 	repair := info.ChannelOtherSettings.ClaudeRequestRepair || info.ChannelOtherSettings.ClaudeSignatureRepair
 	if repair && !passThrough {
+		if err = answerStreamedRejection(c, resp); err != nil {
+			return nil, err
+		}
 		if resp, err = a.repairRejectedRequest(c, info, requestBody, resp); err != nil {
 			return nil, err
 		}

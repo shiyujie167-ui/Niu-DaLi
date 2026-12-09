@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"bufio"
 	"bytes"
 	"io"
 	"net/http"
@@ -8,12 +9,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
@@ -124,9 +128,89 @@ func (a *Adaptor) repairRejectedRequest(c *gin.Context, info *relaycommon.RelayI
 		if resp, err = channel.DoApiRequest(a, c, info, bytes.NewReader(body)); err != nil {
 			return nil, err
 		}
+		if err = answerStreamedRejection(c, resp); err != nil {
+			return nil, err
+		}
 		logger.LogInfo(c, common.LogText("Claude request repaired (%s) and sent again: status %d", matched.rejection, resp.StatusCode))
 	}
 	return resp, nil
+}
+
+// maxHeldStreamFrames bounds the pings held back while waiting for the frame
+// that shows whether the upstream took the request.
+const maxHeldStreamFrames = 3
+
+// streamedRejection matches an error event's message that holds the upstream's
+// own invalid_request_error as text, written with single quotes.
+var streamedRejection = regexp.MustCompile(`(?s)^\{'type':\s*'error',\s*'error':\s*\{'type':\s*'invalid_request_error',\s*'message':\s*'(.*?)'\}(?:,\s*'request_id':\s*'[^']*')?\}$`)
+
+// answerStreamedRejection turns a stream that only rejects the request into the
+// 400 the rejection is. Some upstreams answer a request they reject with 200, a
+// ping and an error event whose message is the invalid_request_error as text,
+// which reaches the client as a server error and escapes the repairs above.
+// Pings before the first other frame are held back; the official API sends
+// none before message_start.
+func answerStreamedRejection(c *gin.Context, resp *http.Response) error {
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		return nil
+	}
+	upstream := resp.Body
+	idleTimeout := time.Duration(constant.StreamingTimeout) * time.Second
+	idle := time.AfterFunc(idleTimeout, func() { _ = upstream.Close() })
+	defer idle.Stop()
+
+	reader := bufio.NewReader(upstream)
+	var held bytes.Buffer
+frames:
+	for range maxHeldStreamFrames {
+		var data []byte
+		for {
+			line, err := reader.ReadSlice('\n')
+			held.Write(line)
+			if err != nil {
+				break frames
+			}
+			idle.Reset(idleTimeout)
+			if len(bytes.TrimSpace(line)) == 0 {
+				break
+			}
+			if value, ok := bytes.CutPrefix(line, []byte("data:")); ok {
+				data = bytes.TrimSpace(value)
+			}
+		}
+		event := gjson.ParseBytes(data)
+		eventType := event.Get("type").String()
+		if eventType == "" || eventType == "ping" {
+			continue
+		}
+		if eventType != "error" {
+			break
+		}
+		rejection := streamedRejection.FindStringSubmatch(event.Get("error.message").String())
+		if rejection == nil {
+			break
+		}
+		body, err := common.Marshal(struct {
+			Type  string            `json:"type"`
+			Error types.ClaudeError `json:"error"`
+		}{"error", types.ClaudeError{Type: "invalid_request_error", Message: rejection[1]}})
+		if err != nil {
+			return err
+		}
+		service.CloseResponseBodyGracefully(resp)
+		resp.StatusCode = http.StatusBadRequest
+		resp.Status = "400 Bad Request"
+		resp.Header.Set("Content-Type", "application/json")
+		resp.ContentLength = int64(len(body))
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+		logger.LogInfo(c, common.LogText("Claude upstream rejected the request in its stream; answering 400: %s", rejection[1]))
+		return nil
+	}
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(&held, reader), upstream}
+	return nil
 }
 
 // contentBlocks returns a message's content as blocks; text content is one.
