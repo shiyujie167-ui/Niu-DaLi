@@ -52,6 +52,10 @@ const (
 	// and for adaptors that build official endpoints themselves.
 	ContextKeyUpstreamRequestOrigin ContextKey = "upstream_request_origin"
 
+	// ContextKeyUpstreamTrace holds an *httptrace.ClientTrace that the next
+	// upstream API request reports its connection and body writes to.
+	ContextKeyUpstreamTrace ContextKey = "upstream_trace"
+
 	ContextKeyAutoGroup           ContextKey = "auto_group"
 	ContextKeyAutoGroupIndex      ContextKey = "auto_group_index"
 	ContextKeyAutoGroupRetryIndex ContextKey = "auto_group_retry_index"

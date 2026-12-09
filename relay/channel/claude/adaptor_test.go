@@ -878,3 +878,42 @@ func TestDoRequestKeepsAcceptedStreams(t *testing.T) {
 		})
 	}
 }
+
+func TestDoRequestResendsAnUnreadBodyOnItsOwnConnection(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const request = `{"model":"claude-opus-5-5","messages":[{"role":"user","content":"hi"}],"max_tokens":64}`
+	var protocols, bodies []string
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		protocols = append(protocols, r.Proto)
+		bodies = append(bodies, string(body))
+		w.Header().Set("Content-Type", "application/json")
+		if len(protocols) < 3 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"type":"error","error":{"type":"invalid_request_error","message":"Failed to read request body"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"type":"message"}`)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	t.Cleanup(server.Close)
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: server.URL, UpstreamModelName: "claude-opus-5-5"}}
+	info.ChannelOtherSettings.ClaudeRequestRepair = true
+	info.ChannelSetting.TLSInsecureSkipVerify = true
+	body, closer, err := relaycommon.NewOutboundJSONBody([]byte(request))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = closer.Close() })
+
+	out, err := (&Adaptor{}).DoRequest(c, info, body)
+	require.NoError(t, err)
+	resp := out.(*http.Response)
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, []string{"HTTP/2.0", "HTTP/1.1", "HTTP/1.1"}, protocols)
+	assert.Equal(t, []string{request, request, request}, bodies)
+	assert.Empty(t, info.ChannelSetting.HTTPProtocol, "the channel keeps its own protocol")
+}
