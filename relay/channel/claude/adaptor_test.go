@@ -581,6 +581,7 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 		edited     = "messages.1.content.0: `thinking` or `redacted_thinking` blocks in the latest assistant message cannot be modified. These blocks must remain as they were in the original response."
 		noResult   = "messages.1: `tool_use` ids were found without `tool_result` blocks immediately after: a. Each `tool_use` block must have a corresponding `tool_result` block in the next message."
 		signature  = "messages.1.content.0: Invalid `signature` in `thinking` block"
+		redacted   = "messages.1.content.0: Invalid `data` in `redacted_thinking` block"
 		tooMany    = "max_tokens: 200000 > 128000, which is the maximum allowed number of output tokens for claude-sonnet-5-5"
 		tooLong    = "prompt is too long: 1107318 tokens > 1000000 maximum"
 		unread     = "Failed to read request body"
@@ -708,6 +709,19 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 			body: messages(user, `{"role":"assistant","content":[{"type":"thinking","thinking":"x","signature":"s"},`+call+`]}`, resultTurn,
 				`{"role":"assistant","content":[{"type":"redacted_thinking","data":"d"},{"type":"text","text":"ok"}]}`, user),
 			want: messages(user, callTurn, resultTurn, `{"role":"assistant","content":[{"type":"text","text":"ok"}]}`, user),
+		},
+		{
+			name:       "invalid redacted thinking is left to the client",
+			rejections: []string{redacted},
+			body:       messages(user, `{"role":"assistant","content":[{"type":"redacted_thinking","data":"d"},`+call+`]}`, resultTurn),
+		},
+		{
+			name:       "a channel can drop redacted thinking with invalid data",
+			off:        true,
+			signatures: true,
+			rejections: []string{redacted},
+			body:       messages(user, `{"role":"assistant","content":[{"type":"redacted_thinking","data":"d"},`+call+`]}`, resultTurn),
+			want:       messages(user, callTurn, resultTurn),
 		},
 		{
 			name:       "a channel that only repairs signatures leaves other mistakes to the client",

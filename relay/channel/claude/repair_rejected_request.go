@@ -65,9 +65,14 @@ var rejectedRequestRepairs = []rejectedRequestRepair{
 	{"Failed to read request body", nil},
 }
 
-// signatureRepair is what a channel with claude_signature_repair fixes. One
-// invalid block fails every later turn of its conversation.
-var signatureRepair = rejectedRequestRepair{"Invalid `signature` in `thinking` block", dropThinkingBlocks}
+// signatureRepairs is what a channel with claude_signature_repair fixes. One
+// invalid block fails every later turn of its conversation. A redacted_thinking
+// block carries its signature inside its data, so an upstream that cannot
+// verify it names the data instead.
+var signatureRepairs = []rejectedRequestRepair{
+	{"Invalid `signature` in `thinking` block", dropThinkingBlocks},
+	{"Invalid `data` in `redacted_thinking` block", dropThinkingBlocks},
+}
 
 // repairRejectedRequest sends a request the upstream rejected with a 400 again
 // after fixing the mistake the rejection names, and returns the last response.
@@ -84,7 +89,7 @@ func (a *Adaptor) repairRejectedRequest(c *gin.Context, info *relaycommon.RelayI
 		repairs = append(repairs, rejectedRequestRepairs...)
 	}
 	if info.ChannelOtherSettings.ClaudeSignatureRepair {
-		repairs = append(repairs, signatureRepair)
+		repairs = append(repairs, signatureRepairs...)
 	}
 	var body []byte
 	unreadResends := 0
