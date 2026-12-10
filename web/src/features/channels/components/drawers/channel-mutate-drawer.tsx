@@ -357,6 +357,7 @@ const SENSITIVE_FORM_FIELDS = [
   'claude_signature_repair',
   'claude_json_keep_alive',
   'claude_cache_session',
+  'web_search_channel_id',
   'ollama_openai_chat',
   'disable_task_polling_sleep',
   'upstream_model_update_check_enabled',
@@ -2261,6 +2262,34 @@ export function ChannelMutateDrawer({
               onCheckedChange={field.onChange}
             />
           </FormControl>
+        </FormItem>
+      )}
+    />
+  )
+
+  const webSearchChannelFields = currentType === 14 && (
+    <FormField
+      control={form.control}
+      name='web_search_channel_id'
+      render={({ field }) => (
+        <FormItem className='px-4 py-3'>
+          <FormLabel>{t('Web search channel ID')}</FormLabel>
+          <FormControl>
+            <Input
+              type='number'
+              min={0}
+              placeholder='0'
+              {...field}
+              value={field.value || ''}
+              onChange={(e) => field.onChange(Number(e.target.value))}
+            />
+          </FormControl>
+          <FormDescription>
+            {t(
+              'For an upstream that cannot search the web, such as Bedrock: requests with web search or web fetch tools go to this channel, with its settings, at the same group price. Leave empty to keep them here.'
+            )}
+          </FormDescription>
+          <FormMessage />
         </FormItem>
       )}
     />
@@ -5216,6 +5245,7 @@ export function ChannelMutateDrawer({
                 {claudeSignatureRepairFields}
                 {claudeJSONKeepAliveFields}
                 {claudeCacheSessionFields}
+                {webSearchChannelFields}
                 {thinkingFields}
                 {passthroughFields}
                 {systemPromptFields}

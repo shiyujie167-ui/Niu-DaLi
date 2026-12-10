@@ -374,6 +374,7 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 	if channel == nil {
 		return nil, types.NewError(errors.New(i18n.T(c, i18n.MsgRelayRetryNoAvailableChannel, map[string]any{"Group": selectGroup, "Model": info.OriginModelName})), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 	}
+	channel = service.WebSearchChannel(c, channel, info.OriginModelName)
 
 	info.PriceData.GroupRatioInfo = helper.HandleGroupRatio(c, info)
 

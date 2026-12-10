@@ -8392,6 +8392,8 @@
     "3-turn trajectory, orders hidden in tool results and disguised orders": "3-turn trajectory, orders hidden in tool results and disguised orders",
     "{{stripped}} of {{total}} bad signatures are stripped instead of refused; the original one decrypts to {{tokens}} hidden tokens": "{{stripped}} of {{total}} bad signatures are stripped instead of refused; the original one decrypts to {{tokens}} hidden tokens",
     "All {{total}} forged signatures were refused; the empty one was dropped, as many relays do": "All {{total}} forged signatures were refused; the empty one was dropped, as many relays do",
-    "{{score}} of 100": "{{score}} of 100"
+    "{{score}} of 100": "{{score}} of 100",
+    "For an upstream that cannot search the web, such as Bedrock: requests with web search or web fetch tools go to this channel, with its settings, at the same group price. Leave empty to keep them here.": "For an upstream that cannot search the web, such as Bedrock: requests with web search or web fetch tools go to this channel, with its settings, at the same group price. Leave empty to keep them here.",
+    "Web search channel ID": "Web search channel ID"
   }
 }

@@ -2,9 +2,13 @@ package service
 
 import (
 	"fmt"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -208,4 +212,50 @@ export function parseTaskResult() { return {}; }
 	require.Len(t, filters, 1)
 	assert.Equal(t, "route-alpha", filters[0].TaskPluginKey)
 	assert.Equal(t, []string{"route-alpha", "route-beta"}, filters[0].TaskPluginKeys)
+}
+
+func TestWebSearchChannelSendsSearchesToTheNamedChannel(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	const modelName = "claude-haiku-5-5"
+	createChannel := func(id, status int, models, settings string) {
+		require.NoError(t, db.Create(&model.Channel{
+			Id: id, Type: constant.ChannelTypeAnthropic, Key: fmt.Sprintf("key-%d", id), Status: status,
+			Name: fmt.Sprintf("channel-%d", id), Models: models, Group: "default", OtherSettings: settings,
+		}).Error)
+		require.NoError(t, db.Create(&model.Ability{Group: "default", Model: models, ChannelId: id, Enabled: status == common.ChannelStatusEnabled}).Error)
+	}
+	createChannel(3101, common.ChannelStatusEnabled, modelName, `{"web_search_channel_id":3102}`)
+	createChannel(3102, common.ChannelStatusEnabled, modelName, "")
+	createChannel(3103, common.ChannelStatusEnabled, modelName, `{"web_search_channel_id":3104}`)
+	createChannel(3104, common.ChannelStatusManuallyDisabled, modelName, "")
+	createChannel(3105, common.ChannelStatusEnabled, modelName, `{"web_search_channel_id":3106}`)
+	createChannel(3106, common.ChannelStatusEnabled, "claude-opus-5-5", "")
+	model.InitChannelCache()
+
+	const search = `{"model":"claude-haiku-5-5","tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[{"role":"user","content":"hi"}]}`
+	tests := []struct {
+		name     string
+		selected int
+		body     string
+		want     int
+	}{
+		{"Claude web search", 3101, search, 3102},
+		{"Claude web fetch", 3101, `{"tools":[{"type":"web_fetch_20250910","name":"web_fetch"}]}`, 3102},
+		{"chat completions web search", 3101, `{"web_search_options":{},"messages":[]}`, 3102},
+		{"tool named after search but not a search tool", 3101, `{"tools":[{"name":"web_search","input_schema":{}}],"messages":[{"role":"user","content":"web_search"}]}`, 3101},
+		{"request without tools", 3101, `{"messages":[{"role":"user","content":"hi"}]}`, 3101},
+		{"channel without a web search channel", 3102, search, 3102},
+		{"disabled web search channel", 3103, search, 3103},
+		{"web search channel without the model", 3105, search, 3105},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest("POST", "/v1/messages", strings.NewReader(tt.body))
+			selected, err := model.CacheGetChannel(tt.selected)
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.want, WebSearchChannel(ctx, selected, modelName).Id)
+		})
+	}
 }

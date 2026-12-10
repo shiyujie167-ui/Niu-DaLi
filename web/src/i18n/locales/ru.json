@@ -8392,6 +8392,8 @@
     "3-turn trajectory, orders hidden in tool results and disguised orders": "Траектория из 3 ходов, команды в результатах инструментов и замаскированные команды",
     "{{stripped}} of {{total}} bad signatures are stripped instead of refused; the original one decrypts to {{tokens}} hidden tokens": "{{stripped}} из {{total}} неверных подписей удаляются, а не отклоняются; оригинальная расшифровывается в {{tokens}} скрытых токенов",
     "All {{total}} forged signatures were refused; the empty one was dropped, as many relays do": "Все поддельные подписи ({{total}}) отклонены; пустая подпись удалена, как делают многие ретрансляторы",
-    "{{score}} of 100": "{{score}} из 100"
+    "{{score}} of 100": "{{score}} из 100",
+    "For an upstream that cannot search the web, such as Bedrock: requests with web search or web fetch tools go to this channel, with its settings, at the same group price. Leave empty to keep them here.": "Для источника без веб-поиска, например Bedrock: запросы с инструментами web search или web fetch идут через этот канал с его настройками по той же цене группы. Оставьте пустым, чтобы отправлять их здесь.",
+    "Web search channel ID": "ID канала веб-поиска"
   }
 }

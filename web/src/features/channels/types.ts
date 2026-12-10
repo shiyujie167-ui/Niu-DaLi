@@ -145,6 +145,7 @@ export interface ChannelOtherSettings {
   claude_signature_repair?: boolean
   claude_json_keep_alive?: boolean
   claude_cache_session?: boolean
+  web_search_channel_id?: number
   ollama_openai_chat?: boolean
   disable_task_polling_sleep?: boolean
   upstream_model_update_check_enabled?: boolean
