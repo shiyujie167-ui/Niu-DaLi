@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/constant"
@@ -24,6 +25,11 @@ func poolRejectionStream(code string) string {
 		"event: error\ndata: " + fmt.Sprintf(`{"type":"error","status":400,"error":{"type":"invalid_request_error","code":%q,"message":"The encrypted content could not be verified.","param":null}}`, code) + "\n\n"
 }
 
+// The account pool behind a channel opens its streams with response.created,
+// which repeats the request's instructions, and response.in_progress.
+var poolOpening = "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r\",\"status\":\"in_progress\",\"instructions\":\"" + strings.Repeat("x", 20000) + "\"}}\n\n" +
+	"event: response.in_progress\ndata: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"r\",\"status\":\"in_progress\"}}\n\n"
+
 func TestDoResponsesRequestDropsUnverifiableReasoning(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	oldTimeout := constant.StreamingTimeout
@@ -38,6 +44,13 @@ func TestDoResponsesRequestDropsUnverifiableReasoning(t *testing.T) {
 		accepted   = "event: codex.rate_limits\ndata: {\"type\":\"codex.rate_limits\"}\n\nevent: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r\"}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\"}}\n\n"
 		rejected   = `{"error":{"message":"The encrypted content could not be verified.","type":"invalid_request_error","param":"","code":"invalid_encrypted_content"}}`
 		serverFail = "event: error\ndata: {\"type\":\"error\",\"status\":500,\"error\":{\"type\":\"server_error\",\"message\":\"busy\"}}\n\n"
+	)
+	var (
+		openedRejection = poolOpening + "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"code\":\"invalid_encrypted_content\",\"message\":\"The encrypted content could not be verified.\",\"param\":null}}\n\n"
+		failedRejection = poolOpening + "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"r\",\"status\":\"failed\",\"error\":{\"code\":\"invalid_encrypted_content\",\"message\":\"The encrypted content could not be verified.\"}}}\n\n"
+		namedRejection  = "event: error\ndata: {\"error\":{\"code\":\"invalid_encrypted_content\",\"message\":\"The encrypted content could not be verified.\"}}\n\n"
+		failedOther     = poolOpening + "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"r\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"busy\"}}}\n\n"
+		openedAccepted  = poolOpening + "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"status\":\"completed\"}}\n\n"
 	)
 	input := func(items ...string) string {
 		body := `{"model":"gpt-6-astra","store":false,"input":[`
@@ -85,6 +98,51 @@ func TestDoResponsesRequestDropsUnverifiableReasoning(t *testing.T) {
 			sent:       []string{input(compaction, user), input(user)},
 			wantStatus: http.StatusOK,
 			wantReply:  accepted,
+		},
+		{
+			name:       "a rejection after the pool's opening events is sent again without the reasoning",
+			replies:    []string{openedRejection, accepted},
+			body:       input(user, reasoning, user),
+			sent:       []string{input(user, user)},
+			wantStatus: http.StatusOK,
+			wantReply:  accepted,
+		},
+		{
+			name:       "a response.failed rejection is repaired the same way",
+			replies:    []string{failedRejection, accepted},
+			body:       input(reasoning, user),
+			sent:       []string{input(user)},
+			wantStatus: http.StatusOK,
+			wantReply:  accepted,
+		},
+		{
+			name:       "an error named only by its SSE event is repaired the same way",
+			replies:    []string{namedRejection, accepted},
+			body:       input(reasoning, user),
+			sent:       []string{input(user)},
+			wantStatus: http.StatusOK,
+			wantReply:  accepted,
+		},
+		{
+			name:       "a response.failed rejection with nothing left to drop is answered as 400",
+			replies:    []string{failedRejection},
+			body:       input(user),
+			wantStatus: http.StatusBadRequest,
+			wantReply:  rejected,
+		},
+		{
+			name:       "a failed response that rejects nothing reaches the client as it is",
+			replies:    []string{failedOther},
+			body:       input(reasoning, user),
+			wantStatus: http.StatusOK,
+			wantReply:  failedOther,
+		},
+		{
+			name:       "an answer after long opening events reaches the client as it is",
+			replies:    []string{openedAccepted},
+			body:       input(reasoning, user),
+			wantStatus: http.StatusOK,
+			wantReply:  openedAccepted,
 		},
 		{
 			name:       "a request with nothing left to drop keeps its rejection",
