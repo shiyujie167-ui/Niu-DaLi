@@ -1,0 +1,177 @@
+package openai
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/QuantumNous/new-api/constant"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// A Codex account pool rejects encrypted reasoning from another account with
+// 200, its own codex.* events and an error event that nests the upstream's 400.
+func poolRejectionStream(code string) string {
+	return "event: codex.rate_limits\ndata: {\"type\":\"codex.rate_limits\"}\n\n" +
+		"event: codex.response.metadata\ndata: {\"type\":\"codex.response.metadata\"}\n\n" +
+		"event: error\ndata: " + fmt.Sprintf(`{"type":"error","status":400,"error":{"type":"invalid_request_error","code":%q,"message":"The encrypted content could not be verified.","param":null}}`, code) + "\n\n"
+}
+
+func TestDoResponsesRequestDropsUnverifiableReasoning(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const (
+		reasoning  = `{"type":"reasoning","summary":[],"encrypted_content":"gAAAA1"}`
+		compaction = `{"type":"compaction","encrypted_content":"gAAAA2"}`
+		user       = `{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}`
+		call       = `{"type":"function_call","call_id":"c1","name":"shell","arguments":"{}"}`
+		output     = `{"type":"function_call_output","call_id":"c1","output":"ok"}`
+		accepted   = "event: codex.rate_limits\ndata: {\"type\":\"codex.rate_limits\"}\n\nevent: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r\"}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\"}}\n\n"
+		rejected   = `{"error":{"message":"The encrypted content could not be verified.","type":"invalid_request_error","param":"","code":"invalid_encrypted_content"}}`
+		serverFail = "event: error\ndata: {\"type\":\"error\",\"status\":500,\"error\":{\"type\":\"server_error\",\"message\":\"busy\"}}\n\n"
+	)
+	input := func(items ...string) string {
+		body := `{"model":"gpt-6-astra","store":false,"input":[`
+		for i, item := range items {
+			if i > 0 {
+				body += ","
+			}
+			body += item
+		}
+		return body + `]}`
+	}
+	tests := []struct {
+		name string
+		off  bool
+		// replies are the upstream's answers in turn: a code is a streamed
+		// rejection with that code, "400" the JSON rejection, anything else a
+		// stream sent as it is.
+		replies []string
+		body    string
+		// sent are the bodies the upstream receives after the first.
+		sent       []string
+		wantStatus int
+		wantReply  string
+	}{
+		{
+			name:       "a streamed rejection is sent again without the reasoning",
+			replies:    []string{invalidEncryptedContent, accepted},
+			body:       input(user, reasoning, call, output, reasoning, user),
+			sent:       []string{input(user, call, output, user)},
+			wantStatus: http.StatusOK,
+			wantReply:  accepted,
+		},
+		{
+			name:       "a rejection answered with 400 is repaired the same way",
+			replies:    []string{"400", accepted},
+			body:       input(reasoning, user),
+			sent:       []string{input(user)},
+			wantStatus: http.StatusOK,
+			wantReply:  accepted,
+		},
+		{
+			name:       "the compacted history goes after the reasoning",
+			replies:    []string{invalidEncryptedContent, invalidEncryptedContent, accepted},
+			body:       input(compaction, reasoning, user),
+			sent:       []string{input(compaction, user), input(user)},
+			wantStatus: http.StatusOK,
+			wantReply:  accepted,
+		},
+		{
+			name:       "a request with nothing left to drop keeps its rejection",
+			replies:    []string{invalidEncryptedContent},
+			body:       input(user),
+			wantStatus: http.StatusBadRequest,
+			wantReply:  rejected,
+		},
+		{
+			name:       "a rejection after both repairs stands",
+			replies:    []string{invalidEncryptedContent, invalidEncryptedContent, invalidEncryptedContent},
+			body:       input(compaction, reasoning, user),
+			sent:       []string{input(compaction, user), input(user)},
+			wantStatus: http.StatusBadRequest,
+			wantReply:  rejected,
+		},
+		{
+			name:       "another streamed rejection is answered as 400 without a resend",
+			replies:    []string{"invalid_value"},
+			body:       input(reasoning, user),
+			wantStatus: http.StatusBadRequest,
+			wantReply:  `{"error":{"message":"The encrypted content could not be verified.","type":"invalid_request_error","param":"","code":"invalid_value"}}`,
+		},
+		{
+			name:       "a stream error that rejects nothing reaches the client as it is",
+			replies:    []string{serverFail},
+			body:       input(reasoning, user),
+			wantStatus: http.StatusOK,
+			wantReply:  serverFail,
+		},
+		{
+			name:       "a channel without the setting keeps the rejecting stream",
+			off:        true,
+			replies:    []string{invalidEncryptedContent},
+			body:       input(reasoning, user),
+			wantStatus: http.StatusOK,
+			wantReply:  poolRejectionStream(invalidEncryptedContent),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var sent []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				sent = append(sent, string(body))
+				reply := tt.replies[len(sent)-1]
+				switch reply {
+				case "400":
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, `{"error":{"message":"The encrypted content could not be verified.","type":"invalid_request_error","param":null,"code":"invalid_encrypted_content"}}`)
+				case invalidEncryptedContent, "invalid_value":
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, poolRejectionStream(reply))
+				default:
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, reply)
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			info := &relaycommon.RelayInfo{
+				RelayMode:      relayconstant.RelayModeResponses,
+				RequestURLPath: "/v1/responses",
+				ChannelMeta:    &relaycommon.ChannelMeta{ChannelBaseUrl: server.URL, UpstreamModelName: "gpt-6-astra"},
+			}
+			info.ChannelOtherSettings.ReasoningRepair = !tt.off
+			body, closer, err := relaycommon.NewOutboundJSONBody([]byte(tt.body))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = closer.Close() })
+
+			out, err := (&Adaptor{}).DoRequest(c, info, body)
+			require.NoError(t, err)
+			resp := out.(*http.Response)
+			defer resp.Body.Close()
+			reply, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+
+			assert.Equal(t, append([]string{tt.body}, tt.sent...), sent)
+			assert.Equal(t, tt.wantStatus, resp.StatusCode)
+			if tt.wantStatus == http.StatusBadRequest {
+				assert.JSONEq(t, tt.wantReply, string(reply))
+				return
+			}
+			assert.Equal(t, tt.wantReply, string(reply))
+		})
+	}
+}

@@ -1759,7 +1759,7 @@ test('configuration from fields unsupported by the selected provider stays unmar
     setting:
       '{"task_plugin_key":"video-a","force_format":true,"responses_websocket_enabled":true}',
     settings:
-      '{"allow_speed":true,"allow_service_tier":true,"upstream_model_update_check_enabled":true,"ollama_openai_chat":true,"claude_request_repair":true,"claude_signature_repair":true,"claude_json_keep_alive":true,"claude_cache_session":true,"web_search_channel_id":163}',
+      '{"allow_speed":true,"allow_service_tier":true,"upstream_model_update_check_enabled":true,"ollama_openai_chat":true,"claude_request_repair":true,"claude_signature_repair":true,"claude_json_keep_alive":true,"claude_cache_session":true,"web_search_channel_id":163,"reasoning_repair":true}',
   }
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
@@ -1788,6 +1788,11 @@ test('configuration from fields unsupported by the selected provider stays unmar
   ).not.toBeInTheDocument()
   expect(
     screen.queryByRole('spinbutton', { name: 'Web search channel ID' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('switch', {
+      name: 'Repair unverifiable encrypted reasoning',
+    })
   ).not.toBeInTheDocument()
 })
 
@@ -1854,6 +1859,36 @@ test.each([
     expect(JSON.parse(payload.settings)).toMatchObject({ [setting]: false })
   }
 )
+
+test('an OpenAI channel marks a saved encrypted reasoning repair in Request & Response and saves the toggled value', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: 1,
+    settings: '{"reasoning_repair":true}',
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const requestTab = screen.getByRole('tab', { name: /Request & Response/ })
+  expect(requestTab).toHaveAccessibleName(/Configured/)
+  await user.click(requestTab)
+  const toggle = screen.getByRole('switch', {
+    name: 'Repair unverifiable encrypted reasoning',
+  })
+  expect(toggle).toBeChecked()
+  await user.click(toggle)
+  expect(toggle).not.toBeChecked()
+  expect(requestTab).not.toHaveAccessibleName(/Configured/)
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1] as { settings: string }
+  expect(JSON.parse(payload.settings)).toMatchObject({
+    reasoning_repair: false,
+  })
+})
 
 test('a Claude channel marks a saved web search channel in Request & Response and saves a changed channel ID', async () => {
   editingChannel = {

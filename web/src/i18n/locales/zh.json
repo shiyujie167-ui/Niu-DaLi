@@ -4,6 +4,8 @@
     "1000": "1000",
     "10000": "10000",
     "_copy": "_复制",
+    "Repair unverifiable encrypted reasoning": "修复无法验证的加密推理",
+    "When the upstream cannot verify the encrypted reasoning in a Responses conversation history, for example after the conversation moved to another account, remove that reasoning and send the request again. The model still sees every message and tool result. No effect with body passthrough.": "上游无法验证 Responses 对话历史中的加密推理内容时（例如对话换到了另一个账号），去掉这些推理内容后重新发送。模型仍能看到全部消息和工具结果。透传请求体时不生效。",
     "，": "，",
     ", and": "，和",
     "，and ": "，并",

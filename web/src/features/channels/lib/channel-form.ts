@@ -362,6 +362,7 @@ export const channelFormSchema = z
     claude_json_keep_alive: z.boolean().optional(), // Anthropic: send whitespace while a non-streaming response is not ready
     claude_cache_session: z.boolean().optional(), // Anthropic: add a session ID to requests that use prompt caching
     web_search_channel_id: z.number().int().min(0).optional(), // Anthropic: the channel that sends requests with web search or web fetch tools
+    reasoning_repair: z.boolean().optional(), // OpenAI: drop the encrypted reasoning the upstream could not verify and send the Responses request again
     ollama_openai_chat: z.boolean().optional(), // Ollama: OpenAI-compatible /v1/chat/completions instead of native /api/chat
     disable_task_polling_sleep: z.boolean().optional(),
     // Upstream model update settings (stored in settings JSON)
@@ -588,6 +589,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   claude_json_keep_alive: false,
   claude_cache_session: false,
   web_search_channel_id: 0,
+  reasoning_repair: false,
   ollama_openai_chat: false,
   disable_task_polling_sleep: false,
   upstream_model_update_check_enabled: false,
@@ -679,6 +681,7 @@ export function transformChannelToFormDefaults(
   let claudeJSONKeepAlive = false
   let claudeCacheSession = false
   let webSearchChannelId = 0
+  let reasoningRepair = false
   let ollamaOpenAIChat = false
   let disableTaskPollingSleep = false
   let upstreamModelUpdateCheckEnabled = false
@@ -716,6 +719,7 @@ export function transformChannelToFormDefaults(
       ) {
         webSearchChannelId = parsed.web_search_channel_id
       }
+      reasoningRepair = parsed.reasoning_repair === true
       ollamaOpenAIChat = parsed.ollama_openai_chat === true
       disableTaskPollingSleep = parsed.disable_task_polling_sleep === true
       upstreamModelUpdateCheckEnabled =
@@ -793,6 +797,7 @@ export function transformChannelToFormDefaults(
     claude_json_keep_alive: claudeJSONKeepAlive,
     claude_cache_session: claudeCacheSession,
     web_search_channel_id: webSearchChannelId,
+    reasoning_repair: reasoningRepair,
     ollama_openai_chat: ollamaOpenAIChat,
     disable_task_polling_sleep: disableTaskPollingSleep,
     allow_safety_identifier: allowSafetyIdentifier,
@@ -976,6 +981,14 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     delete settingsObj.claude_json_keep_alive
     delete settingsObj.claude_cache_session
     delete settingsObj.web_search_channel_id
+  }
+
+  // Only the OpenAI adaptor resends Responses requests without the encrypted
+  // reasoning the upstream could not verify.
+  if (formData.type === 1) {
+    settingsObj.reasoning_repair = formData.reasoning_repair === true
+  } else if ('reasoning_repair' in settingsObj) {
+    delete settingsObj.reasoning_repair
   }
 
   // Only the Ollama adaptor can switch chat completions to the OpenAI-compatible endpoint.

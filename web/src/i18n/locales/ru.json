@@ -4,6 +4,8 @@
     "1000": "1000",
     "10000": "10000",
     "_copy": "_копировать",
+    "Repair unverifiable encrypted reasoning": "Исправлять непроверяемые зашифрованные рассуждения",
+    "When the upstream cannot verify the encrypted reasoning in a Responses conversation history, for example after the conversation moved to another account, remove that reasoning and send the request again. The model still sees every message and tool result. No effect with body passthrough.": "Если вышестоящий сервис не может проверить зашифрованные рассуждения в истории диалога Responses, например после переноса диалога на другой аккаунт, они удаляются и запрос отправляется повторно. Модель по-прежнему видит все сообщения и результаты инструментов. Не действует при передаче тела запроса без изменений.",
     "，": ", ",
     ", and": ", и",
     "，and ": " и ",

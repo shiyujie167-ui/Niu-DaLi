@@ -4,6 +4,8 @@
     "1000": "1000",
     "10000": "10000",
     "_copy": "_bản sao",
+    "Repair unverifiable encrypted reasoning": "Sửa suy luận mã hóa không xác minh được",
+    "When the upstream cannot verify the encrypted reasoning in a Responses conversation history, for example after the conversation moved to another account, remove that reasoning and send the request again. The model still sees every message and tool result. No effect with body passthrough.": "Khi thượng nguồn không xác minh được suy luận mã hóa trong lịch sử hội thoại Responses, chẳng hạn sau khi hội thoại chuyển sang tài khoản khác, phần suy luận đó sẽ bị xóa và yêu cầu được gửi lại. Mô hình vẫn thấy mọi tin nhắn và kết quả công cụ. Không có tác dụng khi chuyển tiếp nguyên phần thân yêu cầu.",
     "，": ", ",
     ", and": ", và",
     "，and ": " và ",
