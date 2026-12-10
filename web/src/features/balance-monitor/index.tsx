@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Plus, RefreshCw, Wallet } from 'lucide-react'
+import { Bell, Plus, RefreshCw, Wallet } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -34,6 +34,7 @@ import {
   getBalanceMonitorState,
   refreshBalanceMonitor,
 } from './api'
+import { AlertSettingsDialog } from './components/alert-settings-dialog'
 import { ChannelsDialog } from './components/channels-dialog'
 import { SiteCard } from './components/site-card'
 import { SiteDetailSheet } from './components/site-detail-sheet'
@@ -46,6 +47,7 @@ export function BalanceMonitor() {
   const { t } = useTranslation()
   const client = useQueryClient()
   const [mutateOpen, setMutateOpen] = useState(false)
+  const [alertOpen, setAlertOpen] = useState(false)
   const [editingSite, setEditingSite] = useState<BalanceMonitorSite | null>(
     null
   )
@@ -116,6 +118,10 @@ export function BalanceMonitor() {
             />
             {t('Refresh all')}
           </Button>
+          <Button variant='outline' onClick={() => setAlertOpen(true)}>
+            <Bell />
+            {t('Alert settings')}
+          </Button>
           <Button onClick={openCreate}>
             <Plus />
             {t('Add upstream')}
@@ -171,6 +177,7 @@ export function BalanceMonitor() {
       </SectionPageLayout>
 
       {/* SectionPageLayout only renders its slots, so dialogs live beside it. */}
+      <AlertSettingsDialog open={alertOpen} onOpenChange={setAlertOpen} />
       <SiteMutateDialog
         open={mutateOpen}
         onOpenChange={setMutateOpen}

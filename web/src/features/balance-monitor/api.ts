@@ -20,6 +20,8 @@ import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
+  BalanceMonitorAlertSettings,
+  BalanceMonitorAlertSettingsPayload,
   BalanceMonitorChannelOption,
   BalanceMonitorLoginPayload,
   BalanceMonitorLoginResult,
@@ -82,6 +84,30 @@ export async function updateBalanceMonitorSite(
     payload
   )
   return requireServerSuccess(res.data).data
+}
+
+export async function getBalanceMonitorAlertSettings(): Promise<BalanceMonitorAlertSettings> {
+  const res = await api.get<ServerResponse<BalanceMonitorAlertSettings>>(
+    '/api/balance-monitor/alert-settings'
+  )
+  return requireServerSuccess(res.data).data
+}
+
+export async function updateBalanceMonitorAlertSettings(
+  payload: BalanceMonitorAlertSettingsPayload
+): Promise<BalanceMonitorAlertSettings> {
+  const res = await api.put<ServerResponse<BalanceMonitorAlertSettings>>(
+    '/api/balance-monitor/alert-settings',
+    payload
+  )
+  return requireServerSuccess(res.data).data
+}
+
+export async function testBalanceMonitorAlert(): Promise<void> {
+  const res = await api.post<ServerResponse<null>>(
+    '/api/balance-monitor/alert-test'
+  )
+  requireServerSuccess(res.data)
 }
 
 export async function loginBalanceMonitorSite(

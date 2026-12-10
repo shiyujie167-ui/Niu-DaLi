@@ -68,6 +68,8 @@ export interface BalanceMonitorSite {
   user_id: number
   has_token: boolean
   has_cookie: boolean
+  alert_threshold: number
+  alerting: boolean
   channel_ids: number[]
   created_time: number
   updated_time: number
@@ -125,7 +127,20 @@ export interface BalanceMonitorSitePayload {
   channel_ids: number[]
   enabled: boolean
   remark?: string
+  alert_threshold: number
   clear_credentials?: boolean
+}
+
+export interface BalanceMonitorAlertSettings {
+  webhook_set: boolean
+  webhook_masked: string
+  secret_set: boolean
+}
+
+export interface BalanceMonitorAlertSettingsPayload {
+  webhook?: string
+  secret?: string
+  clear?: boolean
 }
 
 export interface BalanceMonitorRefreshResult {
@@ -159,6 +174,7 @@ export const balanceMonitorSiteFormSchema = z.object({
   unit: z.enum(['cny', 'usd']),
   credential: z.string(),
   user_id: z.number().int().min(0),
+  alert_threshold: z.number().min(0),
   remark: z.string().max(255),
   enabled: z.boolean(),
 })

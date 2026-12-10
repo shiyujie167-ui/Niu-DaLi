@@ -42,6 +42,8 @@ const site: BalanceMonitorSite = {
   user_id: 1,
   has_token: true,
   has_cookie: false,
+  alert_threshold: 0,
+  alerting: false,
   channel_ids: [],
   created_time: 1_700_000_000,
   updated_time: 1_700_000_000,
@@ -190,4 +192,45 @@ test('an upstream type without account sign-in offers the console script instead
     within(dialog).getByRole('button', { name: 'Copy script' })
   ).toBeVisible()
   expect(within(dialog).queryByLabelText('Upstream password')).toBeNull()
+})
+
+test('saving the Feishu webhook in Alert settings sends it once and offers a test message', async () => {
+  renderMonitor(stateWith([]))
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: {
+      success: true,
+      message: '',
+      data: {
+        webhook_set: true,
+        webhook_masked: 'https://open.feishu.cn/open-apis/bot/v2/hook/****abcd',
+        secret_set: false,
+      },
+    },
+  })
+
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Alert settings' })
+  )
+  const dialog = await screen.findByRole('dialog', { name: 'Alert settings' })
+  const webhook = within(dialog).getByLabelText('Feishu bot webhook')
+  await userEvent.type(
+    webhook,
+    'https://open.feishu.cn/open-apis/bot/v2/hook/abcd'
+  )
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+  expect(put).toHaveBeenCalledWith('/api/balance-monitor/alert-settings', {
+    webhook: 'https://open.feishu.cn/open-apis/bot/v2/hook/abcd',
+    secret: '',
+  })
+  expect(
+    await within(dialog).findByRole('button', { name: 'Send test message' })
+  ).toBeVisible()
+  expect(webhook).toHaveValue('')
+})
+
+test('an upstream below its alert amount shows a Low balance badge', async () => {
+  renderMonitor(stateWith([{ ...site, alert_threshold: 100, alerting: true }]))
+
+  expect(await screen.findByText('Low balance')).toBeVisible()
 })

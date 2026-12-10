@@ -580,6 +580,9 @@ func balanceMonitorSampleSite(ctx context.Context, site *model.BalanceMonitorSit
 	if err := model.InsertBalanceMonitorSnapshot(snapshot); err != nil {
 		common.SysError(common.LogText("failed to save balance monitor snapshot for site %d: %s", site.Id, err.Error()))
 	}
+	if snapshot.Ok {
+		balanceMonitorCheckAlert(ctx, site, snapshot.Balance, snapshot.Ts)
+	}
 	return snapshot
 }
 

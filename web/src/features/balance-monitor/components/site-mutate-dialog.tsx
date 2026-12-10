@@ -71,6 +71,7 @@ const EMPTY_FORM: BalanceMonitorSiteFormValues = {
   unit: 'cny',
   credential: '',
   user_id: 0,
+  alert_threshold: 0,
   remark: '',
   enabled: true,
 }
@@ -108,6 +109,7 @@ export function SiteMutateDialog(props: {
             unit: site.unit,
             credential: '',
             user_id: site.user_id,
+            alert_threshold: site.alert_threshold ?? 0,
             remark: site.remark ?? '',
             enabled: site.enabled,
           }
@@ -125,6 +127,7 @@ export function SiteMutateDialog(props: {
         access_token: values.credential.trim() || undefined,
         user_id: values.user_id || undefined,
         remark: values.remark,
+        alert_threshold: values.alert_threshold,
         enabled: values.enabled,
         channel_ids: site?.channel_ids ?? [],
       }
@@ -437,6 +440,35 @@ export function SiteMutateDialog(props: {
                 <FormDescription>
                   {t(
                     'Only needed for New API when the pasted credential has no user_id.'
+                  )}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+
+          <FormField
+            control={form.control}
+            name='alert_threshold'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Low balance alert (CNY)')}</FormLabel>
+                <FormControl>
+                  <Input
+                    type='number'
+                    min={0}
+                    step='0.01'
+                    inputMode='decimal'
+                    placeholder='0'
+                    value={field.value || ''}
+                    onChange={(event) =>
+                      field.onChange(Number(event.target.value) || 0)
+                    }
+                  />
+                </FormControl>
+                <FormDescription>
+                  {t(
+                    'Send a Feishu message when the balance drops below this amount. 0 turns the alert off.'
                   )}
                 </FormDescription>
                 <FormMessage />

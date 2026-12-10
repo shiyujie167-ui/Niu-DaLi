@@ -68,6 +68,11 @@ export function SiteCard(props: {
             <Badge variant='outline' className='shrink-0'>
               {balanceMonitorKindLabel(site.kind)}
             </Badge>
+            {site.alerting && (
+              <Badge variant='destructive' className='shrink-0'>
+                {t('Low balance')}
+              </Badge>
+            )}
             {!site.enabled && (
               <Badge variant='secondary' className='shrink-0'>
                 {t('Disabled')}
