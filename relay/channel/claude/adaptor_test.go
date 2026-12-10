@@ -676,6 +676,12 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 			body:       `{"max_tokens":200}`,
 		},
 		{
+			name:       "context editing the upstream lacks is dropped",
+			rejections: []string{"context_management: Extra inputs are not permitted"},
+			body:       `{"context_management":{"edits":[{"type":"clear_tool_uses_20250919"}]},"max_tokens":64}`,
+			want:       `{"max_tokens":64}`,
+		},
+		{
 			name:       "two mistakes are fixed in turn",
 			rejections: []string{tooMany, "Only HTTPS URLs are supported."},
 			body:       `{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"http://a/b.png"}}]}],"max_tokens":200000}`,
