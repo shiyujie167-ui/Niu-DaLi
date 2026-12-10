@@ -1,6 +1,7 @@
 package claudeprobe
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -93,11 +94,8 @@ func decodeSignature(text string) *Signature {
 	sealed := raw
 	if fields, ok := protobufFields(raw, "", 0); ok {
 		signature.Format, signature.Fields = "protobuf", fields
-		sealed = nil
+		sealed = sealedField(fields)
 		for _, field := range fields {
-			if field.Kind == "bytes" && field.Size > len(sealed) {
-				sealed, _ = hex.DecodeString(field.Value)
-			}
 			switch {
 			case field.Path == "2.2" && field.Size == 12:
 				signature.Format, signature.nonce = "native", field.Value
@@ -115,6 +113,32 @@ func decodeSignature(text string) *Signature {
 		}
 	}
 	return signature
+}
+
+// sealedField is the longest field of bytes: the encrypted part of a signature.
+func sealedField(fields []SignatureField) []byte {
+	var sealed []byte
+	for _, field := range fields {
+		if field.Kind == "bytes" && field.Size > len(sealed) {
+			sealed, _ = hex.DecodeString(field.Value)
+		}
+	}
+	return sealed
+}
+
+// sealedOffset is the middle of the encrypted field of a signature, or of the
+// whole signature when its layout cannot be read.
+func sealedOffset(raw []byte) int {
+	fields, ok := protobufFields(raw, "", 0)
+	if !ok {
+		return len(raw) / 2
+	}
+	sealed := sealedField(fields)
+	at := bytes.Index(raw, sealed)
+	if len(sealed) == 0 || at < 0 {
+		return len(raw) / 2
+	}
+	return at + len(sealed)/2
 }
 
 // decodeBase64 accepts every base64 variant and returns nil for other text.

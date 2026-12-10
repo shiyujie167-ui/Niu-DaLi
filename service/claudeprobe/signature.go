@@ -350,7 +350,9 @@ func (r *run) verifySignature(ctx context.Context, check *Check, sample *Signatu
 
 	decoded := decodeBase64(turn.signature)
 	forgeries := []struct{ name, signature string }{
-		{"One bit flipped", forge(decoded, func(raw []byte) []byte { raw[len(raw)/2] ^= 1; return raw })},
+		// The bit is in the encrypted field, where any change breaks the
+		// authentication; other fields may be read without being checked.
+		{"One bit flipped", forge(decoded, func(raw []byte) []byte { raw[sealedOffset(raw)] ^= 1; return raw })},
 		{"Last byte changed", forge(decoded, func(raw []byte) []byte { raw[len(raw)-1] ^= 0x5a; raw[len(raw)-9] ^= 0x5a; return raw })},
 		{"Cut in half", forge(decoded, func(raw []byte) []byte { return raw[:len(raw)/2] })},
 		{"Random bytes", forge(decoded, func(raw []byte) []byte { _, _ = rand.Read(raw); return raw })},
@@ -383,8 +385,8 @@ func (r *run) verifySignature(ctx context.Context, check *Check, sample *Signatu
 
 	counts := map[string]int{}
 	hidden := 0
-	for _, result := range results {
-		counts[result.Outcome]++
+	emptyDropped := false
+	for i, result := range results {
 		if result.Outcome == "stripped" {
 			hidden = max(hidden, honest-result.InputTokens)
 		}
@@ -393,9 +395,16 @@ func (r *run) verifySignature(ctx context.Context, check *Check, sample *Signatu
 			status = StatusUnknown
 		}
 		check.Items = append(check.Items, Item{Name: result.Name, Status: status, Expected: "HTTP 400", Actual: fmt.Sprintf("HTTP %d · %s", result.Status, result.Outcome)})
+		// Relays often drop a thinking block that has no signature at all, as
+		// clients do when they switch models. That tells nothing of the backend.
+		if forgeries[i].signature == "" && result.Outcome == "stripped" {
+			emptyDropped = true
+			continue
+		}
+		counts[result.Outcome]++
 	}
 	check.metric("forgeries", results)
-	total := len(results) - counts["unknown"]
+	total := counts["refused"] + counts["stripped"] + counts["accepted"]
 	check.metric("refused", counts["refused"])
 	check.metric("forged", total)
 
@@ -407,27 +416,41 @@ func (r *run) verifySignature(ctx context.Context, check *Check, sample *Signatu
 		check.expect("Edited thinking text", !readsText, StatusFail, fmt.Sprintf("HTTP 400, or < %d tokens more", readTokenGap), fmt.Sprintf("%s · %+d tokens", edited.outcome(), max(added, 0)))
 	}
 
-	params := map[string]any{"refused": counts["refused"], "total": total, "tokens": hidden}
+	params := map[string]any{"refused": counts["refused"], "stripped": counts["stripped"], "total": total, "tokens": hidden}
 	switch {
 	case total == 0:
 		check.conclude(StatusUnknown, "No bad signature got an answer")
 	case readsText:
 		check.conclude(StatusFail, "Edited thinking is read as plain text: signatures are not verified")
 		check.scoreCap = 45
-	case counts["refused"] == total:
-		check.conclude(StatusPass, "All {{total}} bad signatures were refused and the original accepted", params)
-		return true
-	case counts["refused"] > 0:
-		check.conclude(r.tolerance(), "Only {{refused}} of {{total}} bad signatures were refused: the backends behind this channel differ", params)
-		check.scoreCap = 85
-		return true
-	case hidden > 0:
-		check.conclude(r.tolerance(), "Bad signatures are stripped instead of refused; the original one decrypts to {{tokens}} hidden tokens", params)
-		check.scoreCap = 85
-		return true
-	default:
+	case counts["accepted"] == total:
 		check.conclude(StatusFail, "None of {{total}} bad signatures was refused: nothing here verifies signatures", params)
 		check.scoreCap = 70
+	case counts["accepted"] > 0:
+		// Only a backend that skips the check takes a forged signature, so some
+		// requests reach one that the others do not.
+		check.conclude(StatusFail, "Only {{refused}} of {{total}} bad signatures were refused: the backends behind this channel differ", params)
+		return true
+	case counts["stripped"] > 0:
+		// A relay drops what the backend would refuse. The backend still reads
+		// the original, which is all that authenticity asks for.
+		check.relayed = true
+		key := "Bad signatures are stripped instead of refused; the original one decrypts to {{tokens}} hidden tokens"
+		if counts["refused"] > 0 {
+			key = "{{stripped}} of {{total}} bad signatures are stripped instead of refused; the original one decrypts to {{tokens}} hidden tokens"
+		}
+		check.conclude(r.tolerance(), key, params)
+		return true
+	case emptyDropped:
+		status := StatusPass
+		if r.target.Options.Profile == ProfileOfficial {
+			status = StatusFail
+		}
+		check.conclude(status, "All {{total}} forged signatures were refused; the empty one was dropped, as many relays do", params)
+		return true
+	default:
+		check.conclude(StatusPass, "All {{total}} bad signatures were refused and the original accepted", params)
+		return true
 	}
 	return false
 }

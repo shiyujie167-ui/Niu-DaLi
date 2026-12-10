@@ -1,6 +1,7 @@
 package claudeprobe
 
 import (
+	"cmp"
 	"math"
 	"slices"
 	"time"
@@ -16,6 +17,7 @@ type Report struct {
 	Score      int           `json:"score"`
 	Coverage   int           `json:"coverage"`
 	Deductions []Deduction   `json:"deductions"`
+	Domains    []DomainScore `json:"domains,omitempty"`
 	Verdicts   Verdicts      `json:"verdicts"`
 	Stats      Stats         `json:"stats"`
 	Models     []ModelResult `json:"models,omitempty"`
@@ -32,10 +34,19 @@ const (
 	LevelUnreachable  Level = "unreachable"
 )
 
-// Deduction is what one check cost the score, out of 100.
+// Deduction is what one check cost the score, out of 100. The deductions of a
+// run add up to 100 less its score.
 type Deduction struct {
 	ID     string `json:"id"`
 	Points int    `json:"points"`
+}
+
+// DomainScore is how the checks of one domain did, out of 100. A red line
+// limits the score of the run, not that of each domain.
+type DomainScore struct {
+	ID       string `json:"id"`
+	Score    int    `json:"score"`
+	Coverage int    `json:"coverage"` // share of the weight of its checks that gave an answer
 }
 
 type Verdicts struct {
@@ -126,16 +137,26 @@ func (r *run) report() *Report {
 		return report
 	}
 
-	applicable, conclusive, scoreCap := 0, 0, 100
+	applicable, conclusive, scoreCap, capping := 0, 0, 100, ""
 	lost := map[string]float64{}
 	totalLost := 0.0
 	failed := false
+	var domains []string
+	domainWeights := map[string]*struct{ applicable, conclusive int }{}
+	domainLost := map[string]float64{}
 	for _, id := range r.plan {
 		check := r.checks[id]
 		if check.Status == StatusSkip {
 			continue
 		}
+		weights := domainWeights[check.Domain]
+		if weights == nil {
+			weights = &struct{ applicable, conclusive int }{}
+			domainWeights[check.Domain] = weights
+			domains = append(domains, check.Domain)
+		}
 		applicable += check.Weight
+		weights.applicable += check.Weight
 		switch check.Status {
 		case StatusPass:
 		case StatusWarn:
@@ -146,21 +167,56 @@ func (r *run) report() *Report {
 		default:
 			continue
 		}
-		if check.scoreCap > 0 {
-			scoreCap = min(scoreCap, check.scoreCap)
+		if check.scoreCap > 0 && check.scoreCap < scoreCap {
+			scoreCap, capping = check.scoreCap, id
 		}
 		totalLost += lost[id]
 		conclusive += check.Weight
+		weights.conclusive += check.Weight
+		domainLost[check.Domain] += lost[id]
 	}
 	share := 100 / float64(max(conclusive, 1))
 	report.Coverage = int(math.Round(float64(conclusive) / float64(max(applicable, 1)) * 100))
-	report.Score = min(scoreCap, int(math.Round((float64(conclusive)-totalLost)*share)))
+	earned := int(math.Round((float64(conclusive) - totalLost) * share))
+	report.Score = min(scoreCap, earned)
+
+	// Whole points by the largest remainder, so that they add up to what the
+	// checks cost. The check that capped the score is charged with the rest.
+	owed := 100 - earned
+	type remainder struct {
+		id    string
+		share float64
+	}
+	var remainders []remainder
+	points := map[string]int{}
 	for _, id := range r.plan {
 		if lost[id] > 0 {
-			report.Deductions = append(report.Deductions, Deduction{ID: id, Points: max(1, int(math.Round(lost[id]*share)))})
+			exact := lost[id] * share
+			points[id] = int(exact)
+			owed -= points[id]
+			remainders = append(remainders, remainder{id, exact - float64(points[id])})
+		}
+	}
+	slices.SortStableFunc(remainders, func(a, b remainder) int { return cmp.Compare(b.share, a.share) })
+	for i := 0; owed > 0 && i < len(remainders); i++ {
+		points[remainders[i].id]++
+		owed--
+	}
+	points[capping] += earned - report.Score
+	for _, id := range r.plan {
+		if points[id] > 0 {
+			report.Deductions = append(report.Deductions, Deduction{ID: id, Points: points[id]})
 		}
 	}
 	slices.SortStableFunc(report.Deductions, func(a, b Deduction) int { return b.Points - a.Points })
+	for _, domain := range domains {
+		weights := domainWeights[domain]
+		score := DomainScore{ID: domain, Coverage: int(math.Round(float64(weights.conclusive) / float64(max(weights.applicable, 1)) * 100))}
+		if weights.conclusive > 0 {
+			score.Score = int(math.Round((float64(weights.conclusive) - domainLost[domain]) / float64(weights.conclusive) * 100))
+		}
+		report.Domains = append(report.Domains, score)
+	}
 
 	signature := report.Verdicts.Signature
 	switch {
@@ -188,7 +244,11 @@ func (r *run) worst(ids ...string) Status {
 	found := map[Status]bool{}
 	for _, id := range ids {
 		if check := r.checks[id]; check != nil && check.Status != StatusSkip {
-			found[check.Status] = true
+			status := check.Status
+			if check.relayed && status == StatusWarn {
+				status = StatusPass
+			}
+			found[status] = true
 		}
 	}
 	if len(found) == 0 {

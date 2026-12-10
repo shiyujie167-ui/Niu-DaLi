@@ -424,7 +424,7 @@ index b551012..703eeaf 100644
      usePromptSourceStore.setState(data.promptSources);
  }
 diff --git a/web/src/stores/use-config-store.ts b/web/src/stores/use-config-store.ts
-index c0a0c85..2b495bb 100644
+index c0a0c85..0262981 100644
 --- a/web/src/stores/use-config-store.ts
 +++ b/web/src/stores/use-config-store.ts
 @@ -72,7 +72,7 @@ export type ChannelCredentialsImportResult = {
@@ -432,7 +432,7 @@ index c0a0c85..2b495bb 100644
  export const CONFIG_STORE_KEY = "infinite-canvas:ai_config_store";
  const CHANNEL_MODEL_SEPARATOR = "::";
 -const OPENAI_BASE_URL = "https://api.openai.com";
-+const OPENAI_BASE_URL = "https://8.216.57.93";
++const OPENAI_BASE_URL = "https://www.daliniu.vip";
  const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com";
  export const LOCAL_PROXY_PACKAGE = "@basketikun/canvas-proxy";
  export const DEFAULT_LOCAL_PROXY_URL = "http://127.0.0.1:23210";
@@ -558,10 +558,10 @@ index c0a0c85..2b495bb 100644
      );
 diff --git a/web/src/lib/video-capabilities.ts b/web/src/lib/video-capabilities.ts
 new file mode 100644
-index 0000000..009020f
+index 0000000..a6b0a5d
 --- /dev/null
 +++ b/web/src/lib/video-capabilities.ts
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,42 @@
 +import i18n from "@/i18n";
 +import { computeVideoSize, inferVideoRatio, parseVideoResolution } from "@/lib/media-size";
 +import { modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
@@ -574,10 +574,12 @@ index 0000000..009020f
 +    "Sd-2.5": { resolutions: ["480", "720", "1080"], ratios: wideRatios },
 +    "minmax-h3": { resolutions: ["768", "2k"], ratios: ["16:9", "9:16", "1:1"] },
 +};
++// The gateway, and its old address, which browsers that saved it keep using.
++const gatewayOrigins = ["https://www.daliniu.vip", "https://8.216.57.93"];
 +
 +export function getNiuVideoCapabilities(baseUrl: string, model: string) {
 +    try {
-+        if (new URL(baseUrl).origin !== "https://8.216.57.93") return undefined;
++        if (!gatewayOrigins.includes(new URL(baseUrl).origin)) return undefined;
 +    } catch {
 +        return undefined;
 +    }
@@ -604,10 +606,10 @@ index 0000000..009020f
 +}
 diff --git a/web/tests/gateway-defaults.test.ts b/web/tests/gateway-defaults.test.ts
 new file mode 100644
-index 0000000..7820d43
+index 0000000..28eb1f2
 --- /dev/null
 +++ b/web/tests/gateway-defaults.test.ts
-@@ -0,0 +1,454 @@
+@@ -0,0 +1,457 @@
 +import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 +import axios, { type InternalAxiosRequestConfig } from "axios";
 +
@@ -657,10 +659,10 @@ index 0000000..7820d43
 +    expect(useConfigStore.persist.hasHydrated()).toBe(true);
 +
 +    const config = useConfigStore.getState().config;
-+    expect(config.baseUrl).toBe("https://8.216.57.93");
++    expect(config.baseUrl).toBe("https://www.daliniu.vip");
 +    expect(config.apiKey).toBe("");
 +    expect(config.channels).toHaveLength(1);
-+    expect(config.channels[0].baseUrl).toBe("https://8.216.57.93");
++    expect(config.channels[0].baseUrl).toBe("https://www.daliniu.vip");
 +    expect(config.channels[0].apiKey).toBe("");
 +    expect(config.channels[0].models).toEqual([
 +        { name: "Sd-2.0fast", capability: "video" },
@@ -670,8 +672,8 @@ index 0000000..7820d43
 +    ]);
 +    expect(selectableModelsByCapability(config, "video")).toEqual(["default::Sd-2.0fast", "default::Sd-2.0满血933", "default::Sd-2.5", "default::minmax-h3"]);
 +    expect(config.videoModel).toBe("default::Sd-2.0fast");
-+    expect(buildApiUrl(config.channels[0].baseUrl, "/models")).toBe("https://8.216.57.93/v1/models");
-+    expect(buildApiUrl(config.channels[0].baseUrl, "/videos")).toBe("https://8.216.57.93/v1/videos");
++    expect(buildApiUrl(config.channels[0].baseUrl, "/models")).toBe("https://www.daliniu.vip/v1/models");
++    expect(buildApiUrl(config.channels[0].baseUrl, "/videos")).toBe("https://www.daliniu.vip/v1/videos");
 +});
 +
 +test("hydration preserves saved channels, API keys and preferences", async () => {
@@ -801,9 +803,9 @@ index 0000000..7820d43
 +    axios.defaults.adapter = async (request) => {
 +        requests.push(request);
 +        let data: unknown;
-+        if (request.method === "post" && request.url === "https://8.216.57.93/v1/videos") data = { id: "fixture-task", status: "queued" };
-+        else if (request.method === "get" && request.url === "https://8.216.57.93/v1/videos/fixture-task") data = { id: "fixture-task", status: "completed" };
-+        else if (request.method === "get" && request.url === "https://8.216.57.93/v1/videos/fixture-task/content") data = video;
++        if (request.method === "post" && request.url === "https://www.daliniu.vip/v1/videos") data = { id: "fixture-task", status: "queued" };
++        else if (request.method === "get" && request.url === "https://www.daliniu.vip/v1/videos/fixture-task") data = { id: "fixture-task", status: "completed" };
++        else if (request.method === "get" && request.url === "https://www.daliniu.vip/v1/videos/fixture-task/content") data = video;
 +        else throw new Error(`Unexpected offline request: ${request.method} ${request.url}`);
 +        return { data, status: 200, statusText: "OK", headers: {}, config: request };
 +    };
@@ -824,16 +826,16 @@ index 0000000..7820d43
 +    const state = await videoModule.pollVideoGenerationTask(config, task);
 +    expect(state).toEqual({ status: "completed", result: { blob: video } });
 +    expect(requests.map((request) => [request.method, request.url])).toEqual([
-+        ["post", "https://8.216.57.93/v1/videos"],
-+        ["get", "https://8.216.57.93/v1/videos/fixture-task"],
-+        ["get", "https://8.216.57.93/v1/videos/fixture-task/content"],
++        ["post", "https://www.daliniu.vip/v1/videos"],
++        ["get", "https://www.daliniu.vip/v1/videos/fixture-task"],
++        ["get", "https://www.daliniu.vip/v1/videos/fixture-task/content"],
 +    ]);
 +    for (const request of requests) expect(request.headers.get("Authorization")).toBe("Bearer fixture-video-key");
 +});
 +
 +test.each([
-+    { baseUrl: "https://8.216.57.93", model: "Sd-2.0fast", size: "720x720", resolution: "720", ratio: "1:1", mode: "frames" },
-+    { baseUrl: "https://8.216.57.93/", model: "Sd-2.0满血933", size: "720x1280", resolution: "720", ratio: "9:16", mode: "reference" },
++    { baseUrl: "https://www.daliniu.vip", model: "Sd-2.0fast", size: "720x720", resolution: "720", ratio: "1:1", mode: "frames" },
++    { baseUrl: "https://www.daliniu.vip/", model: "Sd-2.0满血933", size: "720x1280", resolution: "720", ratio: "9:16", mode: "reference" },
 +    { baseUrl: "https://8.216.57.93/v1", model: "Sd-2.5", size: "1680x720", resolution: "720", ratio: "21:9", mode: "frames" },
 +    { baseUrl: "https://8.216.57.93/v1/", model: "minmax-h3", size: "1366x768", resolution: "768", ratio: "16:9", mode: "reference" },
 +])("gateway $model uses canonical fields and preserves ordered image references at $baseUrl", async ({ baseUrl, model, size, resolution, ratio, mode }) => {
@@ -866,7 +868,7 @@ index 0000000..7820d43
 +
 +    expect(requests).toHaveLength(1);
 +    expect(requests[0].method).toBe("post");
-+    expect(requests[0].url).toBe("https://8.216.57.93/v1/videos");
++    expect(requests[0].url).toBe(`${new URL(baseUrl).origin}/v1/videos`);
 +    const body = requests[0].data as FormData;
 +    expect(Object.fromEntries(Array.from(body).filter(([, value]) => typeof value === "string"))).toEqual({
 +        model,
@@ -885,6 +887,7 @@ index 0000000..7820d43
 +test.each([
 +    { baseUrl: "https://other-gateway.example", model: "Sd-2.0fast" },
 +    { baseUrl: "http://8.216.57.93", model: "Sd-2.0fast" },
++    { baseUrl: "http://www.daliniu.vip", model: "Sd-2.0fast" },
 +    { baseUrl: "https://8.216.57.93:8443", model: "Sd-2.0fast" },
 +    { baseUrl: "https://8.216.57.93", model: "other-video-model" },
 +])("other OpenAI requests preserve their original fields for $model at $baseUrl", async ({ baseUrl, model }) => {
@@ -940,9 +943,9 @@ index 0000000..7820d43
 +});
 +
 +test.each([
-+    { model: "Sd-2.0fast", baseUrl: "https://8.216.57.93", status: "failed", errorMessage: undefined, proxyEnabled: false },
++    { model: "Sd-2.0fast", baseUrl: "https://www.daliniu.vip", status: "failed", errorMessage: undefined, proxyEnabled: false },
 +    { model: "Sd-2.0满血933", baseUrl: "https://8.216.57.93/v1", status: "cancelled", errorMessage: "", proxyEnabled: false },
-+    { model: "Sd-2.5", baseUrl: "https://8.216.57.93/", status: "failed", errorMessage: "{}", proxyEnabled: false },
++    { model: "Sd-2.5", baseUrl: "https://www.daliniu.vip/", status: "failed", errorMessage: "{}", proxyEnabled: false },
 +    { model: "minmax-h3", baseUrl: "https://8.216.57.93/v1/", status: "cancelled", errorMessage: "  ", proxyEnabled: true },
 +])("gateway $model retrieves missing $status details from the native task without resubmitting", async ({ model, baseUrl, status, errorMessage, proxyEnabled }) => {
 +    const defaults = configModule.defaultConfig;
@@ -956,6 +959,7 @@ index 0000000..7820d43
 +    const controller = new AbortController();
 +    const task = { id: "fixture-public-task", provider: "openai" as const, model: `default::${model}` };
 +    const prefix = proxyEnabled ? "http://127.0.0.1:4999/" : "";
++    const origin = new URL(baseUrl).origin;
 +    const requests: InternalAxiosRequestConfig[] = [];
 +    axios.defaults.adapter = async (request) => {
 +        requests.push(request);
@@ -970,8 +974,8 @@ index 0000000..7820d43
 +
 +    expect(state).toEqual({ status: "failed", error: "MATERIAL_LIMIT_EXCEEDED: reference unavailable" });
 +    expect(requests.map((request) => [request.method, request.url])).toEqual([
-+        ["get", `${prefix}https://8.216.57.93/v1/videos/${task.id}`],
-+        ["get", `${prefix}https://8.216.57.93/mengwuxian/api/v1/video-tasks/${task.id}`],
++        ["get", `${prefix}${origin}/v1/videos/${task.id}`],
++        ["get", `${prefix}${origin}/mengwuxian/api/v1/video-tasks/${task.id}`],
 +    ]);
 +    for (const request of requests) {
 +        expect(request.headers.get("Authorization")).toBe("Bearer fixture-video-key");
@@ -994,7 +998,7 @@ index 0000000..7820d43
 +    const state = await videoModule.pollVideoGenerationTask(config, { id: "fixture-task", provider: "openai", model: config.videoModel });
 +
 +    expect(state).toEqual({ status: "failed", error: "Provider capacity exhausted" });
-+    expect(requests.map((request) => [request.method, request.url])).toEqual([["get", "https://8.216.57.93/v1/videos/fixture-task"]]);
++    expect(requests.map((request) => [request.method, request.url])).toEqual([["get", "https://www.daliniu.vip/v1/videos/fixture-task"]]);
 +});
 +
 +test.each(["missing detail", "query failure"])("native %s preserves the failed task and generic message", async (caseName) => {
@@ -1020,6 +1024,7 @@ index 0000000..7820d43
 +test.each([
 +    { baseUrl: "https://other-gateway.example", model: "Sd-2.0fast" },
 +    { baseUrl: "http://8.216.57.93", model: "Sd-2.0fast" },
++    { baseUrl: "http://www.daliniu.vip", model: "Sd-2.0fast" },
 +    { baseUrl: "https://8.216.57.93:8443", model: "Sd-2.0fast" },
 +    { baseUrl: "https://8.216.57.93", model: "other-video-model" },
 +])("failed $model at $baseUrl does not call the native gateway query", async ({ baseUrl, model }) => {
@@ -1096,10 +1101,10 @@ index 0000000..949c129
 +}
 diff --git a/web/tests/video-capabilities.test.ts b/web/tests/video-capabilities.test.ts
 new file mode 100644
-index 0000000..45a99f5
+index 0000000..b44f88e
 --- /dev/null
 +++ b/web/tests/video-capabilities.test.ts
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,107 @@
 +import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 +import axios from "axios";
 +
@@ -1138,11 +1143,13 @@ index 0000000..45a99f5
 +    ["Sd-2.5", ["480", "720", "1080"]],
 +    ["minmax-h3", ["768", "2k"]],
 +] as const)("%s exposes only its supported resolutions", (model, resolutions) => {
++    expect(getNiuVideoCapabilities("https://www.daliniu.vip/v1", model)?.resolutions).toEqual(resolutions);
 +    expect(getNiuVideoCapabilities("https://8.216.57.93/v1", model)?.resolutions).toEqual(resolutions);
 +});
 +
 +test("capabilities are scoped to the gateway and known models", () => {
 +    expect(getNiuVideoCapabilities("https://other.example", "Sd-2.0fast")).toBeUndefined();
++    expect(getNiuVideoCapabilities("https://daliniu.vip", "Sd-2.0fast")).toBeUndefined();
 +    expect(getNiuVideoCapabilities("https://8.216.57.93", "custom")).toBeUndefined();
 +    expect(getNiuVideoCapabilities("invalid", "Sd-2.0fast")).toBeUndefined();
 +    expect(getNiuVideoCapabilities("https://8.216.57.93", "minmax-h3")?.ratios).toEqual(["16:9", "9:16", "1:1"]);

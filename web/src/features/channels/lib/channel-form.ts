@@ -361,6 +361,7 @@ export const channelFormSchema = z
     claude_signature_repair: z.boolean().optional(), // Anthropic: drop the thinking of a request rejected for its signature and send it again
     claude_json_keep_alive: z.boolean().optional(), // Anthropic: send whitespace while a non-streaming response is not ready
     claude_cache_session: z.boolean().optional(), // Anthropic: add a session ID to requests that use prompt caching
+    web_search_channel_id: z.number().int().min(0).optional(), // Anthropic: the channel that sends requests with web search or web fetch tools
     ollama_openai_chat: z.boolean().optional(), // Ollama: OpenAI-compatible /v1/chat/completions instead of native /api/chat
     disable_task_polling_sleep: z.boolean().optional(),
     // Upstream model update settings (stored in settings JSON)
@@ -586,6 +587,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   claude_signature_repair: false,
   claude_json_keep_alive: false,
   claude_cache_session: false,
+  web_search_channel_id: 0,
   ollama_openai_chat: false,
   disable_task_polling_sleep: false,
   upstream_model_update_check_enabled: false,
@@ -676,6 +678,7 @@ export function transformChannelToFormDefaults(
   let claudeSignatureRepair = false
   let claudeJSONKeepAlive = false
   let claudeCacheSession = false
+  let webSearchChannelId = 0
   let ollamaOpenAIChat = false
   let disableTaskPollingSleep = false
   let upstreamModelUpdateCheckEnabled = false
@@ -707,6 +710,12 @@ export function transformChannelToFormDefaults(
       claudeSignatureRepair = parsed.claude_signature_repair === true
       claudeJSONKeepAlive = parsed.claude_json_keep_alive === true
       claudeCacheSession = parsed.claude_cache_session === true
+      if (
+        Number.isInteger(parsed.web_search_channel_id) &&
+        parsed.web_search_channel_id > 0
+      ) {
+        webSearchChannelId = parsed.web_search_channel_id
+      }
       ollamaOpenAIChat = parsed.ollama_openai_chat === true
       disableTaskPollingSleep = parsed.disable_task_polling_sleep === true
       upstreamModelUpdateCheckEnabled =
@@ -783,6 +792,7 @@ export function transformChannelToFormDefaults(
     claude_signature_repair: claudeSignatureRepair,
     claude_json_keep_alive: claudeJSONKeepAlive,
     claude_cache_session: claudeCacheSession,
+    web_search_channel_id: webSearchChannelId,
     ollama_openai_chat: ollamaOpenAIChat,
     disable_task_polling_sleep: disableTaskPollingSleep,
     allow_safety_identifier: allowSafetyIdentifier,
@@ -944,7 +954,8 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
   }
 
   // Only the Anthropic adaptor supports forcing the Claude beta query, repairing
-  // rejected requests, keeping non-streaming requests alive and adding session IDs.
+  // rejected requests, keeping non-streaming requests alive and adding session IDs;
+  // its channels also name the channel that sends their web searches.
   if (formData.type === 14) {
     settingsObj.claude_beta_query = formData.claude_beta_query === true
     settingsObj.claude_request_repair = formData.claude_request_repair === true
@@ -953,12 +964,18 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     settingsObj.claude_json_keep_alive =
       formData.claude_json_keep_alive === true
     settingsObj.claude_cache_session = formData.claude_cache_session === true
+    if ((formData.web_search_channel_id ?? 0) > 0) {
+      settingsObj.web_search_channel_id = formData.web_search_channel_id
+    } else {
+      delete settingsObj.web_search_channel_id
+    }
   } else {
     delete settingsObj.claude_beta_query
     delete settingsObj.claude_request_repair
     delete settingsObj.claude_signature_repair
     delete settingsObj.claude_json_keep_alive
     delete settingsObj.claude_cache_session
+    delete settingsObj.web_search_channel_id
   }
 
   // Only the Ollama adaptor can switch chat completions to the OpenAI-compatible endpoint.

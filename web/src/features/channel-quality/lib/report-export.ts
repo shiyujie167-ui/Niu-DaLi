@@ -90,8 +90,12 @@ export function reportHtml(options: ReportOptions): string {
         return `<li style="--tone:${TONE_COLORS[meta.tone]}"><div class="row"><i class="dot"></i><strong>${escapeHtml(t(labelKey))}</strong><em>${escapeHtml(t(meta.labelKey))}</em></div><p>${escapeHtml(summary)}</p>${conditions}${evidence}</li>`
       })
       .join('')
+    const score = report.domains?.find((item) => item.id === domain.id)
+    const heading = score?.coverage
+      ? `${t(domain.labelKey)} · ${t('{{score}} of 100', { score: score.score })}`
+      : t(domain.labelKey)
     return rows
-      ? `<section class="card"><h2>${escapeHtml(t(domain.labelKey))}</h2><ul>${rows}</ul></section>`
+      ? `<section class="card"><h2>${escapeHtml(heading)}</h2><ul>${rows}</ul></section>`
       : ''
   }).join('')
 

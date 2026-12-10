@@ -87,14 +87,8 @@ export function useTopNavLinks(): TopNavLink[] {
     links.push({ title: t('Rankings'), href: '/rankings', requiresAuth })
   }
 
-  const claudeCheck = modules.claudeCheck
-  if (claudeCheck.enabled) {
-    links.push({
-      title: t('Claude authenticity test'),
-      href: '/claude-check',
-      requiresAuth: claudeCheck.requireAuth && !isAuthed,
-    })
-  }
+  // The public Claude test has no entry here: it is shared as a direct link to
+  // /channel-quality.
 
   // Infinite Canvas — a separate workspace (infinite-canvas) served on its own
   // origin. It shows up as soon as its URL is configured in

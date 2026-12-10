@@ -1759,7 +1759,7 @@ test('configuration from fields unsupported by the selected provider stays unmar
     setting:
       '{"task_plugin_key":"video-a","force_format":true,"responses_websocket_enabled":true}',
     settings:
-      '{"allow_speed":true,"allow_service_tier":true,"upstream_model_update_check_enabled":true,"ollama_openai_chat":true,"claude_request_repair":true,"claude_signature_repair":true,"claude_json_keep_alive":true,"claude_cache_session":true}',
+      '{"allow_speed":true,"allow_service_tier":true,"upstream_model_update_check_enabled":true,"ollama_openai_chat":true,"claude_request_repair":true,"claude_signature_repair":true,"claude_json_keep_alive":true,"claude_cache_session":true,"web_search_channel_id":163}',
   }
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
@@ -1785,6 +1785,9 @@ test('configuration from fields unsupported by the selected provider stays unmar
   ).not.toBeInTheDocument()
   expect(
     screen.queryByRole('switch', { name: 'Add session IDs for prompt caching' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('spinbutton', { name: 'Web search channel ID' })
   ).not.toBeInTheDocument()
 })
 
@@ -1851,6 +1854,61 @@ test.each([
     expect(JSON.parse(payload.settings)).toMatchObject({ [setting]: false })
   }
 )
+
+test('a Claude channel marks a saved web search channel in Request & Response and saves a changed channel ID', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: 14,
+    settings: '{"web_search_channel_id":163}',
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const requestTab = screen.getByRole('tab', { name: /Request & Response/ })
+  expect(requestTab).toHaveAccessibleName(/Configured/)
+  await user.click(requestTab)
+  const input = screen.getByRole('spinbutton', {
+    name: 'Web search channel ID',
+  })
+  expect(input).toHaveValue(163)
+  await user.clear(input)
+  await user.type(input, '162')
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1] as { settings: string }
+  expect(JSON.parse(payload.settings)).toMatchObject({
+    web_search_channel_id: 162,
+  })
+})
+
+test('clearing the web search channel ID unmarks Request & Response and saves the settings without it', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: 14,
+    settings: '{"web_search_channel_id":163}',
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const requestTab = screen.getByRole('tab', { name: /Request & Response/ })
+  await user.click(requestTab)
+  await user.clear(
+    screen.getByRole('spinbutton', { name: 'Web search channel ID' })
+  )
+  expect(requestTab).not.toHaveAccessibleName(/Configured/)
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1] as { settings: string }
+  expect(JSON.parse(payload.settings)).not.toHaveProperty(
+    'web_search_channel_id'
+  )
+})
 
 test('a saved upstream TLS verification skip marks Other Settings and turning it off saves the setting without it', async () => {
   editingChannel = {
