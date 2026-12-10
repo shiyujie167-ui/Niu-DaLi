@@ -19,11 +19,13 @@ bun run dev --port 3001 --strictPort
 
 脚本校验固定版本与工作区是否干净、检查补丁是否可应用，并支持重复执行。发布时在同一 `web/` 目录运行 `bun run build`，部署生成的 `dist/`。仅部署主项目不会自动更新独立画布网站。
 
-首次访问默认渠道的 Base URL 为 `https://8.216.57.93`，模型目录请求为 `https://8.216.57.93/v1/models`。Base URL 不应填写完整的 `/v1/models`，否则生成接口会拼接到错误路径。API Key 留空，由每位用户填写自己的 Key。
+首次访问默认渠道的 Base URL 为 `https://www.daliniu.vip`，模型目录请求为 `https://www.daliniu.vip/v1/models`。Base URL 不应填写完整的 `/v1/models`，否则生成接口会拼接到错误路径。API Key 留空，由每位用户填写自己的 Key。
+
+2026-12-10 之前默认值是旧网关地址 `https://8.216.57.93`。浏览器里已保存这个地址的渠道照常可用：网关视频能力（`video-capabilities.ts`）和 DLN 网关识别（`seedance-capabilities.ts`）同时认域名和旧地址。补丁不改写浏览器里已保存的配置。
 
 ## 子路径部署（`/canvas/`）必须应用 `subpath.patch`
 
-生产把画布挂在 `https://8.216.57.93/canvas/` 子路径下（见 `niu-dali-infinite-canvas-deploy`），
+生产把画布挂在 `https://www.daliniu.vip/canvas/` 子路径下，主项目「无限画布链接」指向这个地址（见 `niu-dali-infinite-canvas-deploy`），
 构建时用 `VITE_BASE=/canvas/`。**只设 `VITE_BASE` 不够**：它只影响静态资源 URL，
 SPA 路由仍需补丁，否则应用内所有 `<Link to="/video">` 会解析成**裸路径 `/video`**，
 落在网关域名上 —— 客户端点击看似正常，但**刷新、直接打开或收藏任何子页都会 404**。
@@ -119,11 +121,13 @@ SPA 路由仍需补丁，否则应用内所有 `<Link to="/video">` 会解析成
 
 渠道的“视频接入方式”下拉框有三项：`88API 直连（自动多素材上传）`（仅当 Base URL 是官方地址时出现）、`DLN网关`（值 `88api`）、`通用 OpenAI 视频`（值 `standard`）。**`DLN网关` 排在 `通用 OpenAI 视频` 前面**，取值的判定顺序是「官方直连 → 网关地址或显式 `88api` → 否则 `standard`」。
 
-填写本网关地址（主机名 `8.216.57.93`，如 `https://8.216.57.93`、`https://8.216.57.93/v1`）后按主机名自动启用内置多素材接入，**不需要手动改下拉框**：`isDlnGateway()` 只看 `URL.hostname`，协议与路径都不影响判定。此时渠道编辑页显示“已识别 DLN 网关地址：默认按内置多素材接入提交，无需额外设置……改用「通用 OpenAI 视频」可回到通用请求。”
+填写本网关地址（主机名 `www.daliniu.vip`，如 `https://www.daliniu.vip`、`https://www.daliniu.vip/v1`；旧地址 `8.216.57.93` 同样识别）后按主机名自动启用内置多素材接入，**不需要手动改下拉框**：`isDlnGateway()` 只看 `URL.hostname`，协议与路径都不影响判定。此时渠道编辑页显示“已识别 DLN 网关地址：默认按内置多素材接入提交，无需额外设置……改用「通用 OpenAI 视频」可回到通用请求。”
 
 要显式退回通用单文件上传，在网关地址上选“通用 OpenAI 视频”（`standard`）即可——`standard` 是**显式退出**，优先于地址判定；这与旧版不同，旧版把 `standard` 落成 `undefined`，会重新被地址判定拉回内置接入。撤销渠道的 `videoAdapter` 字段则回到“按地址判定”。
 
 这项改动记录在 `seedance.patch`（`seedance-capabilities.ts` 的 `VideoAdapter` / `isDlnGateway` / `usesSeedanceAdapter`、`use-config-store.ts` 的类型与 `createModelChannel` 保留逻辑、`channel-editor-drawer.tsx` 的选项与文案）。改动来源：生产在跑的画布产物里已经包含这套逻辑，但其源码在发布机本地丢失、未入库，现从线上 bundle 反解还原并并回 `seedance.patch`，避免再次丢失。
 
-⚠️ **当前状态：源码已入库，但未重新构建、未发布。** 生产 `/srv/canvas` 上跑的那一版产物已经含这套 DLN 逻辑（因此功能可用），但它是发布机本地那份源码编出来的；仓库这次只是把源码补齐并加进补丁。要真正用本仓库产物替换生产，需要重新 `VITE_BASE=/canvas/ bun run build` 再同步 `/srv/canvas`（见 skill `niu-dali-infinite-canvas-deploy`）。
+2026-12-10 核对：在固定版本的新 clone 上应用本仓库三个补丁，`VITE_BASE=/canvas/ bun run build` 的产物与 2026-10-13 的生产产物逐字节一致（`index.html`、`index-Crf3K8vG.js`、`index-C7iKEfUD.css`、`config.js` 的 sha256 都相同），所以本仓库补丁就是生产画布的源码。默认地址改为域名后重新构建的主包为 `index-BnWRhnqe.js`，CSS 不变。发布方式见 skill `niu-dali-infinite-canvas-deploy`，发布记录写在服务器静态目录的 `RELEASE.txt`。
+
+补丁文件按层生成：在固定版本上依次应用并分别提交三层，改动后再从各层之间的差异重新生成。`defaults.patch` 是 `git diff` 格式；`seedance.patch`、`subpath.patch` 是逐文件 `diff -u`（`a/`、`b/` 标签，无函数名），文件顺序沿用原文件、新文件排在最后。不按这个格式重新生成会让整份补丁出现大量无关改动。
 
