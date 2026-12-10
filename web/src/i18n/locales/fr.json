@@ -1338,7 +1338,7 @@
     "Claude authenticity test": "Test d'authenticité Claude",
     "Enter your key and start the test": "Saisissez votre clé et lancez le test",
     "Is it really Claude? Test any address and key in a few minutes.": "Est-ce vraiment Claude ? Testez n'importe quelle adresse et clé en quelques minutes.",
-    "Public page at /claude-check. This server sends the test requests of its visitors.": "Page publique à l'adresse /claude-check. Ce serveur envoie les requêtes de test de ses visiteurs.",
+    "Public test at /channel-quality, shared as a direct link and not shown in the header. This server sends the test requests of its visitors.": "Test public à l'adresse /channel-quality, partagé par lien direct et absent de l'en-tête. Ce serveur envoie les requêtes de test de ses visiteurs.",
     "Public tests are off until the SSRF protection of this site blocks private addresses": "Les tests publics sont désactivés tant que la protection SSRF de ce site ne bloque pas les adresses privées",
     "Require login to run tests": "Connexion requise pour lancer des tests",
     "The server of this site sends the test requests, which use the balance of your key. Your key is not saved.": "Le serveur de ce site envoie les requêtes de test, qui consomment le solde de votre clé. Votre clé n'est pas enregistrée.",

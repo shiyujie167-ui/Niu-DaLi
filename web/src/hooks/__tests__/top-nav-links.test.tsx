@@ -75,8 +75,7 @@ describe('external canvas top navigation', () => {
   it('opens the canvas in a new tab so the current page is left untouched', () => {
     const { result } = topNavFor('https://canvas.example.test/')
     expect(
-      result.current.find((link) => link.title === 'Infinite canvas')
-        ?.external
+      result.current.find((link) => link.title === 'Infinite canvas')?.external
     ).toBe(true)
   })
 
@@ -89,4 +88,27 @@ describe('external canvas top navigation', () => {
       ).toBe(false)
     }
   )
+})
+
+describe('public Claude test', () => {
+  it('has no header entry while it is open, since it is shared as a direct link', () => {
+    client.setQueryData(['status'], {
+      HeaderNavModules: JSON.stringify({
+        claudeCheck: { enabled: true, requireAuth: false },
+      }),
+    })
+    const { result } = renderHook(() => useTopNavLinks(), {
+      wrapper: (props: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>
+          {props.children}
+        </QueryClientProvider>
+      ),
+    })
+    expect(result.current.map((link) => link.href)).not.toContain(
+      '/channel-quality'
+    )
+    expect(result.current.map((link) => link.href)).not.toContain(
+      '/claude-check'
+    )
+  })
 })

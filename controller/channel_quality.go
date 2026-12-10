@@ -180,7 +180,7 @@ func TestChannelQuality(c *gin.Context) {
 	target.Client, target.Endpoint, target.Header = client, endpoint, headers
 	target.Secrets = append(target.Secrets, key)
 	target.Model, target.Models = upstreamModels[0], upstreamModels
-	streamQualityTest(c, target, adminTestLimit)
+	streamQualityTest(c, target, adminTestLimit, model.QualityTestRun{Source: model.QualityTestSourceChannel, UserId: c.GetInt("id"), ChannelId: channel.Id})
 }
 
 // customEndpoint is an endpoint that is not saved as a channel.
@@ -245,7 +245,7 @@ func TestCustomEndpointQuality(c *gin.Context) {
 			return
 		}
 	}
-	streamQualityTest(c, target, adminTestLimit)
+	streamQualityTest(c, target, adminTestLimit, model.QualityTestRun{Source: model.QualityTestSourceEndpoint, UserId: c.GetInt("id")})
 }
 
 // visitorTests counts the running tests of visitors by IP address.
@@ -311,7 +311,25 @@ func TestVisitorEndpointQuality(c *gin.Context) {
 		return
 	}
 	defer end()
-	streamQualityTest(c, target, visitorTestLimit)
+	streamQualityTest(c, target, visitorTestLimit, model.QualityTestRun{Source: model.QualityTestSourceVisitor, UserId: c.GetInt("id")})
+}
+
+// saveQualityTestRun keeps a finished test with its keys masked out. A test is
+// never failed for a record that could not be saved.
+func saveQualityTestRun(record model.QualityTestRun, target claudeprobe.Target, result any) {
+	data, err := common.Marshal(result)
+	if err != nil {
+		common.SysError(common.LogText("failed to encode a quality test record: %s", err.Error()))
+		return
+	}
+	endpoint, testedModel := []rune(target.Mask(target.Endpoint)), []rune(target.Mask(target.Model))
+	record.CreatedAt = common.GetTimestamp()
+	record.Endpoint = string(endpoint[:min(len(endpoint), 512)])
+	record.Model = string(testedModel[:min(len(testedModel), 128)])
+	record.Result = model.LongText(target.Mask(string(data)))
+	if err := model.SaveQualityTestRun(&record); err != nil {
+		common.SysError(common.LogText("failed to save a quality test record: %s", err.Error()))
+	}
 }
 
 // DecodeThinkingSignature reads pasted thinking signatures without sending them
@@ -346,7 +364,9 @@ func withoutRedirects(client *http.Client) *http.Client {
 	return &fixed
 }
 
-func streamQualityTest(c *gin.Context, target claudeprobe.Target, limit time.Duration) {
+// streamQualityTest runs a test and streams its events. Every test is saved
+// as it ended, also one the client left, to calibrate the scoring later.
+func streamQualityTest(c *gin.Context, target claudeprobe.Target, limit time.Duration, record model.QualityTestRun) {
 	target.Client = withoutRedirects(target.Client)
 	target.RetryDelay = 2 * time.Second
 
@@ -363,12 +383,29 @@ func streamQualityTest(c *gin.Context, target claudeprobe.Target, limit time.Dur
 	events := make(chan claudeprobe.Event)
 	gopool.Go(func() {
 		defer close(events)
-		claudeprobe.Run(testCtx, target, func(event claudeprobe.Event) {
+		var result struct {
+			Plan   []string             `json:"plan"`
+			Checks []*claudeprobe.Check `json:"checks"`
+			Report *claudeprobe.Report  `json:"report"`
+		}
+		// The probe sends its events one at a time.
+		report := claudeprobe.Run(testCtx, target, func(event claudeprobe.Event) {
+			switch event.Type {
+			case "start":
+				for _, check := range event.Checks {
+					result.Plan = append(result.Plan, check.ID)
+				}
+			case "check":
+				result.Checks = append(result.Checks, event.Check)
+			}
 			select {
 			case events <- event:
 			case <-ctx.Done():
 			}
 		})
+		result.Report = report
+		record.Level, record.Score, record.Coverage = string(report.Level), report.Score, report.Coverage
+		saveQualityTestRun(record, target, result)
 	})
 
 	ping := time.NewTicker(qualityPingInterval)
