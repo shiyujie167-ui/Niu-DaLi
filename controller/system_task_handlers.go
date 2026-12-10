@@ -19,10 +19,33 @@ import (
 func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(channelTestHandler{})
 	service.RegisterSystemTaskHandler(channelBalanceHandler{})
+	service.RegisterSystemTaskHandler(balanceMonitorHandler{})
 	service.RegisterSystemTaskHandler(modelUpdateHandler{})
 	service.RegisterSystemTaskHandler(midjourneyPollHandler{})
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
 	service.RegisterSystemTaskHandler(systemTaskCleanupHandler{})
+}
+
+// balanceMonitorHandler 周期性采样上游余额，供管理员端的「余额监控」页面使用。
+type balanceMonitorHandler struct{}
+
+func (balanceMonitorHandler) Type() string { return model.SystemTaskTypeBalanceMonitor }
+
+func (balanceMonitorHandler) Enabled() bool { return model.HasEnabledBalanceMonitorSites() }
+
+func (balanceMonitorHandler) Interval() time.Duration {
+	return time.Duration(model.BalanceMonitorSampleIntervalSeconds) * time.Second
+}
+
+func (balanceMonitorHandler) NewPayload() any { return nil }
+
+func (balanceMonitorHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	summary, err := balanceMonitorSampleAll(ctx)
+	status := model.SystemTaskStatusSucceeded
+	if err != nil {
+		status = model.SystemTaskStatusFailed
+	}
+	finishSystemTaskHandler(task, runnerID, status, summary, err)
 }
 
 // systemTaskCleanupHandler deletes, once a day, the finished system tasks

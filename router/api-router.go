@@ -400,6 +400,18 @@ func SetApiRouter(router *gin.Engine) {
 			taskRoute.GET("/:task_id/artifacts", middleware.UserAuth(), controller.GetDashboardTaskArtifacts)
 		}
 
+		balanceMonitorRoute := apiRouter.Group("/balance-monitor")
+		balanceMonitorRoute.Use(middleware.AdminAuth())
+		{
+			balanceMonitorRoute.GET("/", controller.GetBalanceMonitorState)
+			balanceMonitorRoute.GET("/channels", controller.GetBalanceMonitorChannels)
+			balanceMonitorRoute.POST("/refresh", controller.RefreshBalanceMonitor)
+			balanceMonitorRoute.POST("/sites", controller.CreateBalanceMonitorSite)
+			balanceMonitorRoute.GET("/sites/:id", controller.GetBalanceMonitorSiteDetail)
+			balanceMonitorRoute.PUT("/sites/:id", controller.UpdateBalanceMonitorSite)
+			balanceMonitorRoute.DELETE("/sites/:id", controller.DeleteBalanceMonitorSite)
+		}
+
 		vendorRoute := apiRouter.Group("/vendors")
 		vendorRoute.Use(middleware.AdminAuth())
 		{

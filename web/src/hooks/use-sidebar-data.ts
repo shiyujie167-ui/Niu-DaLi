@@ -145,6 +145,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             icon: Fingerprint,
           },
           {
+            title: t('Balance monitor'),
+            url: '/balance-monitor',
+            icon: Wallet,
+          },
+          {
             title: t('Models'),
             url: '/models/metadata',
             icon: Box,

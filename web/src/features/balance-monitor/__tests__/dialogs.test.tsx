@@ -1,0 +1,140 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, expect, test, vi } from 'vitest'
+
+import { api } from '@/lib/api'
+
+import { BalanceMonitor } from '..'
+import type { BalanceMonitorSite, BalanceMonitorState } from '../types'
+
+// The balance trend chart is outside these dialog checks.
+vi.mock('@visactor/react-vchart', () => ({ VChart: () => null }))
+vi.mock('@visactor/vchart', () => ({
+  ThemeManager: { setCurrentTheme: vi.fn() },
+}))
+
+const site: BalanceMonitorSite = {
+  id: 3,
+  name: 'Upstream A',
+  base_url: 'https://upstream-a.example.com',
+  kind: 'newapi',
+  unit: 'cny',
+  enabled: true,
+  user_id: 1,
+  has_token: true,
+  has_cookie: false,
+  channel_ids: [],
+  created_time: 1_700_000_000,
+  updated_time: 1_700_000_000,
+  windows: {
+    '24h': {
+      hours: 24,
+      available: false,
+      reason: 'no_channels',
+      revenue_cny: 0,
+      cost_cny: 0,
+      profit_cny: 0,
+      topup_cny: 0,
+      margin: 0,
+      covered_hours: 0,
+      full: false,
+      requests: 0,
+      samples: 0,
+    },
+  },
+}
+
+function stateWith(sites: BalanceMonitorSite[]): BalanceMonitorState {
+  return {
+    currency: 'CNY',
+    exchange_rate: 7.3,
+    quota_per_unit: 500_000,
+    sample_interval: 300,
+    updated_at: 1_700_000_000,
+    totals: {
+      balance_cny: 0,
+      revenue_cny: 0,
+      cost_cny: 0,
+      profit_cny: 0,
+      topup_cny: 0,
+      sites: sites.length,
+      online: 0,
+      covered_hours: 0,
+    },
+    sites,
+  }
+}
+
+function renderMonitor(state: BalanceMonitorState) {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, message: '', data: state },
+  })
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <BalanceMonitor />
+    </QueryClientProvider>
+  )
+}
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+test('clicking Add upstream on an empty monitor opens the add upstream dialog', async () => {
+  renderMonitor(stateWith([]))
+  const [addButton] = await screen.findAllByRole('button', {
+    name: 'Add upstream',
+  })
+
+  await userEvent.click(addButton)
+
+  expect(
+    await screen.findByRole('dialog', { name: 'Add upstream' })
+  ).toBeVisible()
+})
+
+test('clicking Delete on an upstream card asks for confirmation naming the upstream', async () => {
+  renderMonitor(stateWith([site]))
+
+  await userEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+
+  const confirm = await screen.findByRole('alertdialog', {
+    name: 'Delete upstream',
+  })
+  expect(confirm).toHaveTextContent('Upstream A')
+})
+
+test('editing an upstream shows the type and unit by name, not by stored value', async () => {
+  renderMonitor(stateWith([site]))
+
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+
+  const dialog = await screen.findByRole('dialog', { name: 'Edit upstream' })
+  const [kindSelect, unitSelect] = within(dialog).getAllByRole('combobox')
+  expect(kindSelect).toHaveTextContent('New API')
+  expect(unitSelect).toHaveTextContent('CNY')
+})

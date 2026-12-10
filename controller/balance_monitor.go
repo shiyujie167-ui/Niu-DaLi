@@ -1,0 +1,682 @@
+package controller
+
+import (
+	"errors"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+
+	"github.com/gin-gonic/gin"
+)
+
+// 余额监控：仅管理员可见。上游凭据只用于服务端采样，永远不会返回给前端。
+
+const (
+	balanceMonitorDefaultWindowHours = 24
+	balanceMonitorMaxWindowHours     = 30 * 24
+	balanceMonitorFreshSeconds       = 2 * model.BalanceMonitorSampleIntervalSeconds
+	balanceMonitorMinCoveredSeconds  = 30 * 60
+)
+
+type balanceMonitorSnapshotView struct {
+	Ts        int64   `json:"ts"`
+	Ok        bool    `json:"ok"`
+	Balance   float64 `json:"balance"`
+	Currency  string  `json:"currency"`
+	LatencyMs int     `json:"latency_ms"`
+	Error     string  `json:"error,omitempty"`
+}
+
+type balanceMonitorChannelView struct {
+	ChannelId int     `json:"channel_id"`
+	Name      string  `json:"name"`
+	Type      int     `json:"type"`
+	Status    int     `json:"status"`
+	Quota     int64   `json:"quota"`
+	Requests  int64   `json:"requests"`
+	Revenue   float64 `json:"revenue_cny"`
+}
+
+type balanceMonitorWindowView struct {
+	Hours        float64                     `json:"hours"`
+	Available    bool                        `json:"available"`
+	Reason       string                      `json:"reason,omitempty"`
+	RevenueCny   float64                     `json:"revenue_cny"`
+	CostCny      float64                     `json:"cost_cny"`
+	ProfitCny    float64                     `json:"profit_cny"`
+	TopUpCny     float64                     `json:"topup_cny"`
+	Margin       float64                     `json:"margin"`
+	CoveredHours float64                     `json:"covered_hours"`
+	Full         bool                        `json:"full"`
+	Requests     int64                       `json:"requests"`
+	Samples      int                         `json:"samples"`
+	Channels     []balanceMonitorChannelView `json:"channels,omitempty"`
+}
+
+type balanceMonitorSiteView struct {
+	Id          int                                  `json:"id"`
+	Name        string                               `json:"name"`
+	BaseUrl     string                               `json:"base_url"`
+	Kind        string                               `json:"kind"`
+	Unit        string                               `json:"unit"`
+	Remark      string                               `json:"remark,omitempty"`
+	Enabled     bool                                 `json:"enabled"`
+	UserId      int                                  `json:"user_id"`
+	HasToken    bool                                 `json:"has_token"`
+	HasCookie   bool                                 `json:"has_cookie"`
+	ChannelIds  []int                                `json:"channel_ids"`
+	CreatedTime int64                                `json:"created_time"`
+	UpdatedTime int64                                `json:"updated_time"`
+	Latest      *balanceMonitorSnapshotView          `json:"latest,omitempty"`
+	Windows     map[string]*balanceMonitorWindowView `json:"windows"`
+}
+
+type balanceMonitorStateView struct {
+	Currency       string                    `json:"currency"`
+	ExchangeRate   float64                   `json:"exchange_rate"`
+	QuotaPerUnit   float64                   `json:"quota_per_unit"`
+	SampleInterval int                       `json:"sample_interval"`
+	UpdatedAt      int64                     `json:"updated_at"`
+	Totals         balanceMonitorTotalsView  `json:"totals"`
+	Sites          []*balanceMonitorSiteView `json:"sites"`
+}
+
+type balanceMonitorTotalsView struct {
+	BalanceCny   float64 `json:"balance_cny"`
+	RevenueCny   float64 `json:"revenue_cny"`
+	CostCny      float64 `json:"cost_cny"`
+	ProfitCny    float64 `json:"profit_cny"`
+	TopUpCny     float64 `json:"topup_cny"`
+	Sites        int     `json:"sites"`
+	Online       int     `json:"online"`
+	CoveredHours float64 `json:"covered_hours"`
+}
+
+type balanceMonitorSiteRequest struct {
+	Name             string `json:"name"`
+	BaseUrl          string `json:"base_url"`
+	Kind             string `json:"kind"`
+	Unit             string `json:"unit"`
+	AccessToken      string `json:"access_token"`
+	Cookie           string `json:"cookie"`
+	UserId           int    `json:"user_id"`
+	ChannelIds       []int  `json:"channel_ids"`
+	Enabled          *bool  `json:"enabled"`
+	Remark           string `json:"remark"`
+	ClearCredentials bool   `json:"clear_credentials"`
+}
+
+func balanceMonitorSnapshotToView(snapshot *model.BalanceMonitorSnapshot) *balanceMonitorSnapshotView {
+	if snapshot == nil {
+		return nil
+	}
+	return &balanceMonitorSnapshotView{
+		Ts:        snapshot.Ts,
+		Ok:        snapshot.Ok,
+		Balance:   snapshot.Balance,
+		Currency:  snapshot.Currency,
+		LatencyMs: snapshot.LatencyMs,
+		Error:     snapshot.Error,
+	}
+}
+
+// balanceMonitorBuildWindow 计算一个时间窗口内的收入、上游成本与毛利。
+// 收入来自绑定渠道的净消费（type=2 消费减去 type=6 退款），成本来自
+// 上游余额的下降；两者都只统计真实有采样覆盖的时间段。
+func balanceMonitorBuildWindow(site *model.BalanceMonitorSite, channelIds []int, hours float64, now int64, withChannels bool) *balanceMonitorWindowView {
+	view := &balanceMonitorWindowView{Hours: hours}
+	if len(channelIds) == 0 {
+		view.Reason = "no_channels"
+		return view
+	}
+	since := now - int64(hours*3600)
+	spend, err := model.GetBalanceMonitorSpend(site.Id, since)
+	if err != nil {
+		view.Reason = "load_failed"
+		return view
+	}
+	view.Samples = spend.Samples
+	if spend.Samples < 2 {
+		view.Reason = "not_enough_samples"
+		return view
+	}
+	if now-spend.LastTs > int64(balanceMonitorFreshSeconds) {
+		view.Reason = "stale_sample"
+		return view
+	}
+	if spend.Covered < balanceMonitorMinCoveredSeconds {
+		view.Reason = "insufficient_coverage"
+		return view
+	}
+
+	// 收入只统计成本实际覆盖的时间段，避免采样空档里的消费只有收入没有成本。
+	quotaByChannel, err := model.SumBalanceMonitorChannelQuota(channelIds, spend.Ranges)
+	if err != nil {
+		view.Reason = "load_failed"
+		return view
+	}
+
+	quotaPerUnit := common.QuotaPerUnit
+	if quotaPerUnit <= 0 {
+		quotaPerUnit = 500000
+	}
+	rate := balanceMonitorCNYRate()
+	var netQuota int64
+	var requests int64
+	for _, quota := range quotaByChannel {
+		netQuota += quota.Quota
+		requests += quota.Requests
+	}
+	revenue := float64(netQuota) / quotaPerUnit * rate
+	cost := spend.Spend
+
+	view.Available = true
+	view.RevenueCny = balanceMonitorRound(revenue)
+	view.CostCny = balanceMonitorRound(cost)
+	view.ProfitCny = balanceMonitorRound(revenue - cost)
+	view.TopUpCny = balanceMonitorRound(spend.TopUp)
+	view.Requests = requests
+	view.CoveredHours = balanceMonitorRound(float64(spend.Covered) / 3600)
+	view.Full = view.CoveredHours >= hours*0.9
+	if revenue > 0 {
+		view.Margin = balanceMonitorRound((revenue - cost) / revenue)
+	}
+
+	if withChannels {
+		view.Channels = balanceMonitorBuildChannels(channelIds, quotaByChannel, quotaPerUnit, rate)
+	}
+	return view
+}
+
+func balanceMonitorBuildChannels(channelIds []int, quotaByChannel map[int]model.BalanceMonitorChannelQuota, quotaPerUnit, rate float64) []balanceMonitorChannelView {
+	channels, err := model.GetChannelsByIds(channelIds)
+	channelMap := make(map[int]*model.Channel, len(channels))
+	if err == nil {
+		for _, channel := range channels {
+			channelMap[channel.Id] = channel
+		}
+	}
+	out := make([]balanceMonitorChannelView, 0, len(channelIds))
+	for _, id := range channelIds {
+		item := balanceMonitorChannelView{ChannelId: id}
+		if channel, ok := channelMap[id]; ok {
+			item.Name = channel.Name
+			item.Type = channel.Type
+			item.Status = channel.Status
+		}
+		if quota, ok := quotaByChannel[id]; ok {
+			item.Quota = quota.Quota
+			item.Requests = quota.Requests
+			item.Revenue = balanceMonitorRound(float64(quota.Quota) / quotaPerUnit * rate)
+		}
+		out = append(out, item)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Revenue != out[j].Revenue {
+			return out[i].Revenue > out[j].Revenue
+		}
+		return out[i].ChannelId < out[j].ChannelId
+	})
+	return out
+}
+
+func balanceMonitorBuildSiteView(site *model.BalanceMonitorSite, latest *model.BalanceMonitorSnapshot, now int64, windowHours []float64) *balanceMonitorSiteView {
+	view := &balanceMonitorSiteView{
+		Id:          site.Id,
+		Name:        site.Name,
+		BaseUrl:     site.BaseUrl,
+		Kind:        site.Kind,
+		Unit:        site.Unit,
+		Remark:      site.Remark,
+		Enabled:     site.Enabled,
+		UserId:      site.UserId,
+		HasToken:    site.AccessToken != "",
+		HasCookie:   site.Cookie != "",
+		ChannelIds:  site.GetChannelIds(),
+		CreatedTime: site.CreatedTime,
+		UpdatedTime: site.UpdatedTime,
+		Latest:      balanceMonitorSnapshotToView(latest),
+		Windows:     make(map[string]*balanceMonitorWindowView, len(windowHours)),
+	}
+	for _, hours := range windowHours {
+		key := balanceMonitorWindowKey(hours)
+		view.Windows[key] = balanceMonitorBuildWindow(site, view.ChannelIds, hours, now, false)
+	}
+	return view
+}
+
+func balanceMonitorWindowKey(hours float64) string {
+	switch hours {
+	case 24:
+		return "24h"
+	case 24 * 7:
+		return "7d"
+	case 24 * 30:
+		return "30d"
+	default:
+		return strconv.FormatFloat(hours, 'f', -1, 64) + "h"
+	}
+}
+
+// GetBalanceMonitorState 返回总览：每个上游的最新余额与 24 小时毛利。
+func GetBalanceMonitorState(c *gin.Context) {
+	sites, err := model.GetBalanceMonitorSites()
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	now := common.GetTimestamp()
+	ids := make([]int, 0, len(sites))
+	for _, site := range sites {
+		ids = append(ids, site.Id)
+	}
+	latestMap, err := model.GetBalanceMonitorLatestSnapshots(ids)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	state := balanceMonitorStateView{
+		Currency:       "CNY",
+		ExchangeRate:   balanceMonitorCNYRate(),
+		QuotaPerUnit:   common.QuotaPerUnit,
+		SampleInterval: model.BalanceMonitorSampleIntervalSeconds,
+		UpdatedAt:      now,
+		Sites:          make([]*balanceMonitorSiteView, 0, len(sites)),
+	}
+	for _, site := range sites {
+		view := balanceMonitorBuildSiteView(site, latestMap[site.Id], now, []float64{24})
+		if latest := view.Latest; site.Enabled && latest != nil && latest.Ok && now-latest.Ts <= int64(balanceMonitorFreshSeconds) {
+			state.Totals.Online++
+			state.Totals.BalanceCny += latest.Balance
+		}
+		if window, ok := view.Windows["24h"]; ok && window.Available {
+			state.Totals.RevenueCny += window.RevenueCny
+			state.Totals.CostCny += window.CostCny
+			state.Totals.ProfitCny += window.ProfitCny
+			state.Totals.TopUpCny += window.TopUpCny
+			if window.CoveredHours > state.Totals.CoveredHours {
+				state.Totals.CoveredHours = window.CoveredHours
+			}
+		}
+		state.Sites = append(state.Sites, view)
+	}
+	state.Totals.Sites = len(sites)
+	state.Totals.BalanceCny = balanceMonitorRound(state.Totals.BalanceCny)
+	state.Totals.RevenueCny = balanceMonitorRound(state.Totals.RevenueCny)
+	state.Totals.CostCny = balanceMonitorRound(state.Totals.CostCny)
+	state.Totals.ProfitCny = balanceMonitorRound(state.Totals.ProfitCny)
+	state.Totals.TopUpCny = balanceMonitorRound(state.Totals.TopUpCny)
+	common.ApiSuccess(c, state)
+}
+
+// GetBalanceMonitorSiteDetail 返回单个上游的采样历史与多窗口毛利。
+func GetBalanceMonitorSiteDetail(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		common.ApiErrorMsg(c, "无效的上游 ID")
+		return
+	}
+	site, err := model.GetBalanceMonitorSiteById(id)
+	if err != nil {
+		common.ApiErrorMsg(c, "上游不存在")
+		return
+	}
+	hours := balanceMonitorDefaultWindowHours
+	if raw := c.Query("hours"); raw != "" {
+		if parsed, parseErr := strconv.Atoi(raw); parseErr == nil && parsed > 0 {
+			hours = min(parsed, balanceMonitorMaxWindowHours)
+		}
+	}
+	now := common.GetTimestamp()
+	snapshots, err := model.GetBalanceMonitorSnapshots(site.Id, now-int64(hours)*3600)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	latestMap, err := model.GetBalanceMonitorLatestSnapshots([]int{site.Id})
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	view := balanceMonitorBuildSiteView(site, latestMap[site.Id], now, nil)
+	for _, windowHours := range []float64{24, 24 * 7, 24 * 30} {
+		key := balanceMonitorWindowKey(windowHours)
+		view.Windows[key] = balanceMonitorBuildWindow(site, view.ChannelIds, windowHours, now, true)
+	}
+	history := make([]*balanceMonitorSnapshotView, 0, len(snapshots))
+	for _, snapshot := range snapshots {
+		history = append(history, balanceMonitorSnapshotToView(snapshot))
+	}
+	common.ApiSuccess(c, gin.H{
+		"site":            view,
+		"history":         history,
+		"hours":           hours,
+		"currency":        "CNY",
+		"exchange_rate":   balanceMonitorCNYRate(),
+		"quota_per_unit":  common.QuotaPerUnit,
+		"sample_interval": model.BalanceMonitorSampleIntervalSeconds,
+	})
+}
+
+// balanceMonitorParseCredential 支持两种粘贴格式：
+//  1. 书签生成的 JSON：{"access_token":"...","cookie":"...","user_id":123}
+//  2. 裸令牌，直接作为 access_token 使用。
+func balanceMonitorParseCredential(raw string) (token, cookie string, userId int, err error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", "", 0, nil
+	}
+	if strings.HasPrefix(raw, "{") {
+		var payload struct {
+			AccessToken string `json:"access_token"`
+			Token       string `json:"token"`
+			Cookie      string `json:"cookie"`
+			UserId      int    `json:"user_id"`
+			UserIdSnake int    `json:"userId"`
+		}
+		if err := common.UnmarshalJsonStr(raw, &payload); err != nil {
+			return "", "", 0, errors.New("粘贴的 JSON 无法解析")
+		}
+		token = payload.AccessToken
+		if token == "" {
+			token = payload.Token
+		}
+		cookie = payload.Cookie
+		userId = payload.UserId
+		if userId == 0 {
+			userId = payload.UserIdSnake
+		}
+		if token == "" && cookie == "" {
+			return "", "", 0, errors.New("粘贴的 JSON 里没有 token 或 cookie")
+		}
+		return token, cookie, userId, nil
+	}
+	return raw, "", 0, nil
+}
+
+func balanceMonitorValidateSiteRequest(req *balanceMonitorSiteRequest) error {
+	req.Name = strings.TrimSpace(req.Name)
+	req.BaseUrl = strings.TrimRight(strings.TrimSpace(req.BaseUrl), "/")
+	req.Kind = strings.ToLower(strings.TrimSpace(req.Kind))
+	req.Unit = strings.ToLower(strings.TrimSpace(req.Unit))
+	if req.Name == "" {
+		return errors.New("请填写名称")
+	}
+	if len([]rune(req.Name)) > 64 {
+		return errors.New("名称最多 64 个字符")
+	}
+	if req.BaseUrl == "" {
+		return errors.New("请填写上游地址")
+	}
+	parsed, err := url.Parse(req.BaseUrl)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return errors.New("上游地址必须是完整的 http(s) URL")
+	}
+	req.BaseUrl = strings.TrimRight(parsed.String(), "/")
+	switch req.Kind {
+	case model.BalanceMonitorKindSub2API, model.BalanceMonitorKindNewAPI, model.BalanceMonitorKindOneAPI, model.BalanceMonitorKindGeneric:
+	case "":
+		req.Kind = model.BalanceMonitorKindGeneric
+	default:
+		return errors.New("不支持的上游类型")
+	}
+	switch req.Unit {
+	case "cny", "usd":
+	case "":
+		req.Unit = "cny"
+	default:
+		return errors.New("金额单位只能是 CNY 或 USD")
+	}
+	return nil
+}
+
+func balanceMonitorFilterChannelIds(ids []int) []int {
+	if len(ids) == 0 {
+		return []int{}
+	}
+	unique := make(map[int]struct{}, len(ids))
+	cleaned := make([]int, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := unique[id]; ok {
+			continue
+		}
+		unique[id] = struct{}{}
+		cleaned = append(cleaned, id)
+	}
+	if len(cleaned) == 0 {
+		return []int{}
+	}
+	channels, err := model.GetChannelsByIds(cleaned)
+	if err != nil {
+		return cleaned
+	}
+	exists := make(map[int]struct{}, len(channels))
+	for _, channel := range channels {
+		exists[channel.Id] = struct{}{}
+	}
+	out := make([]int, 0, len(cleaned))
+	for _, id := range cleaned {
+		if _, ok := exists[id]; ok {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func CreateBalanceMonitorSite(c *gin.Context) {
+	var req balanceMonitorSiteRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ApiErrorMsg(c, "请求体格式不正确")
+		return
+	}
+	if err := balanceMonitorValidateSiteRequest(&req); err != nil {
+		common.ApiErrorMsg(c, err.Error())
+		return
+	}
+	token, cookie, userId, err := balanceMonitorParseCredential(req.AccessToken)
+	if err != nil {
+		common.ApiErrorMsg(c, err.Error())
+		return
+	}
+	if req.Cookie != "" {
+		cookie = req.Cookie
+	}
+	if req.UserId > 0 {
+		userId = req.UserId
+	}
+	if token == "" && cookie == "" {
+		common.ApiErrorMsg(c, "请粘贴上游登录令牌或 Cookie")
+		return
+	}
+	duplicated, err := model.IsBalanceMonitorSiteNameDuplicated(0, req.Name)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if duplicated {
+		common.ApiErrorMsg(c, "已有同名上游")
+		return
+	}
+	site := &model.BalanceMonitorSite{
+		Name:        req.Name,
+		BaseUrl:     req.BaseUrl,
+		Kind:        req.Kind,
+		Unit:        req.Unit,
+		AccessToken: token,
+		Cookie:      cookie,
+		UserId:      userId,
+		Remark:      strings.TrimSpace(req.Remark),
+		Enabled:     true,
+	}
+	if req.Enabled != nil {
+		site.Enabled = *req.Enabled
+	}
+	if err := site.SetChannelIds(balanceMonitorFilterChannelIds(req.ChannelIds)); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if err := site.Insert(); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	recordManageAudit(c, "balance_monitor.site.create", map[string]any{"site_id": site.Id, "name": site.Name})
+	common.ApiSuccess(c, balanceMonitorBuildSiteView(site, nil, common.GetTimestamp(), []float64{24}))
+}
+
+func UpdateBalanceMonitorSite(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		common.ApiErrorMsg(c, "无效的上游 ID")
+		return
+	}
+	site, err := model.GetBalanceMonitorSiteById(id)
+	if err != nil {
+		common.ApiErrorMsg(c, "上游不存在")
+		return
+	}
+	var req balanceMonitorSiteRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ApiErrorMsg(c, "请求体格式不正确")
+		return
+	}
+	if err := balanceMonitorValidateSiteRequest(&req); err != nil {
+		common.ApiErrorMsg(c, err.Error())
+		return
+	}
+	duplicated, err := model.IsBalanceMonitorSiteNameDuplicated(site.Id, req.Name)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if duplicated {
+		common.ApiErrorMsg(c, "已有同名上游")
+		return
+	}
+	site.Name = req.Name
+	site.BaseUrl = req.BaseUrl
+	site.Kind = req.Kind
+	site.Unit = req.Unit
+	site.Remark = strings.TrimSpace(req.Remark)
+	if req.Enabled != nil {
+		site.Enabled = *req.Enabled
+	}
+	if req.ClearCredentials {
+		site.AccessToken = ""
+		site.Cookie = ""
+		site.UserId = 0
+	} else {
+		if token, cookie, userId, parseErr := balanceMonitorParseCredential(req.AccessToken); parseErr != nil {
+			common.ApiErrorMsg(c, parseErr.Error())
+			return
+		} else {
+			// 只覆盖本次粘贴里出现的凭据；只粘贴令牌时保留已保存的 Cookie，
+			// 否则 new-api 上游失去自动刷新能力。整体清空请用 clear_credentials。
+			if token != "" {
+				site.AccessToken = token
+			}
+			if cookie != "" {
+				site.Cookie = cookie
+			}
+			if userId > 0 {
+				site.UserId = userId
+			}
+		}
+		if req.Cookie != "" {
+			site.Cookie = req.Cookie
+		}
+		if req.UserId > 0 {
+			site.UserId = req.UserId
+		}
+	}
+	if err := site.SetChannelIds(balanceMonitorFilterChannelIds(req.ChannelIds)); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if err := site.Update(); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	recordManageAudit(c, "balance_monitor.site.update", map[string]any{"site_id": site.Id, "name": site.Name})
+	common.ApiSuccess(c, balanceMonitorBuildSiteView(site, nil, common.GetTimestamp(), []float64{24}))
+}
+
+func DeleteBalanceMonitorSite(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		common.ApiErrorMsg(c, "无效的上游 ID")
+		return
+	}
+	site, err := model.GetBalanceMonitorSiteById(id)
+	if err != nil {
+		common.ApiErrorMsg(c, "上游不存在")
+		return
+	}
+	if err := model.DeleteBalanceMonitorSiteById(id); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	recordManageAudit(c, "balance_monitor.site.delete", map[string]any{"site_id": id, "name": site.Name})
+	common.ApiSuccess(c, gin.H{"id": id})
+}
+
+// RefreshBalanceMonitor 立即采样：带 site_id 时只采样该上游，否则全量采样。
+func RefreshBalanceMonitor(c *gin.Context) {
+	var req struct {
+		SiteId int `json:"site_id"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	if req.SiteId > 0 {
+		site, err := model.GetBalanceMonitorSiteById(req.SiteId)
+		if err != nil {
+			common.ApiErrorMsg(c, "上游不存在")
+			return
+		}
+		snapshot := balanceMonitorSampleSite(c.Request.Context(), site)
+		common.ApiSuccess(c, gin.H{
+			"site_id":  site.Id,
+			"snapshot": balanceMonitorSnapshotToView(snapshot),
+		})
+		return
+	}
+	summary, err := balanceMonitorSampleAll(c.Request.Context())
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, summary)
+}
+
+// GetBalanceMonitorChannels 返回可绑定到上游的本站渠道列表（含已绑定的）。
+func GetBalanceMonitorChannels(c *gin.Context) {
+	channels, err := model.GetAllChannels(0, 0, true, true)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	type channelOption struct {
+		Id     int    `json:"id"`
+		Name   string `json:"name"`
+		Type   int    `json:"type"`
+		Status int    `json:"status"`
+		Group  string `json:"group"`
+	}
+	options := make([]channelOption, 0, len(channels))
+	for _, channel := range channels {
+		options = append(options, channelOption{
+			Id:     channel.Id,
+			Name:   channel.Name,
+			Type:   channel.Type,
+			Status: channel.Status,
+			Group:  channel.Group,
+		})
+	}
+	sort.SliceStable(options, func(i, j int) bool { return options[i].Id < options[j].Id })
+	common.ApiSuccess(c, options)
+}
