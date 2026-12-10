@@ -87,7 +87,8 @@ type Check struct {
 	Evidence []*Exchange     `json:"evidence,omitempty"`
 
 	group    string
-	scoreCap int // the most the whole run can score with this result
+	scoreCap int  // the most the whole run can score with this result
+	relayed  bool // a warning about what a relay changed, which proves nothing of the backend
 }
 
 // Item is one condition of a check. Its name is a web console message key;

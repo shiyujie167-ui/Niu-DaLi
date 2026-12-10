@@ -124,7 +124,8 @@ func (r *run) checkParams(ctx context.Context, check *Check) {
 		return
 	}
 	check.expect("stop_reason", stop.reply.StopReason == "stop_sequence", StatusFail, "stop_sequence", stop.reply.StopReason)
-	check.expect("stop_sequence", stop.reply.StopSequence == "delta", StatusFail, "delta", stop.reply.StopSequence)
+	// Relays that rebuild the reply often lose the matched sequence and nothing else.
+	check.expect("stop_sequence", stop.reply.StopSequence == "delta", r.tolerance(), "delta", stop.reply.StopSequence)
 	check.expect("Text ends before the stop sequence", !strings.Contains(stop.reply.text(), "delta"), StatusFail, "alpha bravo charlie", stop.reply.text())
 	check.expect("Invalid role is refused", invalid.Status == http.StatusBadRequest, StatusFail, "HTTP 400", invalid.outcome())
 	check.expect("Error format", invalid.errorType() == "invalid_request_error", StatusWarn, "invalid_request_error", invalid.errorType())

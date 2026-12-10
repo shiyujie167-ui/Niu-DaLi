@@ -212,7 +212,10 @@ export interface QualityReport {
   level: Level
   score: number
   coverage: number
+  /** Add up to 100 less the score. */
   deductions: { id: CheckId; points: number }[]
+  /** Each domain out of 100, which the caps of the whole run do not limit. */
+  domains?: { id: DomainId; score: number; coverage: number }[]
   verdicts: {
     injection: CheckStatus
     signature: CheckStatus

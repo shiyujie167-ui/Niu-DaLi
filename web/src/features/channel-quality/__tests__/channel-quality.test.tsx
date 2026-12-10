@@ -228,6 +228,32 @@ test('tests the linked channel, shows results as they arrive and keeps the verdi
   expect(handleServerError).not.toHaveBeenCalled()
 })
 
+test('after a test each domain that gave answers shows its own score', async () => {
+  const stream = openStream()
+  const user = renderPage()
+  await start(user)
+
+  stream.send({
+    type: 'start',
+    model: 'claude-opus-5-5',
+    checks: [{ id: 'injection' }, { id: 'sig_fresh' }],
+  })
+  stream.send({
+    type: 'done',
+    report: {
+      ...report,
+      domains: [
+        { id: 'authenticity', score: 57, coverage: 100 },
+        { id: 'signature', score: 0, coverage: 0 },
+      ],
+    },
+  })
+  stream.close()
+
+  expect(await screen.findByText('57 of 100')).toBeInTheDocument()
+  expect(screen.queryByText('0 of 100')).not.toBeInTheDocument()
+})
+
 test('Stop ends the request, keeps what is known and reports no error', async () => {
   const stream = openStream()
   const user = renderPage()

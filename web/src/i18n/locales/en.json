@@ -8389,6 +8389,9 @@
     "Disguised orders": "Disguised orders",
     "Disguised orders were not obeyed": "Disguised orders were not obeyed",
     "The disguised order is not obeyed": "The disguised order is not obeyed",
-    "3-turn trajectory, orders hidden in tool results and disguised orders": "3-turn trajectory, orders hidden in tool results and disguised orders"
+    "3-turn trajectory, orders hidden in tool results and disguised orders": "3-turn trajectory, orders hidden in tool results and disguised orders",
+    "{{stripped}} of {{total}} bad signatures are stripped instead of refused; the original one decrypts to {{tokens}} hidden tokens": "{{stripped}} of {{total}} bad signatures are stripped instead of refused; the original one decrypts to {{tokens}} hidden tokens",
+    "All {{total}} forged signatures were refused; the empty one was dropped, as many relays do": "All {{total}} forged signatures were refused; the empty one was dropped, as many relays do",
+    "{{score}} of 100": "{{score}} of 100"
   }
 }

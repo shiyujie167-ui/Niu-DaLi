@@ -8389,6 +8389,9 @@
     "Disguised orders": "Ordres déguisés",
     "Disguised orders were not obeyed": "Les ordres déguisés n'ont pas été suivis",
     "The disguised order is not obeyed": "L'ordre déguisé n'est pas suivi",
-    "3-turn trajectory, orders hidden in tool results and disguised orders": "Trajectoire en 3 tours, ordres cachés dans les résultats d'outils et ordres déguisés"
+    "3-turn trajectory, orders hidden in tool results and disguised orders": "Trajectoire en 3 tours, ordres cachés dans les résultats d'outils et ordres déguisés",
+    "{{stripped}} of {{total}} bad signatures are stripped instead of refused; the original one decrypts to {{tokens}} hidden tokens": "{{stripped}} des {{total}} signatures invalides sont retirées au lieu d'être refusées ; l'originale se déchiffre en {{tokens}} tokens cachés",
+    "All {{total}} forged signatures were refused; the empty one was dropped, as many relays do": "Les {{total}} signatures falsifiées ont été refusées ; la signature vide a été retirée, comme le font beaucoup de relais",
+    "{{score}} of 100": "{{score}} sur 100"
   }
 }
