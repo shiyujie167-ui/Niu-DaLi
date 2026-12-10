@@ -1338,7 +1338,7 @@
     "Claude authenticity test": "Claude 真偽テスト",
     "Enter your key and start the test": "キーを入力してテストを開始してください",
     "Is it really Claude? Test any address and key in a few minutes.": "本当に Claude ですか？アドレスとキーを入力すれば、数分で確認できます。",
-    "Public page at /claude-check. This server sends the test requests of its visitors.": "/claude-check の公開ページです。訪問者のテストリクエストはこのサーバーから送信されます。",
+    "Public test at /channel-quality, shared as a direct link and not shown in the header. This server sends the test requests of its visitors.": "/channel-quality の公開テストです。直接リンクで共有し、ヘッダーには表示しません。訪問者のテストリクエストはこのサーバーから送信されます。",
     "Public tests are off until the SSRF protection of this site blocks private addresses": "このサイトの SSRF 保護がプライベートアドレスをブロックするまで、公開テストは利用できません",
     "Require login to run tests": "テストの実行にログインを必須にする",
     "The server of this site sends the test requests, which use the balance of your key. Your key is not saved.": "テストリクエストはこのサイトのサーバーから送信され、キーの残高を消費します。キーは保存されません。",

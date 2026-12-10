@@ -1338,7 +1338,7 @@
     "Claude authenticity test": "Claude authenticity test",
     "Enter your key and start the test": "Enter your key and start the test",
     "Is it really Claude? Test any address and key in a few minutes.": "Is it really Claude? Test any address and key in a few minutes.",
-    "Public page at /claude-check. This server sends the test requests of its visitors.": "Public page at /claude-check. This server sends the test requests of its visitors.",
+    "Public test at /channel-quality, shared as a direct link and not shown in the header. This server sends the test requests of its visitors.": "Public test at /channel-quality, shared as a direct link and not shown in the header. This server sends the test requests of its visitors.",
     "Public tests are off until the SSRF protection of this site blocks private addresses": "Public tests are off until the SSRF protection of this site blocks private addresses",
     "Require login to run tests": "Require login to run tests",
     "The server of this site sends the test requests, which use the balance of your key. Your key is not saved.": "The server of this site sends the test requests, which use the balance of your key. Your key is not saved.",

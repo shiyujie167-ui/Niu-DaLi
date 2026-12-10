@@ -1338,7 +1338,7 @@
     "Claude authenticity test": "Проверка подлинности Claude",
     "Enter your key and start the test": "Введите ключ и начните проверку",
     "Is it really Claude? Test any address and key in a few minutes.": "Это действительно Claude? Проверьте любой адрес и ключ за несколько минут.",
-    "Public page at /claude-check. This server sends the test requests of its visitors.": "Общедоступная страница /claude-check. Запросы проверки посетителей отправляет этот сервер.",
+    "Public test at /channel-quality, shared as a direct link and not shown in the header. This server sends the test requests of its visitors.": "Общедоступная проверка /channel-quality: открывается по прямой ссылке и не показывается в шапке. Запросы проверки посетителей отправляет этот сервер.",
     "Public tests are off until the SSRF protection of this site blocks private addresses": "Публичные проверки отключены, пока защита от SSRF на этом сайте не блокирует частные адреса",
     "Require login to run tests": "Требовать вход для запуска проверок",
     "The server of this site sends the test requests, which use the balance of your key. Your key is not saved.": "Запросы проверки отправляет сервер этого сайта, они расходуют баланс вашего ключа. Ключ не сохраняется.",

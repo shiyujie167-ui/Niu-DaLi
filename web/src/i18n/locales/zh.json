@@ -1338,7 +1338,7 @@
     "Claude authenticity test": "Claude 真伪检测",
     "Enter your key and start the test": "填好密钥，开始检测",
     "Is it really Claude? Test any address and key in a few minutes.": "是不是真的 Claude？填上接口地址和密钥，几分钟出结果。",
-    "Public page at /claude-check. This server sends the test requests of its visitors.": "公开页面，地址是 /claude-check。访客的检测请求由本站服务器发出。",
+    "Public test at /channel-quality, shared as a direct link and not shown in the header. This server sends the test requests of its visitors.": "公开检测页，地址是 /channel-quality，只通过链接分享，不在顶部导航显示。访客的检测请求由本站服务器发出。",
     "Public tests are off until the SSRF protection of this site blocks private addresses": "本站的 SSRF 防护没有拦截内网地址，公开检测暂不可用",
     "Require login to run tests": "登录后才能检测",
     "The server of this site sends the test requests, which use the balance of your key. Your key is not saved.": "检测请求由本站服务器发出，会消耗这个密钥的余额。密钥不会保存。",

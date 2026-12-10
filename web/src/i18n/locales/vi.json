@@ -1338,7 +1338,7 @@
     "Claude authenticity test": "Kiểm tra Claude thật giả",
     "Enter your key and start the test": "Nhập khóa của bạn và bắt đầu kiểm tra",
     "Is it really Claude? Test any address and key in a few minutes.": "Có thật là Claude không? Kiểm tra bất kỳ địa chỉ và khóa nào trong vài phút.",
-    "Public page at /claude-check. This server sends the test requests of its visitors.": "Trang công khai tại /claude-check. Máy chủ này gửi các yêu cầu kiểm tra của khách truy cập.",
+    "Public test at /channel-quality, shared as a direct link and not shown in the header. This server sends the test requests of its visitors.": "Kiểm tra công khai tại /channel-quality, chia sẻ bằng liên kết trực tiếp và không hiện trên thanh tiêu đề. Máy chủ này gửi các yêu cầu kiểm tra của khách truy cập.",
     "Public tests are off until the SSRF protection of this site blocks private addresses": "Kiểm tra công khai bị tắt cho đến khi tính năng chống SSRF của trang này chặn địa chỉ riêng",
     "Require login to run tests": "Yêu cầu đăng nhập để chạy kiểm tra",
     "The server of this site sends the test requests, which use the balance of your key. Your key is not saved.": "Máy chủ của trang này gửi các yêu cầu kiểm tra và dùng số dư của khóa. Khóa của bạn không được lưu.",

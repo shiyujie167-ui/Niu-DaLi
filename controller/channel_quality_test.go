@@ -7,11 +7,15 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // Anyone may call the public test, so it must turn down whatever would reach or
@@ -89,4 +93,61 @@ func TestVisitorTestsEndWithTheRequest(t *testing.T) {
 
 	ends[0]()
 	assert.NotNil(t, beginVisitorTest("198.51.100.7"))
+}
+
+// Every test is kept to calibrate the scoring, without the key it was run with,
+// even where the upstream quotes that key back.
+func TestQualityTestIsSavedWithoutItsKey(t *testing.T) {
+	const key = "sk-visitor-secret-000333"
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.QualityTestRun{}))
+	previousDB, original := model.DB, *system_setting.GetFetchSetting()
+	model.DB = db
+	*system_setting.GetFetchSetting() = system_setting.FetchSetting{EnableSSRFProtection: false}
+	t.Cleanup(func() {
+		model.DB = previousDB
+		*system_setting.GetFetchSetting() = original
+	})
+	service.InitHttpClient()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key ` + req.Header.Get("X-Api-Key") + `"}}`))
+	}))
+	t.Cleanup(upstream.Close)
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/quality/endpoint", strings.NewReader(`{"base_url":"`+upstream.URL+`","key":"`+key+`","models":["claude-opus-5-5"]}`))
+	c.Set("id", 9)
+
+	TestCustomEndpointQuality(c)
+
+	assert.NotContains(t, recorder.Body.String(), key)
+	var runs []model.QualityTestRun
+	require.NoError(t, db.Find(&runs).Error)
+	require.Len(t, runs, 1)
+	run := runs[0]
+	assert.Equal(t, model.QualityTestSourceEndpoint, run.Source)
+	assert.Equal(t, 9, run.UserId)
+	assert.Equal(t, upstream.URL+"/v1/messages", run.Endpoint)
+	assert.Equal(t, "claude-opus-5-5", run.Model)
+	assert.Equal(t, "unreachable", run.Level)
+	assert.Positive(t, run.CreatedAt)
+	assert.NotContains(t, string(run.Result), key)
+	var result struct {
+		Plan   []string `json:"plan"`
+		Checks []struct {
+			ID       string `json:"id"`
+			Evidence []any  `json:"evidence"`
+		} `json:"checks"`
+		Report struct {
+			Level string `json:"level"`
+		} `json:"report"`
+	}
+	require.NoError(t, common.UnmarshalJsonStr(string(run.Result), &result))
+	assert.Equal(t, "unreachable", result.Report.Level)
+	assert.NotEmpty(t, result.Plan)
+	require.NotEmpty(t, result.Checks)
+	assert.Contains(t, string(run.Result), "invalid x-api-key", "the evidence of the reply is kept")
 }

@@ -18,22 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
-import { ClaudeCheck } from '@/features/channel-quality/claude-check'
-import { getModuleAccessForGuard } from '@/lib/nav-modules'
-import { useAuthStore } from '@/stores/auth-store'
-
+// The public test moved to /channel-quality; links shared earlier still work.
 export const Route = createFileRoute('/claude-check/')({
-  beforeLoad: async ({ context, location }) => {
-    const access = await getModuleAccessForGuard(
-      context.queryClient,
-      'claudeCheck'
-    )
-    if (!access.enabled) {
-      throw redirect({ to: '/' })
-    }
-    if (access.requireAuth && !useAuthStore.getState().auth.user) {
-      throw redirect({ to: '/sign-in', search: { redirect: location.href } })
-    }
+  beforeLoad: () => {
+    throw redirect({ to: '/channel-quality', search: {}, replace: true })
   },
-  component: ClaudeCheck,
 })

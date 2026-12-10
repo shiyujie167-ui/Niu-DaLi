@@ -223,7 +223,7 @@ export function HeaderNavigationSection({
       requireAuthDependsOn: 'claudeCheckEnabled',
       title: t('Claude authenticity test'),
       description: t(
-        'Public page at /claude-check. This server sends the test requests of its visitors.'
+        'Public test at /channel-quality, shared as a direct link and not shown in the header. This server sends the test requests of its visitors.'
       ),
       requireAuthTitle: t('Require login to run tests'),
       requireAuthDescription: t(

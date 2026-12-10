@@ -30,7 +30,7 @@ import { useLaunchForm } from './hooks/use-launch-form'
 import { useQualityTest } from './hooks/use-quality-test'
 import { useRecentTests } from './hooks/use-recent-tests'
 
-const route = getRouteApi('/_authenticated/channel-quality/')
+const route = getRouteApi('/channel-quality/')
 
 export function ChannelQuality() {
   const { t } = useTranslation()
