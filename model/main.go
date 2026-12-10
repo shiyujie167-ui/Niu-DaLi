@@ -364,6 +364,8 @@ func migrateDB() error {
 		&Model{},
 		&Vendor{},
 		&PrefillGroup{},
+		&BalanceMonitorSite{},
+		&BalanceMonitorSnapshot{},
 		&Setup{},
 		&TwoFA{},
 		&TwoFABackupCode{},

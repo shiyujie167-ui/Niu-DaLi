@@ -35,6 +35,7 @@ import { Route as PricingIndexRouteImport } from './routes/pricing/index'
 import { Route as RankingsIndexRouteImport } from './routes/rankings/index'
 import { Route as SetupIndexRouteImport } from './routes/setup/index'
 import { Route as authUserResetRouteImport } from './routes/(auth)/user/reset'
+import { Route as AuthenticatedBalanceMonitorIndexRouteImport } from './routes/_authenticated/balance-monitor/index'
 import { Route as AuthenticatedChannelQualityIndexRouteImport } from './routes/_authenticated/channel-quality/index'
 import { Route as AuthenticatedChannelsIndexRouteImport } from './routes/_authenticated/channels/index'
 import { Route as AuthenticatedChatChatIdRouteImport } from './routes/_authenticated/chat/$chatId'
@@ -207,6 +208,12 @@ const authUserResetRoute = authUserResetRouteImport.update({
   path: '/user/reset',
   getParentRoute: () => authRouteRoute,
 } as any)
+const AuthenticatedBalanceMonitorIndexRoute =
+  AuthenticatedBalanceMonitorIndexRouteImport.update({
+    id: '/balance-monitor/',
+    path: '/balance-monitor/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedChannelQualityIndexRoute =
   AuthenticatedChannelQualityIndexRouteImport.update({
     id: '/channel-quality/',
@@ -487,6 +494,7 @@ export interface FileRoutesByFullPath {
   '/models/$section': typeof AuthenticatedModelsSectionRoute
   '/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
   '/usage-logs/audit': typeof AuthenticatedUsageLogsAuditRoute
+  '/balance-monitor/': typeof AuthenticatedBalanceMonitorIndexRoute
   '/channel-quality/': typeof AuthenticatedChannelQualityIndexRoute
   '/channels/': typeof AuthenticatedChannelsIndexRoute
   '/dashboard/': typeof AuthenticatedDashboardIndexRoute
@@ -554,6 +562,7 @@ export interface FileRoutesByTo {
   '/models/$section': typeof AuthenticatedModelsSectionRoute
   '/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
   '/usage-logs/audit': typeof AuthenticatedUsageLogsAuditRoute
+  '/balance-monitor': typeof AuthenticatedBalanceMonitorIndexRoute
   '/channel-quality': typeof AuthenticatedChannelQualityIndexRoute
   '/channels': typeof AuthenticatedChannelsIndexRoute
   '/dashboard': typeof AuthenticatedDashboardIndexRoute
@@ -625,6 +634,7 @@ export interface FileRoutesById {
   '/_authenticated/models/$section': typeof AuthenticatedModelsSectionRoute
   '/_authenticated/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
   '/_authenticated/usage-logs/audit': typeof AuthenticatedUsageLogsAuditRoute
+  '/_authenticated/balance-monitor/': typeof AuthenticatedBalanceMonitorIndexRoute
   '/_authenticated/channel-quality/': typeof AuthenticatedChannelQualityIndexRoute
   '/_authenticated/channels/': typeof AuthenticatedChannelsIndexRoute
   '/_authenticated/dashboard/': typeof AuthenticatedDashboardIndexRoute
@@ -695,6 +705,7 @@ export interface FileRouteTypes {
     | '/models/$section'
     | '/usage-logs/$section'
     | '/usage-logs/audit'
+    | '/balance-monitor/'
     | '/channel-quality/'
     | '/channels/'
     | '/dashboard/'
@@ -762,6 +773,7 @@ export interface FileRouteTypes {
     | '/models/$section'
     | '/usage-logs/$section'
     | '/usage-logs/audit'
+    | '/balance-monitor'
     | '/channel-quality'
     | '/channels'
     | '/dashboard'
@@ -832,6 +844,7 @@ export interface FileRouteTypes {
     | '/_authenticated/models/$section'
     | '/_authenticated/usage-logs/$section'
     | '/_authenticated/usage-logs/audit'
+    | '/_authenticated/balance-monitor/'
     | '/_authenticated/channel-quality/'
     | '/_authenticated/channels/'
     | '/_authenticated/dashboard/'
@@ -1073,6 +1086,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/user/reset'
       preLoaderRoute: typeof authUserResetRouteImport
       parentRoute: typeof authRouteRoute
+    }
+    '/_authenticated/balance-monitor/': {
+      id: '/_authenticated/balance-monitor/'
+      path: '/balance-monitor'
+      fullPath: '/balance-monitor/'
+      preLoaderRoute: typeof AuthenticatedBalanceMonitorIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/channel-quality/': {
       id: '/_authenticated/channel-quality/'
@@ -1469,6 +1489,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedModelsSectionRoute: typeof AuthenticatedModelsSectionRoute
   AuthenticatedUsageLogsSectionRoute: typeof AuthenticatedUsageLogsSectionRoute
   AuthenticatedUsageLogsAuditRoute: typeof AuthenticatedUsageLogsAuditRoute
+  AuthenticatedBalanceMonitorIndexRoute: typeof AuthenticatedBalanceMonitorIndexRoute
   AuthenticatedChannelQualityIndexRoute: typeof AuthenticatedChannelQualityIndexRoute
   AuthenticatedChannelsIndexRoute: typeof AuthenticatedChannelsIndexRoute
   AuthenticatedDashboardIndexRoute: typeof AuthenticatedDashboardIndexRoute
@@ -1499,6 +1520,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedModelsSectionRoute: AuthenticatedModelsSectionRoute,
   AuthenticatedUsageLogsSectionRoute: AuthenticatedUsageLogsSectionRoute,
   AuthenticatedUsageLogsAuditRoute: AuthenticatedUsageLogsAuditRoute,
+  AuthenticatedBalanceMonitorIndexRoute: AuthenticatedBalanceMonitorIndexRoute,
   AuthenticatedChannelQualityIndexRoute: AuthenticatedChannelQualityIndexRoute,
   AuthenticatedChannelsIndexRoute: AuthenticatedChannelsIndexRoute,
   AuthenticatedDashboardIndexRoute: AuthenticatedDashboardIndexRoute,

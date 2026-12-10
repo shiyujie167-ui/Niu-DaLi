@@ -1,0 +1,280 @@
+package model
+
+import (
+	"encoding/json"
+
+	"github.com/QuantumNous/new-api/common"
+
+	"gorm.io/gorm"
+)
+
+// 上游余额监控：记录上游站点凭据、按周期采样其账户余额，并结合本站渠道
+// 用量估算每个上游的毛利。仅管理员可见。
+const (
+	BalanceMonitorKindSub2API = "sub2api"
+	BalanceMonitorKindNewAPI  = "newapi"
+	BalanceMonitorKindOneAPI  = "oneapi"
+	BalanceMonitorKindGeneric = "generic"
+
+	// BalanceMonitorSampleIntervalSeconds 是默认采样间隔，同时也是判断
+	// "采样是否仍然新鲜" 的基准。
+	BalanceMonitorSampleIntervalSeconds = 300
+	// BalanceMonitorMaxGapSeconds 超过这个间隔的两个采样点之间不计算消耗，
+	// 避免服务长时间停摆后把一次大额变动误记到某个窗口里。
+	BalanceMonitorMaxGapSeconds = 3 * 60 * 60
+)
+
+// BalanceMonitorSite 是一条上游余额监控配置。AccessToken / Cookie 只用于
+// 服务端采样，不会通过 API 返回给前端。
+type BalanceMonitorSite struct {
+	Id      int    `json:"id"`
+	Name    string `json:"name" gorm:"size:64;not null;index"`
+	BaseUrl string `json:"base_url" gorm:"size:255;not null"`
+	Kind    string `json:"kind" gorm:"size:16;not null"`
+	// Unit 表示上游余额的计价单位：cny（直接就是人民币）或 usd（按汇率换算）。
+	// new-api 系上游始终按 quota / quota_per_unit × 汇率 计算，此字段只影响
+	// sub2api / generic 这类直接返回金额的适配器。
+	Unit        string `json:"unit" gorm:"size:8;not null"`
+	AccessToken string `json:"-" gorm:"type:text"`
+	Cookie      string `json:"-" gorm:"type:text"`
+	// UserId 是 new-api 系上游的 New-Api-User 头，缺失时部分分支会拒绝请求。
+	UserId int `json:"user_id" gorm:"bigint"`
+	// ChannelIds 保存本站绑定给该上游的渠道 ID（JSON 数组），用于按渠道
+	// 汇总收入。以 JSON 保存以便三种数据库行为一致。
+	ChannelIds  JSONValue      `json:"-" gorm:"type:json"`
+	Enabled     bool           `json:"enabled"`
+	Remark      string         `json:"remark,omitempty" gorm:"type:varchar(255)"`
+	CreatedTime int64          `json:"created_time" gorm:"bigint"`
+	UpdatedTime int64          `json:"updated_time" gorm:"bigint"`
+	DeletedAt   gorm.DeletedAt `json:"-" gorm:"index"`
+}
+
+// BalanceMonitorSnapshot 是一次采样结果。失败采样也会记录（Ok=false），
+// 便于前端展示上游不可用/凭据失效。
+type BalanceMonitorSnapshot struct {
+	Id        int64   `json:"id" gorm:"primaryKey"`
+	SiteId    int     `json:"site_id" gorm:"index:idx_balance_monitor_snapshot_site_ts,priority:1"`
+	Ts        int64   `json:"ts" gorm:"bigint;index:idx_balance_monitor_snapshot_site_ts,priority:2"`
+	Ok        bool    `json:"ok"`
+	Balance   float64 `json:"balance"`
+	Currency  string  `json:"currency" gorm:"size:8"`
+	LatencyMs int     `json:"latency_ms"`
+	Error     string  `json:"error,omitempty" gorm:"type:text"`
+}
+
+// BalanceMonitorSpend 是窗口内按相邻采样点余额变化估算出的消耗。
+// TopUp 记录余额上升的合计（充值、赠额），不计入成本。
+type BalanceMonitorSpend struct {
+	Spend   float64 `json:"spend"`
+	TopUp   float64 `json:"topup"`
+	Samples int     `json:"samples"`
+	FirstTs int64   `json:"first_ts"`
+	LastTs  int64   `json:"last_ts"`
+	// Covered 是真正参与计算的相邻区间总秒数（间隔过大的区间被跳过）。
+	Covered int64 `json:"covered"`
+}
+
+// HasEnabledBalanceMonitorSites 判断是否需要运行采样任务。
+func HasEnabledBalanceMonitorSites() bool {
+	var count int64
+	err := DB.Model(&BalanceMonitorSite{}).Where("enabled = ?", true).Count(&count).Error
+	return err == nil && count > 0
+}
+
+func GetBalanceMonitorSites() ([]*BalanceMonitorSite, error) {
+	var sites []*BalanceMonitorSite
+	err := DB.Order("id ASC").Find(&sites).Error
+	return sites, err
+}
+
+func GetBalanceMonitorSiteById(id int) (*BalanceMonitorSite, error) {
+	var site BalanceMonitorSite
+	if err := DB.First(&site, id).Error; err != nil {
+		return nil, err
+	}
+	return &site, nil
+}
+
+func (s *BalanceMonitorSite) GetChannelIds() []int {
+	if len(s.ChannelIds) == 0 {
+		return nil
+	}
+	var ids []int
+	if err := json.Unmarshal(s.ChannelIds, &ids); err != nil {
+		return nil
+	}
+	out := make([]int, 0, len(ids))
+	seen := make(map[int]struct{}, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+func (s *BalanceMonitorSite) SetChannelIds(ids []int) error {
+	if ids == nil {
+		ids = []int{}
+	}
+	b, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	s.ChannelIds = JSONValue(b)
+	return nil
+}
+
+func IsBalanceMonitorSiteNameDuplicated(id int, name string) (bool, error) {
+	var count int64
+	err := DB.Model(&BalanceMonitorSite{}).Where("name = ? AND id <> ?", name, id).Count(&count).Error
+	return count > 0, err
+}
+
+func (s *BalanceMonitorSite) Insert() error {
+	now := common.GetTimestamp()
+	s.CreatedTime = now
+	s.UpdatedTime = now
+	return DB.Create(s).Error
+}
+
+func (s *BalanceMonitorSite) Update() error {
+	s.UpdatedTime = common.GetTimestamp()
+	return DB.Save(s).Error
+}
+
+func DeleteBalanceMonitorSiteById(id int) error {
+	if err := DB.Delete(&BalanceMonitorSite{}, id).Error; err != nil {
+		return err
+	}
+	return DB.Where("site_id = ?", id).Delete(&BalanceMonitorSnapshot{}).Error
+}
+
+func InsertBalanceMonitorSnapshot(s *BalanceMonitorSnapshot) error {
+	return DB.Create(s).Error
+}
+
+// GetBalanceMonitorLatestSnapshots 返回每个站点最近一次采样（含失败采样）。
+func GetBalanceMonitorLatestSnapshots(siteIds []int) (map[int]*BalanceMonitorSnapshot, error) {
+	out := make(map[int]*BalanceMonitorSnapshot, len(siteIds))
+	for _, id := range siteIds {
+		var snap BalanceMonitorSnapshot
+		err := DB.Where("site_id = ?", id).Order("ts DESC").First(&snap).Error
+		if err != nil {
+			if err == gorm.ErrRecordNotFound {
+				continue
+			}
+			return nil, err
+		}
+		out[id] = &snap
+	}
+	return out, nil
+}
+
+// GetBalanceMonitorSnapshots 返回给定时间之后、按时间升序的采样点。
+func GetBalanceMonitorSnapshots(siteId int, sinceTs int64) ([]*BalanceMonitorSnapshot, error) {
+	var snaps []*BalanceMonitorSnapshot
+	err := DB.Where("site_id = ? AND ts >= ?", siteId, sinceTs).Order("ts ASC").Find(&snaps).Error
+	return snaps, err
+}
+
+// GetBalanceMonitorFirstOkTs 返回最早一次带余额的成功采样时间；没有则返回 0。
+func GetBalanceMonitorFirstOkTs(siteId int) (int64, error) {
+	var first *int64
+	err := DB.Model(&BalanceMonitorSnapshot{}).
+		Where("site_id = ? AND ok = ?", siteId, true).
+		Select("MIN(ts)").
+		Scan(&first).Error
+	if err != nil || first == nil {
+		return 0, err
+	}
+	return *first, nil
+}
+
+// GetBalanceMonitorSpend 按相邻采样点余额下降估算上游成本。
+func GetBalanceMonitorSpend(siteId int, sinceTs int64) (*BalanceMonitorSpend, error) {
+	snaps, err := GetBalanceMonitorSnapshots(siteId, sinceTs)
+	if err != nil {
+		return nil, err
+	}
+	spend := &BalanceMonitorSpend{}
+	var prevTs int64
+	var prevBal float64
+	hasPrev := false
+	for _, snap := range snaps {
+		if !snap.Ok {
+			continue
+		}
+		spend.Samples++
+		if !hasPrev {
+			prevTs, prevBal, hasPrev = snap.Ts, snap.Balance, true
+			spend.FirstTs = snap.Ts
+			continue
+		}
+		gap := snap.Ts - prevTs
+		if gap > 0 && gap <= BalanceMonitorMaxGapSeconds {
+			delta := prevBal - snap.Balance
+			if delta > 0 {
+				spend.Spend += delta
+			} else {
+				spend.TopUp -= delta
+			}
+			spend.Covered += gap
+		}
+		prevTs, prevBal = snap.Ts, snap.Balance
+	}
+	spend.LastTs = prevTs
+	return spend, nil
+}
+
+// BalanceMonitorChannelQuota 是按渠道汇总的净消费额度。
+type BalanceMonitorChannelQuota struct {
+	ChannelId int   `json:"channel_id"`
+	Quota     int64 `json:"quota"`
+	Requests  int64 `json:"requests"`
+}
+
+// SumBalanceMonitorChannelQuota 汇总绑定渠道在给定时间之后的净消费额度
+// （消费 type=2 减去退款 type=6）与消费请求数。日志可能存放在独立的 LOG_DB（含
+// ClickHouse），因此统一走 LOG_DB 而不是主库。
+func SumBalanceMonitorChannelQuota(channelIds []int, sinceTs int64) (map[int]BalanceMonitorChannelQuota, error) {
+	out := make(map[int]BalanceMonitorChannelQuota, len(channelIds))
+	if len(channelIds) == 0 {
+		return out, nil
+	}
+	const chunkSize = 200
+	for start := 0; start < len(channelIds); start += chunkSize {
+		end := min(start+chunkSize, len(channelIds))
+		chunk := channelIds[start:end]
+		var rows []BalanceMonitorChannelQuota
+		err := LOG_DB.Table("logs").
+			Select("channel_id, COALESCE(SUM(CASE WHEN type = ? THEN quota ELSE -quota END), 0) AS quota, COALESCE(SUM(CASE WHEN type = ? THEN 1 ELSE 0 END), 0) AS requests", LogTypeConsume, LogTypeConsume).
+			Where("type IN ?", []int{LogTypeConsume, LogTypeRefund}).
+			Where("channel_id IN ?", chunk).
+			Where("created_at >= ?", sinceTs).
+			Group("channel_id").
+			Scan(&rows).Error
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			item := out[row.ChannelId]
+			item.ChannelId = row.ChannelId
+			item.Quota += row.Quota
+			item.Requests += row.Requests
+			out[row.ChannelId] = item
+		}
+	}
+	return out, nil
+}
+
+// DeleteBalanceMonitorSnapshotsBefore 清理过期采样，避免表无限增长。
+func DeleteBalanceMonitorSnapshotsBefore(ts int64) (int64, error) {
+	result := DB.Where("ts < ?", ts).Delete(&BalanceMonitorSnapshot{})
+	return result.RowsAffected, result.Error
+}

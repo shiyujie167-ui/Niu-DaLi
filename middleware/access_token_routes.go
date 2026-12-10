@@ -263,6 +263,15 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"PUT /api/prefill_group/":       accessTokenScopeRule("group:write"),
 	"DELETE /api/prefill_group/:id": accessTokenScopeRule("group:write"),
 
+	// router/api-router.go: /api/balance-monitor (admin only, billing data)
+	"GET /api/balance-monitor/":             accessTokenScopeRule("billing:read"),
+	"GET /api/balance-monitor/channels":     accessTokenScopeRule("billing:read"),
+	"GET /api/balance-monitor/sites/:id":    accessTokenScopeRule("billing:read"),
+	"POST /api/balance-monitor/refresh":     accessTokenScopeRule("billing:write"),
+	"POST /api/balance-monitor/sites":       accessTokenScopeRule("billing:write"),
+	"PUT /api/balance-monitor/sites/:id":    accessTokenScopeRule("billing:write"),
+	"DELETE /api/balance-monitor/sites/:id": accessTokenScopeRule("billing:write"),
+
 	// router/api-router.go: /api/mj, /api/task
 	"GET /api/mj/self":                 accessTokenScopeRule("usage:read"),
 	"GET /api/mj/":                     accessTokenScopeRule("log:read"),

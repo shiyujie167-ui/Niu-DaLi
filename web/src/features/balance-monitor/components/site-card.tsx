@@ -1,0 +1,196 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { ChartLine, Link2, Pencil, Trash2 } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { formatLocalCurrencyAmount } from '@/lib/currency'
+import { formatTimestampRelative } from '@/lib/format'
+import { toIntlLocale } from '@/i18n/languages'
+import { cn } from '@/lib/utils'
+
+import {
+  balanceMonitorKindLabel,
+  balanceMonitorWindowReason,
+  formatCoveredHours,
+} from '../lib'
+import type { BalanceMonitorSite } from '../types'
+
+const STALE_AFTER_SECONDS = 15 * 60
+
+export function SiteCard(props: {
+  site: BalanceMonitorSite
+  onOpenDetail: () => void
+  onEdit: () => void
+  onBindChannels: () => void
+  onDelete: () => void
+}) {
+  const { i18n, t } = useTranslation()
+  const site = props.site
+  const latest = site.latest
+  const window24 = site.windows['24h']
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const stale =
+    latest?.ok === true &&
+    Date.now() / 1000 - latest.ts > STALE_AFTER_SECONDS
+  const online = latest?.ok === true && !stale
+  const profitPositive = (window24?.profit_cny ?? 0) >= 0
+  let statusDotClass = 'bg-muted-foreground/30'
+  if (online) statusDotClass = 'bg-success'
+  else if (latest?.ok) statusDotClass = 'bg-warning'
+  else if (latest) statusDotClass = 'bg-destructive'
+
+  return (
+    <div className='bg-card flex flex-col overflow-hidden rounded-xl border shadow-xs'>
+      <div className='flex items-start justify-between gap-2 p-4 pb-3'>
+        <div className='min-w-0'>
+          <div className='flex min-w-0 items-center gap-1.5'>
+            <span
+              className={cn(
+                'size-2 shrink-0 rounded-full',
+                statusDotClass
+              )}
+            />
+            <span className='truncate text-sm font-semibold'>{site.name}</span>
+            <Badge variant='outline' className='shrink-0'>
+              {balanceMonitorKindLabel(site.kind)}
+            </Badge>
+            {!site.enabled && (
+              <Badge variant='secondary' className='shrink-0'>
+                {t('Disabled')}
+              </Badge>
+            )}
+          </div>
+          <a
+            href={site.base_url}
+            target='_blank'
+            rel='noreferrer'
+            className='text-muted-foreground hover:text-foreground mt-1 block truncate text-xs'
+          >
+            {site.base_url}
+          </a>
+        </div>
+        <span className='text-muted-foreground shrink-0 text-xs'>
+          {latest ? formatTimestampRelative(latest.ts, 'seconds', locale) : '-'}
+        </span>
+      </div>
+
+      <div className='px-4 pb-3'>
+        <div className='text-2xl font-semibold tracking-tight tabular-nums'>
+          {latest?.ok ? formatLocalCurrencyAmount(latest.balance) : '—'}
+        </div>
+        <div className='text-muted-foreground mt-0.5 text-xs'>
+          {t('Upstream balance')}
+        </div>
+        {latest && !latest.ok ? (
+          <p
+            className='text-destructive mt-2 line-clamp-2 text-xs'
+            title={latest.error}
+          >
+            {latest.error || t('Sampling failed')}
+          </p>
+        ) : null}
+      </div>
+
+      {window24?.available ? (
+        <>
+          <div className='grid grid-cols-3 divide-x border-t'>
+            <SiteStat
+              label={t('Revenue')}
+              value={formatLocalCurrencyAmount(window24.revenue_cny)}
+            />
+            <SiteStat
+              label={t('Cost')}
+              value={formatLocalCurrencyAmount(window24.cost_cny)}
+            />
+            <SiteStat
+              label={t('Profit')}
+              value={formatLocalCurrencyAmount(window24.profit_cny)}
+              tone={profitPositive ? 'success' : 'danger'}
+            />
+          </div>
+          <div className='text-muted-foreground flex items-center justify-between border-t px-4 py-2 text-[11px]'>
+            <span>{formatCoveredHours(window24.covered_hours, 24, t)}</span>
+            <span>
+              {t('{{count}} requests', { count: window24.requests })}
+            </span>
+          </div>
+        </>
+      ) : (
+        <div className='text-muted-foreground border-t px-4 py-3 text-xs'>
+          {balanceMonitorWindowReason(window24?.reason, t)}
+        </div>
+      )}
+
+      <div className='mt-auto flex items-center justify-between gap-1 border-t p-2'>
+        <Button variant='ghost' size='sm' onClick={props.onOpenDetail}>
+          <ChartLine />
+          {t('Details')}
+        </Button>
+        <div className='flex items-center'>
+          <Button variant='ghost' size='sm' onClick={props.onBindChannels}>
+            <Link2 />
+            {t('Channels')} ({site.channel_ids.length})
+          </Button>
+          <Button
+            variant='ghost'
+            size='icon-sm'
+            aria-label={t('Edit')}
+            onClick={props.onEdit}
+          >
+            <Pencil />
+          </Button>
+          <Button
+            variant='ghost'
+            size='icon-sm'
+            className='text-destructive hover:text-destructive'
+            aria-label={t('Delete')}
+            onClick={props.onDelete}
+          >
+            <Trash2 />
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function SiteStat(props: {
+  label: string
+  value: string
+  tone?: 'success' | 'danger'
+}) {
+  return (
+    <div className='px-2 py-2.5 text-center'>
+      <div
+        className={cn(
+          'text-sm font-medium tabular-nums',
+          props.tone === 'success' && 'text-success',
+          props.tone === 'danger' && 'text-destructive'
+        )}
+      >
+        {props.value}
+      </div>
+      <div className='text-muted-foreground mt-0.5 text-[11px]'>
+        {props.label}
+      </div>
+    </div>
+  )
+}

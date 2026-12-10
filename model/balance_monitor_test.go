@@ -1,0 +1,148 @@
+package model
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
+)
+
+// TestBalanceMonitorSpendDatabaseMatrix 验证余额监控的建表、JSON 渠道绑定和
+// 按采样点估算消耗的查询在 SQLite / MySQL / PostgreSQL 上的行为一致。
+func TestBalanceMonitorSpendDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var driver gorm.Dialector
+			switch dialect {
+			case "sqlite":
+				driver = sqlite.Open(filepath.Join(t.TempDir(), "balance-monitor.db"))
+			case "mysql":
+				dsn := os.Getenv("TEST_MYSQL_DSN")
+				if dsn == "" {
+					t.Skip("TEST_MYSQL_DSN is not configured")
+				}
+				driver = mysql.Open(dsn)
+			case "postgres":
+				dsn := os.Getenv("TEST_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("TEST_POSTGRES_DSN is not configured")
+				}
+				driver = postgres.Open(dsn)
+			}
+			prefix := fmt.Sprintf("bm_%s_", dialect)
+			db, err := gorm.Open(driver, &gorm.Config{
+				NamingStrategy: schema.NamingStrategy{TablePrefix: prefix},
+			})
+			require.NoError(t, err)
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			sqlDB.SetMaxOpenConns(1)
+			previousDB, previousLogDB := DB, LOG_DB
+			DB, LOG_DB = db, db
+			t.Cleanup(func() {
+				DB, LOG_DB = previousDB, previousLogDB
+				assert.NoError(t, sqlDB.Close())
+			})
+
+			require.NoError(t, db.Migrator().DropTable(&BalanceMonitorSnapshot{}, &BalanceMonitorSite{}))
+			require.NoError(t, db.AutoMigrate(&BalanceMonitorSite{}, &BalanceMonitorSnapshot{}))
+			// 第二次迁移必须无副作用，保证应用重启不会反复改表。
+			require.NoError(t, db.AutoMigrate(&BalanceMonitorSite{}, &BalanceMonitorSnapshot{}))
+
+			site := &BalanceMonitorSite{
+				Name:    "matrix-" + dialect,
+				BaseUrl: "https://upstream.example.com",
+				Kind:    BalanceMonitorKindNewAPI,
+				Unit:    "cny",
+				Enabled: true,
+			}
+			require.NoError(t, site.SetChannelIds([]int{7, 8, 7, 0}))
+			require.NoError(t, site.Insert())
+
+			reloaded, err := GetBalanceMonitorSiteById(site.Id)
+			require.NoError(t, err)
+			assert.Equal(t, []int{7, 8}, reloaded.GetChannelIds(), "channel ids must round-trip through the JSON column")
+
+			base := int64(1_700_000_000)
+			samples := []*BalanceMonitorSnapshot{
+				{SiteId: site.Id, Ts: base, Ok: true, Balance: 100},
+				{SiteId: site.Id, Ts: base + 300, Ok: true, Balance: 90},
+				{SiteId: site.Id, Ts: base + 600, Ok: false, Balance: 0},
+				{SiteId: site.Id, Ts: base + 900, Ok: true, Balance: 120},
+				{SiteId: site.Id, Ts: base + 900 + BalanceMonitorMaxGapSeconds + 1, Ok: true, Balance: 20},
+			}
+			for _, sample := range samples {
+				require.NoError(t, InsertBalanceMonitorSnapshot(sample))
+			}
+
+			spend, err := GetBalanceMonitorSpend(site.Id, base)
+			require.NoError(t, err)
+			assert.InDelta(t, 10, spend.Spend, 1e-9, "balance drop counts as spend")
+			assert.InDelta(t, 30, spend.TopUp, 1e-9, "balance rise counts as top-up, not cost")
+			assert.Equal(t, 4, spend.Samples)
+			assert.Equal(t, int64(900), spend.Covered, "failed samples are skipped and gaps beyond the limit are excluded")
+			assert.Equal(t, base, spend.FirstTs)
+			assert.Equal(t, samples[len(samples)-1].Ts, spend.LastTs)
+
+			require.NoError(t, DeleteBalanceMonitorSiteById(site.Id))
+			var snapshotCount int64
+			require.NoError(t, DB.Model(&BalanceMonitorSnapshot{}).Where("site_id = ?", site.Id).Count(&snapshotCount).Error)
+			assert.Zero(t, snapshotCount, "deleting a site removes its samples")
+			_, err = GetBalanceMonitorSiteById(site.Id)
+			assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		})
+	}
+}
+
+// TestSumBalanceMonitorChannelQuota 验证消费减退款、时间窗口和渠道过滤。
+func TestSumBalanceMonitorChannelQuota(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "balance-monitor-logs.db")), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	previousLogDB := LOG_DB
+	LOG_DB = db
+	t.Cleanup(func() {
+		LOG_DB = previousLogDB
+		assert.NoError(t, sqlDB.Close())
+	})
+
+	require.NoError(t, db.Exec("CREATE TABLE logs (id INTEGER PRIMARY KEY, channel_id INTEGER, type INTEGER, quota INTEGER, created_at INTEGER)").Error)
+	rows := []struct {
+		channelId int
+		logType   int
+		quota     int64
+		createdAt int64
+	}{
+		{7, LogTypeConsume, 100, 1000},
+		{7, LogTypeRefund, 30, 1100},
+		{7, LogTypeConsume, 50, 900},
+		{8, LogTypeConsume, 10, 1000},
+		{9, 5, 999, 1000},
+	}
+	for _, row := range rows {
+		require.NoError(t, db.Exec(
+			"INSERT INTO logs (channel_id, type, quota, created_at) VALUES (?, ?, ?, ?)",
+			row.channelId, row.logType, row.quota, row.createdAt,
+		).Error)
+	}
+
+	got, err := SumBalanceMonitorChannelQuota([]int{7, 8, 9}, 1000)
+	require.NoError(t, err)
+	assert.Len(t, got, 2)
+	assert.Equal(t, int64(70), got[7].Quota, "refunds are subtracted and rows before the window are ignored")
+	assert.Equal(t, int64(1), got[7].Requests)
+	assert.Equal(t, int64(10), got[8].Quota)
+	assert.Equal(t, int64(1), got[8].Requests)
+	_, ok := got[9]
+	assert.False(t, ok, "non consume/refund log types are ignored")
+}
