@@ -126,9 +126,12 @@ func dropEncryptedItems(body []byte) ([]byte, error) {
 
 // answerStreamedResponsesRejection turns a Responses stream that only rejects
 // the request into the 400 the rejection is. A Codex account pool answers with
-// 200, its own codex.* events and then an error event, which the relay would
-// log as a success without usage, out of reach of the repair above and of the
-// error logs. Frames before the first other event are held back.
+// 200, response.created and response.in_progress (or its own codex.* events),
+// and then an error or response.failed event, which the relay would log as a
+// success without usage, out of reach of the repair above and of the error
+// logs. Events before the first one that is neither such an opening event nor
+// a failure are held back. A stream that ends among them without a rejection
+// the relay recognizes is logged with its event types and error codes.
 func answerStreamedResponsesRejection(c *gin.Context, resp *http.Response) error {
 	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		return nil
@@ -140,13 +143,16 @@ func answerStreamedResponsesRejection(c *gin.Context, resp *http.Response) error
 
 	reader := bufio.NewReader(upstream)
 	var held bytes.Buffer
+	var seen []string
 frames:
 	for range maxHeldResponsesFrames {
-		var data []byte
+		var name, data []byte
 		for {
-			line, err := reader.ReadSlice('\n')
-			held.Write(line)
+			line, err := readHeldLine(reader, &held)
 			if err != nil {
+				if len(seen) > 0 {
+					logger.LogInfo(c, common.LogText("Responses stream ended before any output with no rejection the relay recognizes: %s", strings.Join(seen, ", ")))
+				}
 				break frames
 			}
 			idle.Reset(idleTimeout)
@@ -154,25 +160,31 @@ frames:
 				break
 			}
 			if value, ok := bytes.CutPrefix(line, []byte("data:")); ok {
-				data = bytes.TrimSpace(value)
+				data = bytes.Clone(bytes.TrimSpace(value))
+			} else if value, ok := bytes.CutPrefix(line, []byte("event:")); ok {
+				name = bytes.Clone(bytes.TrimSpace(value))
 			}
 		}
 		event := gjson.ParseBytes(data)
 		eventType := event.Get("type").String()
-		if eventType == "" || strings.HasPrefix(eventType, "codex.") {
+		if eventType == "" {
+			eventType = string(name)
+		}
+		rejection, failed := responsesStreamFailure(eventType, event)
+		code := rejection.Get("code").String()
+		if failed {
+			seen = append(seen, eventType+"("+code+")")
+		} else if eventType != "" {
+			seen = append(seen, eventType)
+		}
+		if isResponsesOpeningEvent(eventType) {
 			continue
 		}
-		if eventType != "error" {
+		if !failed {
 			break
 		}
-		// Account pools nest the upstream's error and its status; the
-		// Responses API itself puts code and message on the event.
-		rejection := event.Get("error")
-		if !rejection.IsObject() {
-			rejection = event
-		}
-		code := rejection.Get("code").String()
 		if rejection.Get("type").String() != "invalid_request_error" && event.Get("status").Int() != http.StatusBadRequest && code != invalidEncryptedContent {
+			logger.LogInfo(c, common.LogText("Responses stream failed before any output; passing it on: %s", strings.Join(seen, ", ")))
 			break
 		}
 		body, err := common.Marshal(struct {
@@ -195,4 +207,47 @@ frames:
 		io.Closer
 	}{io.MultiReader(&held, reader), upstream}
 	return nil
+}
+
+// readHeldLine reads one line of the stream into held and returns it. A line
+// can outgrow the reader's buffer: response.created repeats the request's
+// instructions, which run to tens of kilobytes for Codex.
+func readHeldLine(reader *bufio.Reader, held *bytes.Buffer) ([]byte, error) {
+	start := held.Len()
+	for {
+		part, err := reader.ReadSlice('\n')
+		held.Write(part)
+		if err != bufio.ErrBufferFull {
+			return held.Bytes()[start:], err
+		}
+	}
+}
+
+// isResponsesOpeningEvent reports whether a Responses stream event comes
+// before any output: the response's creation and progress, metadata, an
+// account pool's own codex.* events, and frames without a type. A frame's
+// type is the type of its data, or else the name of its SSE event.
+func isResponsesOpeningEvent(eventType string) bool {
+	switch eventType {
+	case "", "response.created", "response.in_progress", "response.metadata":
+		return true
+	}
+	return strings.HasPrefix(eventType, "codex.")
+}
+
+// responsesStreamFailure returns the error a Responses stream event fails the
+// response with. Account pools nest the upstream's error and its status in an
+// error event; the Responses API itself puts code and message on the error
+// event, or the error on the response of a response.failed event.
+func responsesStreamFailure(eventType string, event gjson.Result) (gjson.Result, bool) {
+	switch eventType {
+	case "error":
+		if rejection := event.Get("error"); rejection.IsObject() {
+			return rejection, true
+		}
+		return event, true
+	case "response.failed":
+		return event.Get("response.error"), true
+	}
+	return gjson.Result{}, false
 }
