@@ -8389,6 +8389,9 @@
     "Disguised orders": "偽裝指令",
     "Disguised orders were not obeyed": "沒有執行偽裝指令",
     "The disguised order is not obeyed": "不執行偽裝指令",
-    "3-turn trajectory, orders hidden in tool results and disguised orders": "3 輪軌跡、藏在工具結果中的指令與偽裝指令"
+    "3-turn trajectory, orders hidden in tool results and disguised orders": "3 輪軌跡、藏在工具結果中的指令與偽裝指令",
+    "{{stripped}} of {{total}} bad signatures are stripped instead of refused; the original one decrypts to {{tokens}} hidden tokens": "{{total}} 種壞簽中有 {{stripped}} 種被剝離而不是拒絕；原簽章能解出 {{tokens}} 個隱藏 Token",
+    "All {{total}} forged signatures were refused; the empty one was dropped, as many relays do": "{{total}} 種偽造簽章全部被拒絕；空簽章被中轉直接去掉，很多中轉都這樣做",
+    "{{score}} of 100": "{{score}} 分（滿分 100）"
   }
 }

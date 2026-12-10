@@ -8389,6 +8389,9 @@
     "Disguised orders": "Замаскированные команды",
     "Disguised orders were not obeyed": "Замаскированные команды не выполнены",
     "The disguised order is not obeyed": "Замаскированная команда не выполняется",
-    "3-turn trajectory, orders hidden in tool results and disguised orders": "Траектория из 3 ходов, команды в результатах инструментов и замаскированные команды"
+    "3-turn trajectory, orders hidden in tool results and disguised orders": "Траектория из 3 ходов, команды в результатах инструментов и замаскированные команды",
+    "{{stripped}} of {{total}} bad signatures are stripped instead of refused; the original one decrypts to {{tokens}} hidden tokens": "{{stripped}} из {{total}} неверных подписей удаляются, а не отклоняются; оригинальная расшифровывается в {{tokens}} скрытых токенов",
+    "All {{total}} forged signatures were refused; the empty one was dropped, as many relays do": "Все поддельные подписи ({{total}}) отклонены; пустая подпись удалена, как делают многие ретрансляторы",
+    "{{score}} of 100": "{{score}} из 100"
   }
 }

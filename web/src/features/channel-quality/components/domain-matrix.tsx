@@ -53,6 +53,9 @@ export function DomainMatrix(props: {
           const states = ids.map((id) => checkState(props.state, id))
           const counts = countStates(props.state, ids)
           const open = counts.pending + counts.running
+          const score = props.state.report?.domains?.find(
+            (item) => item.id === domain.id && item.coverage > 0
+          )
           return (
             <motion.div
               key={domain.id}
@@ -91,6 +94,14 @@ export function DomainMatrix(props: {
                     <h3 className='min-w-0 flex-1 truncate font-medium'>
                       {t(domain.labelKey)}
                     </h3>
+                    {score && (
+                      <span className='text-sm font-semibold tabular-nums'>
+                        <span aria-hidden='true'>{score.score}</span>
+                        <span className='sr-only'>
+                          {t('{{score}} of 100', { score: score.score })}
+                        </span>
+                      </span>
+                    )}
                     <span
                       className='flex gap-1'
                       role='img'

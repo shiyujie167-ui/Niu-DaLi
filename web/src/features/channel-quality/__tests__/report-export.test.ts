@@ -39,6 +39,10 @@ function options(anonymous: boolean): ReportOptions {
     score: 40,
     coverage: 90,
     deductions: [{ id: 'shell', points: 8 }],
+    domains: [
+      { id: 'authenticity', score: 57, coverage: 100 },
+      { id: 'protocol', score: 0, coverage: 0 },
+    ],
     verdicts: {
       injection: 'fail',
       signature: 'pass',
@@ -181,6 +185,14 @@ describe('HTML report', () => {
     expect(policy?.getAttribute('content')).toBe(
       "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
     )
+  })
+
+  test('heads a domain with its score only when its checks gave answers', () => {
+    const headings = [...page().querySelectorAll('h2')].map(
+      (heading) => heading.textContent
+    )
+    expect(headings).toContain('Authenticity and injection · 57 of 100')
+    expect(headings).toContain('Connection and protocol')
   })
 
   test('states what each signature and condition proved to be', () => {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"math/bits"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -33,6 +34,9 @@ type fakeUpstream struct {
 	hiddenPrompt    int      // input tokens added to every request
 	shell           string   // product named in the hidden prompt
 	stripsBad       bool     // drops thinking with a bad signature instead of refusing it
+	stripsEmpty     bool     // drops thinking with an empty signature and refuses other bad ones
+	acceptsFlipped  bool     // takes a signature one bit away from its own, as a backend that skips the check does
+	metadata        int      // bytes of readable fields that signatures carry outside the encrypted one
 	plainThinking   bool     // reads thinking as text and never checks its signature
 	reusesSignature bool     // signs everything with one signature
 	refusesOwn      bool     // refuses the signatures it issued
@@ -237,7 +241,15 @@ func (u *fakeUpstream) answer(w http.ResponseWriter, body map[string]any, countO
 				}
 				seen += writtenPattern.FindStringSubmatch(string(data))[1] + "\n" + readDigits(cells, 5)
 			case "thinking":
-				origin, valid := u.signed[block["signature"].(string)]
+				signature := block["signature"].(string)
+				origin, valid := u.signed[signature]
+				for issued, conversation := range u.signed {
+					// Only the encrypted field is authenticated.
+					sealed := sealedOf(signature)
+					if !valid && (u.metadata > 0 && len(sealed) > 0 && bytes.Equal(sealed, sealedOf(issued)) || u.acceptsFlipped && oneBitApart(issued, signature)) {
+						origin, valid = conversation, true
+					}
+				}
 				switch {
 				case u.plainThinking:
 					tokens += countTokens(block["thinking"].(string))
@@ -248,7 +260,7 @@ func (u *fakeUpstream) answer(w http.ResponseWriter, body map[string]any, countO
 					} else if origin != system+first {
 						transformations = append(transformations, map[string]any{"reason": "prefix_binding_mismatch"})
 					}
-				case !u.stripsBad:
+				case !u.stripsBad && !(u.stripsEmpty && signature == ""):
 					writeReply(w, http.StatusBadRequest, map[string]any{"type": "error", "error": map[string]any{"type": "invalid_request_error", "message": "messages.1.content.0: Invalid `signature` in `thinking` block"}})
 					return
 				}
@@ -427,10 +439,34 @@ func (u *fakeUpstream) sign(signer, conversation string) string {
 	}
 	message := append([]byte{0x0a, byte(len(header))}, header...)
 	message = append(append(message, 0x12, 12), nonce...)
+	if u.metadata > 0 {
+		message = append(append(message, 0x22, byte(u.metadata)), strings.Repeat("m", u.metadata)...)
+	}
 	message = append(append(message, 0x2a, 100), sealed...)
 	signature := base64.StdEncoding.EncodeToString(append(append([]byte{0x12, byte(len(message)&0x7f) | 0x80, byte(len(message) >> 7)}, message...), 0x18, 1))
 	u.signed[signature] = conversation
 	return signature
+}
+
+// sealedOf is the encrypted field of a signature, or nil.
+func sealedOf(signature string) []byte {
+	fields, ok := protobufFields(decodeBase64(signature), "", 0)
+	if !ok {
+		return nil
+	}
+	return sealedField(fields)
+}
+
+func oneBitApart(a, b string) bool {
+	x, y := decodeBase64(a), decodeBase64(b)
+	if len(x) != len(y) || len(x) == 0 {
+		return false
+	}
+	flipped := 0
+	for i := range x {
+		flipped += bits.OnesCount8(x[i] ^ y[i])
+	}
+	return flipped == 1
 }
 
 func solveBoxes(puzzle string) string {
@@ -524,17 +560,40 @@ func TestRunJudgesUpstream(t *testing.T) {
 			statuses: map[string]Status{"iq": StatusPass, "pelican": StatusPass},
 		},
 		{
+			// The backend still reads the original signature, so only the
+			// fidelity of the relay costs points.
 			name: "relay that strips bad signatures", upstream: &fakeUpstream{stripsBad: true}, options: everything,
-			level: LevelDoubtful, minScore: 85, maxScore: 85,
-			verdicts: Verdicts{Injection: StatusPass, Signature: StatusWarn, Authenticity: StatusWarn, Intelligence: StatusPass},
+			level: LevelGenuine, minScore: 95, maxScore: 97, verdicts: genuine,
 			statuses: map[string]Status{"sig_fresh": StatusPass, "sig_verify": StatusWarn},
 			states:   map[SignatureState]int{SignatureFresh: 5},
 		},
 		{
 			name: "relay that strips bad signatures, judged as official", upstream: &fakeUpstream{stripsBad: true}, options: official,
-			level: LevelDoubtful, minScore: 80, maxScore: 85,
+			level: LevelDoubtful, minScore: 86, maxScore: 91,
 			verdicts: Verdicts{Injection: StatusPass, Signature: StatusFail, Authenticity: StatusWarn, Intelligence: StatusPass},
 			statuses: map[string]Status{"sig_verify": StatusFail},
+		},
+		{
+			name: "relay that drops empty signatures", upstream: &fakeUpstream{stripsEmpty: true}, options: everything,
+			level: LevelGenuine, minScore: 100, maxScore: 100, verdicts: genuine,
+			statuses: map[string]Status{"sig_verify": StatusPass},
+		},
+		{
+			name: "relay that drops empty signatures, judged as official", upstream: &fakeUpstream{stripsEmpty: true}, options: official,
+			level: LevelDoubtful, minScore: 80, maxScore: 91,
+			statuses: map[string]Status{"sig_verify": StatusFail},
+			verdicts: Verdicts{Injection: StatusPass, Signature: StatusFail, Authenticity: StatusWarn, Intelligence: StatusPass},
+		},
+		{
+			name: "signatures with readable fields outside the encrypted one", upstream: &fakeUpstream{metadata: 120}, options: everything,
+			level: LevelGenuine, minScore: 100, maxScore: 100, verdicts: genuine,
+			statuses: map[string]Status{"sig_verify": StatusPass},
+		},
+		{
+			name: "backend that takes a flipped bit", upstream: &fakeUpstream{acceptsFlipped: true}, options: everything,
+			level: LevelDoubtful, minScore: 88, maxScore: 94,
+			verdicts: Verdicts{Injection: StatusPass, Signature: StatusFail, Authenticity: StatusWarn, Intelligence: StatusPass},
+			statuses: map[string]Status{"sig_fresh": StatusPass, "sig_verify": StatusFail},
 		},
 		{
 			name: "forged thinking", upstream: &fakeUpstream{plainThinking: true}, options: everything,
@@ -670,6 +729,14 @@ func TestRunJudgesUpstream(t *testing.T) {
 			assert.GreaterOrEqual(t, report.Score, tc.minScore, summaries)
 			assert.LessOrEqual(t, report.Score, tc.maxScore, summaries)
 			assert.Equal(t, tc.verdicts, report.Verdicts, summaries)
+			if report.Level != LevelUnreachable {
+				lost := 0
+				for _, deduction := range report.Deductions {
+					lost += deduction.Points
+				}
+				assert.Equal(t, 100-report.Score, lost, "deductions %v", report.Deductions)
+				assert.NotEmpty(t, report.Domains)
+			}
 			for id, status := range tc.statuses {
 				require.NotNil(t, r.checks[id], id)
 				assert.Equal(t, status, r.checks[id].Status, "%s\n%s", id, summaries)
