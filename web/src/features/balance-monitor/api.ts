@@ -27,6 +27,7 @@ import type {
   BalanceMonitorLoginResult,
   BalanceMonitorRefreshResult,
   BalanceMonitorSite,
+  BalanceMonitorSiteAlertPayload,
   BalanceMonitorSiteDetail,
   BalanceMonitorSitePayload,
   BalanceMonitorState,
@@ -81,6 +82,17 @@ export async function updateBalanceMonitorSite(
 ): Promise<BalanceMonitorSite> {
   const res = await api.put<ServerResponse<BalanceMonitorSite>>(
     `/api/balance-monitor/sites/${id}`,
+    payload
+  )
+  return requireServerSuccess(res.data).data
+}
+
+export async function updateBalanceMonitorSiteAlert(
+  id: number,
+  payload: BalanceMonitorSiteAlertPayload
+): Promise<BalanceMonitorSite> {
+  const res = await api.put<ServerResponse<BalanceMonitorSite>>(
+    `/api/balance-monitor/sites/${id}/alert`,
     payload
   )
   return requireServerSuccess(res.data).data

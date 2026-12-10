@@ -45,24 +45,29 @@ func TestBalanceMonitorCheckAlert(t *testing.T) {
 		common.OptionMapRWMutex.Unlock()
 	})
 
-	site := &model.BalanceMonitorSite{Name: "Upstream A", BaseUrl: "https://a.example.com", Kind: "newapi", Unit: "cny", AlertThreshold: 100, Enabled: true}
+	site := &model.BalanceMonitorSite{Name: "Upstream A", BaseUrl: "https://a.example.com", Kind: "newapi", Unit: "cny", AlertThreshold: 100, AlertRepeatMinutes: 60, Enabled: true}
 	require.NoError(t, site.Insert())
 	const start = int64(1_800_000_000)
+	const hour = int64(3600)
 	steps := []struct {
 		name          string
+		repeatMinutes int
 		balance       float64
 		at            int64
 		wantText      string
 		wantAlertedAt int64
 	}{
-		{"dropping below the threshold alerts at once", 80, start, "【余额报警】上游「Upstream A」余额 ¥80.00，低于报警阈值 ¥100.00", start},
-		{"staying below within six hours sends nothing", 60, start + 300, "", start},
-		{"staying below for six hours reminds again", 50, start + balanceMonitorAlertRepeatSeconds, "【余额报警】上游「Upstream A」余额 ¥50.00", start + balanceMonitorAlertRepeatSeconds},
-		{"recovering above the threshold sends a recovery notice", 500, start + balanceMonitorAlertRepeatSeconds + 300, "【余额恢复】上游「Upstream A」余额 ¥500.00", 0},
-		{"staying above the threshold sends nothing", 600, start + balanceMonitorAlertRepeatSeconds + 600, "", 0},
+		{"dropping below the threshold alerts at once", 60, 80, start, "【余额报警】上游「Upstream A」余额 ¥80.00，低于报警阈值 ¥100.00", start},
+		{"staying below within the reminder interval sends nothing", 60, 60, start + 300, "", start},
+		{"staying below for the reminder interval reminds again", 60, 50, start + hour, "【余额报警】上游「Upstream A」余额 ¥50.00", start + hour},
+		{"recovering above the threshold sends a recovery notice", 60, 500, start + hour + 300, "【余额恢复】上游「Upstream A」余额 ¥500.00", 0},
+		{"staying above the threshold sends nothing", 60, 600, start + hour + 600, "", 0},
+		{"with no reminder interval, dropping below still alerts once", 0, 70, start + 2*hour, "【余额报警】上游「Upstream A」余额 ¥70.00", start + 2*hour},
+		{"with no reminder interval, staying below a day later sends nothing", 0, 40, start + 26*hour, "", start + 2*hour},
 	}
 	for _, step := range steps {
 		before := len(messages)
+		site.AlertRepeatMinutes = step.repeatMinutes
 		balanceMonitorCheckAlert(t.Context(), site, step.balance, step.at)
 
 		stored, err := model.GetBalanceMonitorSiteById(site.Id)

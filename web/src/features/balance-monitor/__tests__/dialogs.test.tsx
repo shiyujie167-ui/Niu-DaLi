@@ -43,6 +43,7 @@ const site: BalanceMonitorSite = {
   has_token: true,
   has_cookie: false,
   alert_threshold: 0,
+  alert_repeat_minutes: 0,
   alerting: false,
   channel_ids: [],
   created_time: 1_700_000_000,
@@ -233,4 +234,31 @@ test('an upstream below its alert amount shows a Low balance badge', async () =>
   renderMonitor(stateWith([{ ...site, alert_threshold: 100, alerting: true }]))
 
   expect(await screen.findByText('Low balance')).toBeVisible()
+})
+
+test('the bell on an upstream card saves its own alert amount and reminder interval', async () => {
+  renderMonitor(stateWith([site]))
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true, message: '', data: site },
+  })
+
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Balance alert' })
+  )
+  const dialog = await screen.findByRole('dialog', { name: 'Balance alert' })
+  expect(
+    within(dialog).getByRole('combobox', {
+      name: 'Remind again while still low',
+    })
+  ).toHaveTextContent('Every 6 hours')
+  await userEvent.type(
+    within(dialog).getByLabelText('Alert when balance is below (CNY)'),
+    '150.5'
+  )
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+  expect(put).toHaveBeenCalledWith('/api/balance-monitor/sites/3/alert', {
+    alert_threshold: 150.5,
+    alert_repeat_minutes: 360,
+  })
 })

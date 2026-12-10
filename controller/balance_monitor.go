@@ -58,23 +58,24 @@ type balanceMonitorWindowView struct {
 }
 
 type balanceMonitorSiteView struct {
-	Id             int                                  `json:"id"`
-	Name           string                               `json:"name"`
-	BaseUrl        string                               `json:"base_url"`
-	Kind           string                               `json:"kind"`
-	Unit           string                               `json:"unit"`
-	Remark         string                               `json:"remark,omitempty"`
-	Enabled        bool                                 `json:"enabled"`
-	UserId         int                                  `json:"user_id"`
-	HasToken       bool                                 `json:"has_token"`
-	HasCookie      bool                                 `json:"has_cookie"`
-	AlertThreshold float64                              `json:"alert_threshold"`
-	Alerting       bool                                 `json:"alerting"`
-	ChannelIds     []int                                `json:"channel_ids"`
-	CreatedTime    int64                                `json:"created_time"`
-	UpdatedTime    int64                                `json:"updated_time"`
-	Latest         *balanceMonitorSnapshotView          `json:"latest,omitempty"`
-	Windows        map[string]*balanceMonitorWindowView `json:"windows"`
+	Id                 int                                  `json:"id"`
+	Name               string                               `json:"name"`
+	BaseUrl            string                               `json:"base_url"`
+	Kind               string                               `json:"kind"`
+	Unit               string                               `json:"unit"`
+	Remark             string                               `json:"remark,omitempty"`
+	Enabled            bool                                 `json:"enabled"`
+	UserId             int                                  `json:"user_id"`
+	HasToken           bool                                 `json:"has_token"`
+	HasCookie          bool                                 `json:"has_cookie"`
+	AlertThreshold     float64                              `json:"alert_threshold"`
+	AlertRepeatMinutes int                                  `json:"alert_repeat_minutes"`
+	Alerting           bool                                 `json:"alerting"`
+	ChannelIds         []int                                `json:"channel_ids"`
+	CreatedTime        int64                                `json:"created_time"`
+	UpdatedTime        int64                                `json:"updated_time"`
+	Latest             *balanceMonitorSnapshotView          `json:"latest,omitempty"`
+	Windows            map[string]*balanceMonitorWindowView `json:"windows"`
 }
 
 type balanceMonitorStateView struct {
@@ -99,18 +100,17 @@ type balanceMonitorTotalsView struct {
 }
 
 type balanceMonitorSiteRequest struct {
-	Name             string  `json:"name"`
-	BaseUrl          string  `json:"base_url"`
-	Kind             string  `json:"kind"`
-	Unit             string  `json:"unit"`
-	AccessToken      string  `json:"access_token"`
-	Cookie           string  `json:"cookie"`
-	UserId           int     `json:"user_id"`
-	ChannelIds       []int   `json:"channel_ids"`
-	Enabled          *bool   `json:"enabled"`
-	Remark           string  `json:"remark"`
-	AlertThreshold   float64 `json:"alert_threshold"`
-	ClearCredentials bool    `json:"clear_credentials"`
+	Name             string `json:"name"`
+	BaseUrl          string `json:"base_url"`
+	Kind             string `json:"kind"`
+	Unit             string `json:"unit"`
+	AccessToken      string `json:"access_token"`
+	Cookie           string `json:"cookie"`
+	UserId           int    `json:"user_id"`
+	ChannelIds       []int  `json:"channel_ids"`
+	Enabled          *bool  `json:"enabled"`
+	Remark           string `json:"remark"`
+	ClearCredentials bool   `json:"clear_credentials"`
 }
 
 func balanceMonitorSnapshotToView(snapshot *model.BalanceMonitorSnapshot) *balanceMonitorSnapshotView {
@@ -229,23 +229,24 @@ func balanceMonitorBuildChannels(channelIds []int, quotaByChannel map[int]model.
 
 func balanceMonitorBuildSiteView(site *model.BalanceMonitorSite, latest *model.BalanceMonitorSnapshot, now int64, windowHours []float64) *balanceMonitorSiteView {
 	view := &balanceMonitorSiteView{
-		Id:             site.Id,
-		Name:           site.Name,
-		BaseUrl:        site.BaseUrl,
-		Kind:           site.Kind,
-		Unit:           site.Unit,
-		Remark:         site.Remark,
-		Enabled:        site.Enabled,
-		UserId:         site.UserId,
-		HasToken:       site.AccessToken != "",
-		HasCookie:      site.Cookie != "",
-		AlertThreshold: site.AlertThreshold,
-		Alerting:       site.AlertedAt > 0,
-		ChannelIds:     site.GetChannelIds(),
-		CreatedTime:    site.CreatedTime,
-		UpdatedTime:    site.UpdatedTime,
-		Latest:         balanceMonitorSnapshotToView(latest),
-		Windows:        make(map[string]*balanceMonitorWindowView, len(windowHours)),
+		Id:                 site.Id,
+		Name:               site.Name,
+		BaseUrl:            site.BaseUrl,
+		Kind:               site.Kind,
+		Unit:               site.Unit,
+		Remark:             site.Remark,
+		Enabled:            site.Enabled,
+		UserId:             site.UserId,
+		HasToken:           site.AccessToken != "",
+		HasCookie:          site.Cookie != "",
+		AlertThreshold:     site.AlertThreshold,
+		AlertRepeatMinutes: site.AlertRepeatMinutes,
+		Alerting:           site.AlertedAt > 0,
+		ChannelIds:         site.GetChannelIds(),
+		CreatedTime:        site.CreatedTime,
+		UpdatedTime:        site.UpdatedTime,
+		Latest:             balanceMonitorSnapshotToView(latest),
+		Windows:            make(map[string]*balanceMonitorWindowView, len(windowHours)),
 	}
 	for _, hours := range windowHours {
 		key := balanceMonitorWindowKey(hours)
@@ -429,10 +430,6 @@ func balanceMonitorValidateSiteRequest(req *balanceMonitorSiteRequest) error {
 	default:
 		return errors.New("不支持的上游类型")
 	}
-	if req.AlertThreshold < 0 || req.AlertThreshold > 1e9 {
-		return errors.New("报警阈值必须在 0 到 10 亿元之间")
-	}
-	req.AlertThreshold = balanceMonitorRound(req.AlertThreshold)
 	switch req.Unit {
 	case "cny", "usd":
 	case "":
@@ -555,16 +552,15 @@ func CreateBalanceMonitorSite(c *gin.Context) {
 		return
 	}
 	site := &model.BalanceMonitorSite{
-		Name:           req.Name,
-		BaseUrl:        req.BaseUrl,
-		Kind:           req.Kind,
-		Unit:           req.Unit,
-		AccessToken:    token,
-		Cookie:         cookie,
-		UserId:         userId,
-		Remark:         strings.TrimSpace(req.Remark),
-		AlertThreshold: req.AlertThreshold,
-		Enabled:        true,
+		Name:        req.Name,
+		BaseUrl:     req.BaseUrl,
+		Kind:        req.Kind,
+		Unit:        req.Unit,
+		AccessToken: token,
+		Cookie:      cookie,
+		UserId:      userId,
+		Remark:      strings.TrimSpace(req.Remark),
+		Enabled:     true,
 	}
 	if req.Enabled != nil {
 		site.Enabled = *req.Enabled
@@ -615,11 +611,6 @@ func UpdateBalanceMonitorSite(c *gin.Context) {
 	site.Kind = req.Kind
 	site.Unit = req.Unit
 	site.Remark = strings.TrimSpace(req.Remark)
-	if site.AlertThreshold != req.AlertThreshold {
-		// 阈值变了就按新阈值重新判断，下次采样时若仍低于阈值会立即报警。
-		site.AlertThreshold = req.AlertThreshold
-		site.AlertedAt = 0
-	}
 	if req.Enabled != nil {
 		site.Enabled = *req.Enabled
 	}
