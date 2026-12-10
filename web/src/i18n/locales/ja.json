@@ -4,6 +4,8 @@
     "1000": "1000",
     "10000": "10000",
     "_copy": "_copy",
+    "Repair unverifiable encrypted reasoning": "検証できない暗号化推論を修復",
+    "When the upstream cannot verify the encrypted reasoning in a Responses conversation history, for example after the conversation moved to another account, remove that reasoning and send the request again. The model still sees every message and tool result. No effect with body passthrough.": "上流が Responses の会話履歴にある暗号化された推論を検証できない場合（会話が別のアカウントに移った場合など）、その推論を取り除いて再送信します。モデルはすべてのメッセージとツールの結果を引き続き参照できます。ボディのパススルー時は無効です。",
     "，": "、",
     ", and": "、および",
     "，and ": "、",

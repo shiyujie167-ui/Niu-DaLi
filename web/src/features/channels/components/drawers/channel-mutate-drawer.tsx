@@ -358,6 +358,7 @@ const SENSITIVE_FORM_FIELDS = [
   'claude_json_keep_alive',
   'claude_cache_session',
   'web_search_channel_id',
+  'reasoning_repair',
   'ollama_openai_chat',
   'disable_task_polling_sleep',
   'upstream_model_update_check_enabled',
@@ -2200,6 +2201,34 @@ export function ChannelMutateDrawer({
             <FormDescription>
               {t(
                 'When the upstream returns 400 for an invalid thinking signature, remove the thinking from the conversation history and send the request again. Signature tests then get a normal response instead of the 400. No effect with body passthrough.'
+              )}
+            </FormDescription>
+          </div>
+          <FormControl>
+            <Switch
+              disabled={sensitiveLocked}
+              checked={field.value === true}
+              onCheckedChange={field.onChange}
+            />
+          </FormControl>
+        </FormItem>
+      )}
+    />
+  )
+
+  const reasoningRepairFields = currentType === 1 && (
+    <FormField
+      control={form.control}
+      name='reasoning_repair'
+      render={({ field }) => (
+        <FormItem className='flex items-center justify-between px-4 py-3'>
+          <div className='space-y-0.5'>
+            <FormLabel>
+              {t('Repair unverifiable encrypted reasoning')}
+            </FormLabel>
+            <FormDescription>
+              {t(
+                'When the upstream cannot verify the encrypted reasoning in a Responses conversation history, for example after the conversation moved to another account, remove that reasoning and send the request again. The model still sees every message and tool result. No effect with body passthrough.'
               )}
             </FormDescription>
           </div>
@@ -5240,6 +5269,7 @@ export function ChannelMutateDrawer({
                   disabled={sensitiveLocked || isSubmitting}
                 />
                 {formatFields}
+                {reasoningRepairFields}
                 {ollamaOpenAIChatFields}
                 {claudeRequestRepairFields}
                 {claudeSignatureRepairFields}

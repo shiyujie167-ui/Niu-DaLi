@@ -57,6 +57,7 @@ const ADVANCED_SETTINGS_FIELDS = new Set<FieldPath<ChannelFormValues>>([
   'claude_json_keep_alive',
   'claude_cache_session',
   'web_search_channel_id',
+  'reasoning_repair',
   'ollama_openai_chat',
   'disable_task_polling_sleep',
   'upstream_model_update_check_enabled',

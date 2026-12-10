@@ -4,6 +4,8 @@
     "1000": "1000",
     "10000": "10000",
     "_copy": "_copy",
+    "Repair unverifiable encrypted reasoning": "Repair unverifiable encrypted reasoning",
+    "When the upstream cannot verify the encrypted reasoning in a Responses conversation history, for example after the conversation moved to another account, remove that reasoning and send the request again. The model still sees every message and tool result. No effect with body passthrough.": "When the upstream cannot verify the encrypted reasoning in a Responses conversation history, for example after the conversation moved to another account, remove that reasoning and send the request again. The model still sees every message and tool result. No effect with body passthrough.",
     "，": ", ",
     ", and": ", and",
     "，and ": ", and ",

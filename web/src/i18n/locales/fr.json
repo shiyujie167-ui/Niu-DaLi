@@ -4,6 +4,8 @@
     "1000": "1000",
     "10000": "10000",
     "_copy": "_copie",
+    "Repair unverifiable encrypted reasoning": "Réparer le raisonnement chiffré invérifiable",
+    "When the upstream cannot verify the encrypted reasoning in a Responses conversation history, for example after the conversation moved to another account, remove that reasoning and send the request again. The model still sees every message and tool result. No effect with body passthrough.": "Lorsque l'amont ne peut pas vérifier le raisonnement chiffré de l'historique d'une conversation Responses, par exemple après le passage de la conversation à un autre compte, ce raisonnement est retiré et la requête est renvoyée. Le modèle voit toujours tous les messages et résultats d'outils. Sans effet si le corps de la requête est transmis tel quel.",
     "，": ", ",
     ", and": ", et",
     "，and ": " et ",
