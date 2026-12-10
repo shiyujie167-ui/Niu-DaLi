@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -87,15 +88,27 @@ func balanceMonitorToCNY(value float64, unit string) float64 {
 }
 
 func balanceMonitorRequest(ctx context.Context, site *model.BalanceMonitorSite, method, path string, extraHeaders map[string]string) (*balanceMonitorHTTPResponse, error) {
+	return balanceMonitorSend(ctx, site, method, path, nil, extraHeaders)
+}
+
+// balanceMonitorSend 向上游发请求；body 不为 nil 时作为 JSON 请求体发送。
+func balanceMonitorSend(ctx context.Context, site *model.BalanceMonitorSite, method, path string, body []byte, extraHeaders map[string]string) (*balanceMonitorHTTPResponse, error) {
 	base := strings.TrimRight(strings.TrimSpace(site.BaseUrl), "/")
 	if base == "" {
 		return nil, errors.New("缺少上游地址")
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, balanceMonitorRequestTime)
 	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, method, base+path, nil)
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(reqCtx, method, base+path, reader)
 	if err != nil {
 		return nil, fmt.Errorf("构造请求失败: %w", err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("User-Agent", balanceMonitorUserAgent)
 	req.Header.Set("Accept", "application/json, text/plain, */*")
@@ -121,11 +134,79 @@ func balanceMonitorRequest(ctx context.Context, site *model.BalanceMonitorSite, 
 		return nil, fmt.Errorf("请求上游失败: %w", err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
 		return nil, fmt.Errorf("读取上游响应失败: %w", err)
 	}
-	return &balanceMonitorHTTPResponse{Status: resp.StatusCode, Body: body, Headers: resp.Header}, nil
+	return &balanceMonitorHTTPResponse{Status: resp.StatusCode, Body: respBody, Headers: resp.Header}, nil
+}
+
+// balanceMonitorLoginNewAPI 用账号密码登录 New API / One API 上游，再让上游生成
+// 系统访问令牌，供之后的采样使用。密码只用于这一次登录，不保存，也不写进日志；
+// 登录得到的会话 Cookie 用完即丢。上游生成新令牌后，这个账号之前生成的系统访问
+// 令牌会失效。开启了两步验证或人机验证的账号无法这样登录。
+func balanceMonitorLoginNewAPI(ctx context.Context, baseUrl, username, password string) (string, int, error) {
+	upstreamMessage := func(message string) string {
+		runes := []rune(strings.TrimSpace(message))
+		if len(runes) > 200 {
+			runes = runes[:200]
+		}
+		return string(runes)
+	}
+	credentials, err := common.Marshal(map[string]string{"username": username, "password": password})
+	if err != nil {
+		return "", 0, err
+	}
+	site := &model.BalanceMonitorSite{BaseUrl: baseUrl}
+	resp, err := balanceMonitorSend(ctx, site, http.MethodPost, "/api/user/login", credentials, nil)
+	if err != nil {
+		return "", 0, err
+	}
+	var login struct {
+		Success bool   `json:"success"`
+		Message string `json:"message"`
+		Data    struct {
+			Id         int  `json:"id"`
+			Require2FA bool `json:"require_2fa"`
+		} `json:"data"`
+	}
+	if err := common.Unmarshal(resp.Body, &login); err != nil {
+		return "", 0, fmt.Errorf("上游登录接口返回 HTTP %d，不是 New API / One API 的格式", resp.Status)
+	}
+	if !login.Success {
+		return "", 0, fmt.Errorf("上游登录失败：%s", upstreamMessage(login.Message))
+	}
+	if login.Data.Require2FA {
+		return "", 0, errors.New("上游账号开启了两步验证，无法一键获取，请在上游生成访问令牌后粘贴")
+	}
+	if login.Data.Id <= 0 {
+		return "", 0, errors.New("上游登录成功，但没有返回用户 ID")
+	}
+	cookies := (&http.Response{Header: resp.Headers}).Cookies()
+	if len(cookies) == 0 {
+		return "", 0, errors.New("上游登录成功，但没有返回会话 Cookie")
+	}
+	pairs := make([]string, 0, len(cookies))
+	for _, cookie := range cookies {
+		pairs = append(pairs, cookie.Name+"="+cookie.Value)
+	}
+	site.Cookie = strings.Join(pairs, "; ")
+	resp, err = balanceMonitorSend(ctx, site, http.MethodGet, "/api/user/token", nil, map[string]string{"New-Api-User": strconv.Itoa(login.Data.Id)})
+	if err != nil {
+		return "", 0, err
+	}
+	var generated struct {
+		Success bool   `json:"success"`
+		Message string `json:"message"`
+		Data    string `json:"data"`
+	}
+	if err := common.Unmarshal(resp.Body, &generated); err != nil {
+		return "", 0, fmt.Errorf("上游生成访问令牌的接口返回 HTTP %d，无法识别", resp.Status)
+	}
+	if !generated.Success || generated.Data == "" {
+		return "", 0, fmt.Errorf("上游生成访问令牌失败：%s", upstreamMessage(generated.Message))
+	}
+	return generated.Data, login.Data.Id, nil
 }
 
 func balanceMonitorDecode(body []byte) (map[string]any, error) {

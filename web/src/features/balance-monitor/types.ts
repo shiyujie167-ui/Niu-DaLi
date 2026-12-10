@@ -166,3 +166,15 @@ export const balanceMonitorSiteFormSchema = z.object({
 export type BalanceMonitorSiteFormValues = z.infer<
   typeof balanceMonitorSiteFormSchema
 >
+
+export type BalanceMonitorLoginPayload = {
+  base_url: string
+  kind: BalanceMonitorSiteKind
+  username: string
+  password: string
+}
+
+export type BalanceMonitorLoginResult = {
+  access_token: string
+  user_id: number
+}

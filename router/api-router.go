@@ -406,6 +406,7 @@ func SetApiRouter(router *gin.Engine) {
 			balanceMonitorRoute.GET("/", controller.GetBalanceMonitorState)
 			balanceMonitorRoute.GET("/channels", controller.GetBalanceMonitorChannels)
 			balanceMonitorRoute.POST("/refresh", controller.RefreshBalanceMonitor)
+			balanceMonitorRoute.POST("/login", middleware.CriticalRateLimit(), middleware.DisableCache(), controller.LoginBalanceMonitorSite)
 			balanceMonitorRoute.POST("/sites", controller.CreateBalanceMonitorSite)
 			balanceMonitorRoute.GET("/sites/:id", controller.GetBalanceMonitorSiteDetail)
 			balanceMonitorRoute.PUT("/sites/:id", controller.UpdateBalanceMonitorSite)

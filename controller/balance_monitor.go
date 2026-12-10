@@ -470,6 +470,47 @@ func balanceMonitorFilterChannelIds(ids []int) []int {
 	return out
 }
 
+type balanceMonitorLoginRequest struct {
+	BaseUrl  string `json:"base_url"`
+	Kind     string `json:"kind"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+// LoginBalanceMonitorSite 用管理员填写的上游账号密码登录 New API / One API 上游，
+// 返回上游生成的系统访问令牌和用户 ID，由前端填进凭据。密码不保存、不记录。
+func LoginBalanceMonitorSite(c *gin.Context) {
+	var req balanceMonitorLoginRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ApiErrorMsg(c, "请求体格式不正确")
+		return
+	}
+	req.Username = strings.TrimSpace(req.Username)
+	parsed, err := url.Parse(strings.TrimSpace(req.BaseUrl))
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		common.ApiErrorMsg(c, "上游地址必须是完整的 http(s) URL")
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(req.Kind)) {
+	case model.BalanceMonitorKindNewAPI, model.BalanceMonitorKindOneAPI:
+	default:
+		common.ApiErrorMsg(c, "只有 New API 和 One API 上游支持账号密码一键获取，其他类型请粘贴凭据")
+		return
+	}
+	if req.Username == "" || req.Password == "" {
+		common.ApiErrorMsg(c, "请填写上游账号和密码")
+		return
+	}
+	baseUrl := strings.TrimRight(parsed.String(), "/")
+	token, userId, err := balanceMonitorLoginNewAPI(c.Request.Context(), baseUrl, req.Username, req.Password)
+	recordManageAudit(c, "balance_monitor.site.login", map[string]any{"base_url": baseUrl, "username": req.Username, "success": err == nil})
+	if err != nil {
+		common.ApiErrorMsg(c, err.Error())
+		return
+	}
+	common.ApiSuccess(c, gin.H{"access_token": token, "user_id": userId})
+}
+
 func CreateBalanceMonitorSite(c *gin.Context) {
 	var req balanceMonitorSiteRequest
 	if err := c.ShouldBindJSON(&req); err != nil {

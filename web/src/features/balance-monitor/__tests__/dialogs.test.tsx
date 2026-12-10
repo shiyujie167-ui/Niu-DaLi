@@ -138,3 +138,56 @@ test('editing an upstream shows the type and unit by name, not by stored value',
   expect(kindSelect).toHaveTextContent('New API')
   expect(unitSelect).toHaveTextContent('CNY')
 })
+
+test('getting the credential for a New API upstream signs in once and fills in the access token', async () => {
+  renderMonitor(stateWith([]))
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      message: '',
+      data: { access_token: 'generated-token', user_id: 7 },
+    },
+  })
+  const [addButton] = await screen.findAllByRole('button', {
+    name: 'Add upstream',
+  })
+  await userEvent.click(addButton)
+  const dialog = await screen.findByRole('dialog', { name: 'Add upstream' })
+
+  await userEvent.type(
+    within(dialog).getByRole('textbox', { name: /Upstream URL/ }),
+    'https://upstream-a.example.com'
+  )
+  await userEvent.type(
+    within(dialog).getByRole('textbox', { name: 'Upstream username' }),
+    'ops'
+  )
+  const password = within(dialog).getByLabelText('Upstream password')
+  await userEvent.type(password, 'secret-pass')
+  await userEvent.click(
+    within(dialog).getByRole('button', { name: 'Get credential' })
+  )
+
+  expect(post).toHaveBeenCalledWith('/api/balance-monitor/login', {
+    base_url: 'https://upstream-a.example.com',
+    kind: 'newapi',
+    username: 'ops',
+    password: 'secret-pass',
+  })
+  expect(
+    await within(dialog).findByRole('textbox', { name: /Credential/ })
+  ).toHaveValue('{"access_token":"generated-token","user_id":7}')
+  expect(password).toHaveValue('')
+})
+
+test('an upstream type without account sign-in offers the console script instead', async () => {
+  renderMonitor(stateWith([{ ...site, kind: 'sub2api', has_token: false }]))
+
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+
+  const dialog = await screen.findByRole('dialog', { name: 'Edit upstream' })
+  expect(
+    within(dialog).getByRole('button', { name: 'Copy script' })
+  ).toBeVisible()
+  expect(within(dialog).queryByLabelText('Upstream password')).toBeNull()
+})

@@ -18,13 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
-import { Button, buttonVariants } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
 import {
   Form,
   FormControl,
@@ -46,12 +46,15 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 
-import { createBalanceMonitorSite, updateBalanceMonitorSite } from '../api'
+import {
+  createBalanceMonitorSite,
+  loginBalanceMonitorSite,
+  updateBalanceMonitorSite,
+} from '../api'
 import {
   BALANCE_MONITOR_CREDENTIAL_SCRIPT,
   BALANCE_MONITOR_SITE_KINDS,
   BALANCE_MONITOR_UNITS,
-  balanceMonitorBookmarkletHref,
   balanceMonitorQueryKeys,
 } from '../lib'
 import {
@@ -64,7 +67,7 @@ import {
 const EMPTY_FORM: BalanceMonitorSiteFormValues = {
   name: '',
   base_url: '',
-  kind: 'sub2api',
+  kind: 'newapi',
   unit: 'cny',
   credential: '',
   user_id: 0,
@@ -86,10 +89,16 @@ export function SiteMutateDialog(props: {
     defaultValues: EMPTY_FORM,
   })
   const baseUrl = form.watch('base_url')
+  const kind = form.watch('kind')
   const credential = form.watch('credential')
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const supportsLogin = kind === 'newapi' || kind === 'oneapi'
 
   useEffect(() => {
     if (!props.open) return
+    setUsername('')
+    setPassword('')
     form.reset(
       site
         ? {
@@ -132,6 +141,31 @@ export function SiteMutateDialog(props: {
     },
   })
 
+  // The gateway signs in with the account once and fills in the access token
+  // the upstream generates; the password is cleared and never saved.
+  const login = useMutation({
+    mutationFn: () =>
+      loginBalanceMonitorSite({
+        base_url: baseUrl.trim(),
+        kind,
+        username: username.trim(),
+        password,
+      }),
+    onSuccess: (result) => {
+      form.setValue(
+        'credential',
+        JSON.stringify({
+          access_token: result.access_token,
+          user_id: result.user_id,
+        })
+      )
+      form.setValue('user_id', result.user_id)
+      form.clearErrors('credential')
+      setPassword('')
+      toast.success(t('Credential filled in. Save to finish.'))
+    },
+  })
+
   const submit = form.handleSubmit((values) => {
     if (!site && !values.credential.trim()) {
       form.setError('credential', {
@@ -141,8 +175,6 @@ export function SiteMutateDialog(props: {
     }
     save.mutate(values)
   })
-
-  const bookmarklet = balanceMonitorBookmarkletHref()
 
   return (
     <Dialog
@@ -302,14 +334,59 @@ export function SiteMutateDialog(props: {
             )}
           />
 
-          {!site || !site.has_token || credential.trim() === '' ? (
+          {(!site || !site.has_token || credential.trim() === '') &&
+          supportsLogin ? (
+            <div className='bg-muted/40 space-y-3 rounded-lg border p-3 text-xs'>
+              <p className='font-medium'>
+                {t('Sign in to the upstream to fill in the credential')}
+              </p>
+              <div className='grid gap-2 sm:grid-cols-2'>
+                <Input
+                  aria-label={t('Upstream username')}
+                  placeholder={t('Upstream username')}
+                  autoComplete='off'
+                  value={username}
+                  onChange={(event) => setUsername(event.target.value)}
+                />
+                <Input
+                  type='password'
+                  aria-label={t('Upstream password')}
+                  placeholder={t('Upstream password')}
+                  autoComplete='new-password'
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                />
+              </div>
+              <Button
+                type='button'
+                size='sm'
+                disabled={
+                  !baseUrl.trim() ||
+                  !username.trim() ||
+                  !password ||
+                  login.isPending
+                }
+                onClick={() => login.mutate()}
+              >
+                {login.isPending ? t('Signing in...') : t('Get credential')}
+              </Button>
+              <p className='text-muted-foreground'>
+                {t(
+                  'The password is only used for this sign-in and is not saved. The upstream replaces the access token the account generated before.'
+                )}
+              </p>
+            </div>
+          ) : null}
+
+          {(!site || !site.has_token || credential.trim() === '') &&
+          !supportsLogin ? (
             <div className='bg-muted/40 space-y-2 rounded-lg border p-3 text-xs'>
               <p className='font-medium'>{t('How to get the credential')}</p>
               <ol className='text-muted-foreground list-decimal space-y-1 ps-4'>
                 <li>{t('Open the upstream site and sign in')}</li>
                 <li>
                   {t(
-                    'Drag the Get credential button to your bookmarks bar, then click it on the upstream tab'
+                    'Copy the script, open the browser console on the upstream page (F12), paste it and press Enter'
                   )}
                 </li>
                 <li>{t('Paste the copied JSON below')}</li>
@@ -326,17 +403,9 @@ export function SiteMutateDialog(props: {
                 >
                   {t('Open upstream')}
                 </Button>
-                <a
-                  href={bookmarklet}
-                  draggable
-                  onClick={(event) => event.preventDefault()}
-                  className={buttonVariants({ variant: 'outline', size: 'sm' })}
-                >
-                  {t('Get credential')}
-                </a>
                 <Button
                   type='button'
-                  variant='ghost'
+                  variant='outline'
                   size='sm'
                   onClick={() =>
                     void copyToClipboard(BALANCE_MONITOR_CREDENTIAL_SCRIPT)
