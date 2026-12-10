@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { ChartLine, Link2, Pencil, Trash2 } from 'lucide-react'
+import { Bell, ChartLine, Link2, Pencil, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Badge } from '@/components/ui/badge'
@@ -40,6 +40,7 @@ export function SiteCard(props: {
   onOpenDetail: () => void
   onEdit: () => void
   onBindChannels: () => void
+  onAlert: () => void
   onDelete: () => void
 }) {
   const { i18n, t } = useTranslation()
@@ -147,6 +148,22 @@ export function SiteCard(props: {
           <Button variant='ghost' size='sm' onClick={props.onBindChannels}>
             <Link2 />
             {t('Channels')} ({site.channel_ids.length})
+          </Button>
+          <Button
+            variant='ghost'
+            size='icon-sm'
+            aria-label={t('Balance alert')}
+            title={
+              site.alert_threshold > 0
+                ? t('Alert below {{amount}}', {
+                    amount: formatLocalCurrencyAmount(site.alert_threshold),
+                  })
+                : t('Balance alert')
+            }
+            className={cn(site.alert_threshold > 0 && 'text-primary')}
+            onClick={props.onAlert}
+          >
+            <Bell />
           </Button>
           <Button
             variant='ghost'

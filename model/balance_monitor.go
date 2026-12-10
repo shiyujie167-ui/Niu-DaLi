@@ -46,6 +46,8 @@ type BalanceMonitorSite struct {
 	Remark     string    `json:"remark,omitempty" gorm:"type:varchar(255)"`
 	// AlertThreshold 是余额报警阈值（人民币），0 表示不报警。
 	AlertThreshold float64 `json:"alert_threshold"`
+	// AlertRepeatMinutes 是余额一直低于阈值时再次提醒的间隔（分钟），0 表示只提醒一次。
+	AlertRepeatMinutes int `json:"alert_repeat_minutes"`
 	// AlertedAt 是余额低于阈值时最近一次发出报警的时间，0 表示当前没有报警。
 	AlertedAt   int64          `json:"alerted_at" gorm:"bigint"`
 	CreatedTime int64          `json:"created_time" gorm:"bigint"`
@@ -174,6 +176,15 @@ func UpdateBalanceMonitorSiteCredentials(id int, accessToken, cookie string) err
 // UpdateBalanceMonitorSiteAlertedAt 只写回报警状态列，原因同上。
 func UpdateBalanceMonitorSiteAlertedAt(id int, alertedAt int64) error {
 	return DB.Model(&BalanceMonitorSite{}).Where("id = ?", id).Update("alerted_at", alertedAt).Error
+}
+
+// UpdateBalanceMonitorSiteAlert 只写报警设置列，并清空报警状态，下次采样按新设置重新判断。
+func UpdateBalanceMonitorSiteAlert(id int, threshold float64, repeatMinutes int) error {
+	return DB.Model(&BalanceMonitorSite{}).Where("id = ?", id).Updates(map[string]any{
+		"alert_threshold":      threshold,
+		"alert_repeat_minutes": repeatMinutes,
+		"alerted_at":           0,
+	}).Error
 }
 
 func DeleteBalanceMonitorSiteById(id int) error {

@@ -36,6 +36,7 @@ import {
 } from './api'
 import { AlertSettingsDialog } from './components/alert-settings-dialog'
 import { ChannelsDialog } from './components/channels-dialog'
+import { SiteAlertDialog } from './components/site-alert-dialog'
 import { SiteCard } from './components/site-card'
 import { SiteDetailSheet } from './components/site-detail-sheet'
 import { SiteMutateDialog } from './components/site-mutate-dialog'
@@ -48,6 +49,7 @@ export function BalanceMonitor() {
   const client = useQueryClient()
   const [mutateOpen, setMutateOpen] = useState(false)
   const [alertOpen, setAlertOpen] = useState(false)
+  const [alertSite, setAlertSite] = useState<BalanceMonitorSite | null>(null)
   const [editingSite, setEditingSite] = useState<BalanceMonitorSite | null>(
     null
   )
@@ -167,6 +169,7 @@ export function BalanceMonitor() {
                     onOpenDetail={() => setDetailId(site.id)}
                     onEdit={() => openEdit(site)}
                     onBindChannels={() => setBindingSite(site)}
+                    onAlert={() => setAlertSite(site)}
                     onDelete={() => setDeletingSite(site)}
                   />
                 ))}
@@ -178,6 +181,14 @@ export function BalanceMonitor() {
 
       {/* SectionPageLayout only renders its slots, so dialogs live beside it. */}
       <AlertSettingsDialog open={alertOpen} onOpenChange={setAlertOpen} />
+      {alertSite && (
+        <SiteAlertDialog
+          site={alertSite}
+          onOpenChange={(open) => {
+            if (!open) setAlertSite(null)
+          }}
+        />
+      )}
       <SiteMutateDialog
         open={mutateOpen}
         onOpenChange={setMutateOpen}

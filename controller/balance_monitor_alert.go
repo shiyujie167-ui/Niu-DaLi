@@ -27,8 +27,6 @@ import (
 const (
 	balanceMonitorFeishuWebhookOption = "BalanceMonitorFeishuWebhookToken"
 	balanceMonitorFeishuSecretOption  = "BalanceMonitorFeishuSignSecret"
-	// 余额一直低于阈值时，每隔这么久再提醒一次。
-	balanceMonitorAlertRepeatSeconds = 6 * 60 * 60
 )
 
 func balanceMonitorFeishuSettings() (webhook, secret string) {
@@ -88,7 +86,8 @@ func balanceMonitorSendFeishu(ctx context.Context, webhook, secret, text string)
 }
 
 // balanceMonitorCheckAlert 在每次采样成功后判断余额是否低于阈值。余额刚跌破
-// 阈值时立即报警，一直低于阈值时每 6 小时提醒一次，回到阈值以上时发恢复通知。
+// 阈值时立即报警，一直低于阈值时按上游的提醒间隔再提醒（间隔为 0 只提醒一次），
+// 回到阈值以上时发恢复通知。
 // 发送失败不记录报警状态，下次采样会再试。
 func balanceMonitorCheckAlert(ctx context.Context, site *model.BalanceMonitorSite, balance float64, now int64) {
 	if site.AlertThreshold <= 0 {
@@ -102,7 +101,8 @@ func balanceMonitorCheckAlert(ctx context.Context, site *model.BalanceMonitorSit
 	var alertedAt int64
 	switch {
 	case balance < site.AlertThreshold:
-		if site.AlertedAt > 0 && now-site.AlertedAt < balanceMonitorAlertRepeatSeconds {
+		repeatSeconds := int64(site.AlertRepeatMinutes) * 60
+		if site.AlertedAt > 0 && (repeatSeconds == 0 || now-site.AlertedAt < repeatSeconds) {
 			return
 		}
 		text = fmt.Sprintf("【余额报警】上游「%s」余额 ¥%.2f，低于报警阈值 ¥%.2f，请及时充值。", site.Name, balance, site.AlertThreshold)
@@ -121,6 +121,47 @@ func balanceMonitorCheckAlert(ctx context.Context, site *model.BalanceMonitorSit
 	if err := model.UpdateBalanceMonitorSiteAlertedAt(site.Id, alertedAt); err != nil {
 		common.SysError(common.LogText("failed to save balance alert state for site %d: %s", site.Id, err.Error()))
 	}
+}
+
+type balanceMonitorSiteAlertRequest struct {
+	AlertThreshold     float64 `json:"alert_threshold"`
+	AlertRepeatMinutes int     `json:"alert_repeat_minutes"`
+}
+
+// UpdateBalanceMonitorSiteAlert 单独修改一个上游的报警阈值和提醒间隔。
+func UpdateBalanceMonitorSiteAlert(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		common.ApiErrorMsg(c, "无效的上游 ID")
+		return
+	}
+	site, err := model.GetBalanceMonitorSiteById(id)
+	if err != nil {
+		common.ApiErrorMsg(c, "上游不存在")
+		return
+	}
+	var req balanceMonitorSiteAlertRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ApiErrorMsg(c, "请求体格式不正确")
+		return
+	}
+	if req.AlertThreshold < 0 || req.AlertThreshold > 1e9 {
+		common.ApiErrorMsg(c, "报警阈值必须在 0 到 10 亿元之间")
+		return
+	}
+	if req.AlertRepeatMinutes < 0 || req.AlertRepeatMinutes > 7*24*60 {
+		common.ApiErrorMsg(c, "提醒间隔必须在 0 到 7 天之间")
+		return
+	}
+	site.AlertThreshold = balanceMonitorRound(req.AlertThreshold)
+	site.AlertRepeatMinutes = req.AlertRepeatMinutes
+	site.AlertedAt = 0
+	if err := model.UpdateBalanceMonitorSiteAlert(site.Id, site.AlertThreshold, site.AlertRepeatMinutes); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	recordManageAudit(c, "balance_monitor.site.alert", map[string]any{"site_id": site.Id, "alert_threshold": site.AlertThreshold, "alert_repeat_minutes": site.AlertRepeatMinutes})
+	common.ApiSuccess(c, balanceMonitorBuildSiteView(site, nil, common.GetTimestamp(), []float64{24}))
 }
 
 func balanceMonitorAlertSettingsView() gin.H {

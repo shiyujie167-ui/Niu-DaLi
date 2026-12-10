@@ -75,7 +75,7 @@ export function AlertSettingsDialog(props: {
       onOpenChange={props.onOpenChange}
       title={t('Alert settings')}
       description={t(
-        'When an upstream balance drops below its alert amount, the gateway sends a message to this Feishu group bot, then a reminder every 6 hours until the balance recovers.'
+        'When an upstream balance drops below its alert amount, the gateway sends a message to this Feishu group bot. Set the amount and how often to remind with the bell button on each upstream card.'
       )}
       footer={
         <>
