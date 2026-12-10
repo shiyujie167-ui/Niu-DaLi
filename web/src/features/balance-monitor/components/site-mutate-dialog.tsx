@@ -220,6 +220,7 @@ export function SiteMutateDialog(props: {
                   <FormLabel>{t('Upstream type')}</FormLabel>
                   <FormControl>
                     <Select
+                      items={BALANCE_MONITOR_SITE_KINDS}
                       value={field.value}
                       onValueChange={(value) => {
                         if (typeof value === 'string') field.onChange(value)
@@ -249,6 +250,7 @@ export function SiteMutateDialog(props: {
                   <FormLabel>{t('Balance unit')}</FormLabel>
                   <FormControl>
                     <Select
+                      items={BALANCE_MONITOR_UNITS}
                       value={field.value}
                       onValueChange={(value) => {
                         if (typeof value === 'string') field.onChange(value)
@@ -282,9 +284,7 @@ export function SiteMutateDialog(props: {
             name='credential'
             render={({ field }) => (
               <FormItem>
-                <FormLabel required={!site}>
-                  {t('Credential')}
-                </FormLabel>
+                <FormLabel required={!site}>{t('Credential')}</FormLabel>
                 <FormControl>
                   <Textarea
                     rows={3}
@@ -397,7 +397,9 @@ export function SiteMutateDialog(props: {
                 <div className='space-y-0.5'>
                   <FormLabel>{t('Enable sampling')}</FormLabel>
                   <FormDescription>
-                    {t('Disabled upstreams keep their history but are not sampled.')}
+                    {t(
+                      'Disabled upstreams keep their history but are not sampled.'
+                    )}
                   </FormDescription>
                 </div>
                 <FormControl>

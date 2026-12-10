@@ -46,7 +46,9 @@ export function BalanceMonitor() {
   const { t } = useTranslation()
   const client = useQueryClient()
   const [mutateOpen, setMutateOpen] = useState(false)
-  const [editingSite, setEditingSite] = useState<BalanceMonitorSite | null>(null)
+  const [editingSite, setEditingSite] = useState<BalanceMonitorSite | null>(
+    null
+  )
   const [bindingSite, setBindingSite] = useState<BalanceMonitorSite | null>(
     null
   )
@@ -76,8 +78,7 @@ export function BalanceMonitor() {
   })
 
   const remove = useMutation({
-    mutationFn: (site: BalanceMonitorSite) =>
-      deleteBalanceMonitorSite(site.id),
+    mutationFn: (site: BalanceMonitorSite) => deleteBalanceMonitorSite(site.id),
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: ['balance-monitor'] })
       toast.success(t('Upstream deleted'))
@@ -99,72 +100,77 @@ export function BalanceMonitor() {
   const sites = state?.sites ?? []
 
   return (
-    <SectionPageLayout stackActionsOnMobile>
-      <SectionPageLayout.Title>{t('Balance monitor')}</SectionPageLayout.Title>
-      <SectionPageLayout.Actions>
-        <Button
-          variant='outline'
-          onClick={() => refresh.mutate()}
-          disabled={refresh.isPending || sites.length === 0}
-        >
-          <RefreshCw
-            className={refresh.isPending ? 'animate-spin' : undefined}
-          />
-          {t('Refresh all')}
-        </Button>
-        <Button onClick={openCreate}>
-          <Plus />
-          {t('Add upstream')}
-        </Button>
-      </SectionPageLayout.Actions>
-      <SectionPageLayout.Content>
-        {query.isPending && <LoadingState />}
-        {!query.isPending && query.isError && (
-          <ErrorState
-            description={t('Failed to load balance monitor')}
-            onRetry={() => void query.refetch()}
-          />
-        )}
-        {!query.isPending && !query.isError && sites.length === 0 && (
-          <EmptyState
-            icon={Wallet}
-            title={t('No upstreams yet')}
-            description={t(
-              'Add an upstream, bind the site channels that use it, and the gateway samples its balance every 5 minutes to estimate gross profit.'
-            )}
-            action={
-              <Button onClick={openCreate}>
-                <Plus />
-                {t('Add upstream')}
-              </Button>
-            }
-            bordered
-          />
-        )}
-        {!query.isPending && !query.isError && sites.length > 0 && (
-          <div className='space-y-4'>
-            {state && (
-              <SummaryTiles
-                totals={state.totals}
-                sampleInterval={state.sample_interval}
-              />
-            )}
-            <div className='grid gap-3 sm:grid-cols-2 xl:grid-cols-3'>
-              {sites.map((site) => (
-                <SiteCard
-                  key={site.id}
-                  site={site}
-                  onOpenDetail={() => setDetailId(site.id)}
-                  onEdit={() => openEdit(site)}
-                  onBindChannels={() => setBindingSite(site)}
-                  onDelete={() => setDeletingSite(site)}
+    <>
+      <SectionPageLayout stackActionsOnMobile>
+        <SectionPageLayout.Title>
+          {t('Balance monitor')}
+        </SectionPageLayout.Title>
+        <SectionPageLayout.Actions>
+          <Button
+            variant='outline'
+            onClick={() => refresh.mutate()}
+            disabled={refresh.isPending || sites.length === 0}
+          >
+            <RefreshCw
+              className={refresh.isPending ? 'animate-spin' : undefined}
+            />
+            {t('Refresh all')}
+          </Button>
+          <Button onClick={openCreate}>
+            <Plus />
+            {t('Add upstream')}
+          </Button>
+        </SectionPageLayout.Actions>
+        <SectionPageLayout.Content>
+          {query.isPending && <LoadingState />}
+          {!query.isPending && query.isError && (
+            <ErrorState
+              description={t('Failed to load balance monitor')}
+              onRetry={() => void query.refetch()}
+            />
+          )}
+          {!query.isPending && !query.isError && sites.length === 0 && (
+            <EmptyState
+              icon={Wallet}
+              title={t('No upstreams yet')}
+              description={t(
+                'Add an upstream, bind the site channels that use it, and the gateway samples its balance every 5 minutes to estimate gross profit.'
+              )}
+              action={
+                <Button onClick={openCreate}>
+                  <Plus />
+                  {t('Add upstream')}
+                </Button>
+              }
+              bordered
+            />
+          )}
+          {!query.isPending && !query.isError && sites.length > 0 && (
+            <div className='space-y-4'>
+              {state && (
+                <SummaryTiles
+                  totals={state.totals}
+                  sampleInterval={state.sample_interval}
                 />
-              ))}
+              )}
+              <div className='grid gap-3 sm:grid-cols-2 xl:grid-cols-3'>
+                {sites.map((site) => (
+                  <SiteCard
+                    key={site.id}
+                    site={site}
+                    onOpenDetail={() => setDetailId(site.id)}
+                    onEdit={() => openEdit(site)}
+                    onBindChannels={() => setBindingSite(site)}
+                    onDelete={() => setDeletingSite(site)}
+                  />
+                ))}
+              </div>
             </div>
-          </div>
-        )}
-      </SectionPageLayout.Content>
+          )}
+        </SectionPageLayout.Content>
+      </SectionPageLayout>
 
+      {/* SectionPageLayout only renders its slots, so dialogs live beside it. */}
       <SiteMutateDialog
         open={mutateOpen}
         onOpenChange={setMutateOpen}
@@ -202,6 +208,6 @@ export function BalanceMonitor() {
           if (deletingSite) remove.mutate(deletingSite)
         }}
       />
-    </SectionPageLayout>
+    </>
   )
 }

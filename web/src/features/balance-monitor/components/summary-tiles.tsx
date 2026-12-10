@@ -37,7 +37,8 @@ export function SummaryTiles(props: {
 }) {
   const { t } = useTranslation()
   const totals = props.totals
-  const margin = totals.revenue_cny > 0 ? totals.profit_cny / totals.revenue_cny : null
+  const margin =
+    totals.revenue_cny > 0 ? totals.profit_cny / totals.revenue_cny : null
 
   return (
     <div className='space-y-2'>

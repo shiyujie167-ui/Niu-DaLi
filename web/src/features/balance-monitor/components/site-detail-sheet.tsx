@@ -53,10 +53,7 @@ import { useChartTheme } from '@/lib/use-chart-theme'
 import { cn } from '@/lib/utils'
 import { VCHART_OPTION } from '@/lib/vchart'
 
-import {
-  getBalanceMonitorSiteDetail,
-  refreshBalanceMonitor,
-} from '../api'
+import { getBalanceMonitorSiteDetail, refreshBalanceMonitor } from '../api'
 import {
   balanceMonitorKindLabel,
   balanceMonitorQueryKeys,
@@ -109,7 +106,9 @@ export function SiteDetailSheet(props: {
       <SheetContent className={sideDrawerContentClassName('sm:max-w-2xl')}>
         <SheetHeader className={sideDrawerHeaderClassName()}>
           <SheetTitle className='flex items-center gap-2 pr-6'>
-            <span className='truncate'>{site?.name ?? t('Upstream details')}</span>
+            <span className='truncate'>
+              {site?.name ?? t('Upstream details')}
+            </span>
             {site && (
               <span className='text-muted-foreground shrink-0 text-xs font-normal'>
                 {balanceMonitorKindLabel(site.kind)}
@@ -151,16 +150,12 @@ export function SiteDetailSheet(props: {
                 <BalanceTrendChart
                   history={query.data?.history ?? []}
                   hours={hours}
-                  locale={toIntlLocale(
-                    i18n.resolvedLanguage || i18n.language
-                  )}
+                  locale={toIntlLocale(i18n.resolvedLanguage || i18n.language)}
                 />
               </section>
 
               <section className='space-y-2'>
-                <h3 className='text-sm font-semibold'>
-                  {t('Channel usage')}
-                </h3>
+                <h3 className='text-sm font-semibold'>{t('Channel usage')}</h3>
                 {window?.available && (window.channels?.length ?? 0) > 0 ? (
                   <div className='rounded-lg border'>
                     <Table>
@@ -241,7 +236,10 @@ export function SiteDetailSheet(props: {
   )
 }
 
-function WindowSummary(props: { window?: BalanceMonitorWindow; hours: number }) {
+function WindowSummary(props: {
+  window?: BalanceMonitorWindow
+  hours: number
+}) {
   const { t } = useTranslation()
   const window = props.window
 

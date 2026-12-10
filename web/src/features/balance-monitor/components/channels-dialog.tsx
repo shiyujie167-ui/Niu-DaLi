@@ -30,10 +30,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 
-import {
-  listBalanceMonitorChannels,
-  updateBalanceMonitorSite,
-} from '../api'
+import { listBalanceMonitorChannels, updateBalanceMonitorSite } from '../api'
 import { balanceMonitorQueryKeys } from '../lib'
 import type { BalanceMonitorSite } from '../types'
 

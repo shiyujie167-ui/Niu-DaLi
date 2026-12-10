@@ -21,9 +21,9 @@ import { useTranslation } from 'react-i18next'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { toIntlLocale } from '@/i18n/languages'
 import { formatLocalCurrencyAmount } from '@/lib/currency'
 import { formatTimestampRelative } from '@/lib/format'
-import { toIntlLocale } from '@/i18n/languages'
 import { cn } from '@/lib/utils'
 
 import {
@@ -48,8 +48,7 @@ export function SiteCard(props: {
   const window24 = site.windows['24h']
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const stale =
-    latest?.ok === true &&
-    Date.now() / 1000 - latest.ts > STALE_AFTER_SECONDS
+    latest?.ok === true && Date.now() / 1000 - latest.ts > STALE_AFTER_SECONDS
   const online = latest?.ok === true && !stale
   const profitPositive = (window24?.profit_cny ?? 0) >= 0
   let statusDotClass = 'bg-muted-foreground/30'
@@ -63,10 +62,7 @@ export function SiteCard(props: {
         <div className='min-w-0'>
           <div className='flex min-w-0 items-center gap-1.5'>
             <span
-              className={cn(
-                'size-2 shrink-0 rounded-full',
-                statusDotClass
-              )}
+              className={cn('size-2 shrink-0 rounded-full', statusDotClass)}
             />
             <span className='truncate text-sm font-semibold'>{site.name}</span>
             <Badge variant='outline' className='shrink-0'>
@@ -128,9 +124,7 @@ export function SiteCard(props: {
           </div>
           <div className='text-muted-foreground flex items-center justify-between border-t px-4 py-2 text-[11px]'>
             <span>{formatCoveredHours(window24.covered_hours, 24, t)}</span>
-            <span>
-              {t('{{count}} requests', { count: window24.requests })}
-            </span>
+            <span>{t('{{count}} requests', { count: window24.requests })}</span>
           </div>
         </>
       ) : (
