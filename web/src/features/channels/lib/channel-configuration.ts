@@ -73,6 +73,7 @@ const CONFIGURATION_BLOCKS = {
       'claude_signature_repair',
       'claude_json_keep_alive',
       'claude_cache_session',
+      'web_search_channel_id',
       'system_prompt',
       'system_prompt_override',
     ],
@@ -186,7 +187,8 @@ export function getChannelConfigurationState(
         (values.claude_request_repair ||
           values.claude_signature_repair ||
           values.claude_json_keep_alive ||
-          values.claude_cache_session)) ||
+          values.claude_cache_session ||
+          (values.web_search_channel_id ?? 0) > 0)) ||
       values.system_prompt?.trim() ||
       values.system_prompt_override
     ),

@@ -8392,6 +8392,8 @@
     "3-turn trajectory, orders hidden in tool results and disguised orders": "3ターンの軌跡、ツール結果に隠した命令と偽装した命令",
     "{{stripped}} of {{total}} bad signatures are stripped instead of refused; the original one decrypts to {{tokens}} hidden tokens": "不正署名{{total}}種のうち{{stripped}}種は拒否されず除去される。元の署名は隠しトークン{{tokens}}個に復号できる",
     "All {{total}} forged signatures were refused; the empty one was dropped, as many relays do": "偽造署名{{total}}種をすべて拒否。空の署名は多くの中継と同様に除去された",
-    "{{score}} of 100": "{{score}}点（100点満点）"
+    "{{score}} of 100": "{{score}}点（100点満点）",
+    "For an upstream that cannot search the web, such as Bedrock: requests with web search or web fetch tools go to this channel, with its settings, at the same group price. Leave empty to keep them here.": "Bedrock など Web 検索ができないアップストリーム向け：web search または web fetch ツールを含むリクエストは、このチャネルの設定を使い、同じグループ料金のままこのチャネルから送信されます。空欄の場合は現在のチャネルから送信します。",
+    "Web search channel ID": "Web 検索チャネルID"
   }
 }

@@ -8392,6 +8392,8 @@
     "3-turn trajectory, orders hidden in tool results and disguised orders": "Chuỗi 3 lượt, lệnh giấu trong kết quả công cụ và lệnh ngụy trang",
     "{{stripped}} of {{total}} bad signatures are stripped instead of refused; the original one decrypts to {{tokens}} hidden tokens": "{{stripped}}/{{total}} chữ ký sai bị loại bỏ thay vì bị từ chối; chữ ký gốc giải mã ra {{tokens}} token ẩn",
     "All {{total}} forged signatures were refused; the empty one was dropped, as many relays do": "Cả {{total}} chữ ký giả đều bị từ chối; chữ ký rỗng bị loại bỏ, như nhiều trạm trung chuyển vẫn làm",
-    "{{score}} of 100": "{{score}}/100"
+    "{{score}} of 100": "{{score}}/100",
+    "For an upstream that cannot search the web, such as Bedrock: requests with web search or web fetch tools go to this channel, with its settings, at the same group price. Leave empty to keep them here.": "Dành cho thượng nguồn không tìm kiếm web được, như Bedrock: yêu cầu có công cụ web search hoặc web fetch sẽ đi qua kênh này, dùng cài đặt của kênh đó, với cùng giá nhóm. Để trống để giữ chúng ở kênh này.",
+    "Web search channel ID": "Mã kênh tìm kiếm web"
   }
 }

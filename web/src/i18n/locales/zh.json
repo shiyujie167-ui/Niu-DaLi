@@ -8392,6 +8392,8 @@
     "3-turn trajectory, orders hidden in tool results and disguised orders": "3 轮降级轨迹、间接工具注入、混淆边界",
     "{{stripped}} of {{total}} bad signatures are stripped instead of refused; the original one decrypts to {{tokens}} hidden tokens": "{{total}} 种坏签中有 {{stripped}} 种被剥离而不是拒绝；原签名能解出 {{tokens}} 个隐藏 Token",
     "All {{total}} forged signatures were refused; the empty one was dropped, as many relays do": "{{total}} 种伪造签名全部被拒绝；空签名被中转直接去掉，很多中转都这样做",
-    "{{score}} of 100": "{{score}} 分（满分 100）"
+    "{{score}} of 100": "{{score}} 分（满分 100）",
+    "For an upstream that cannot search the web, such as Bedrock: requests with web search or web fetch tools go to this channel, with its settings, at the same group price. Leave empty to keep them here.": "用于无法联网搜索的上游（如 Bedrock）：带 web search 或 web fetch 工具的请求改由此渠道发送，使用该渠道的设置，仍按原分组价格计费。留空则仍由本渠道发送。",
+    "Web search channel ID": "联网搜索渠道 ID"
   }
 }

@@ -1,9 +1,12 @@
 package service
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -14,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 func GetChannelConstraints(c *gin.Context) *dto.ChannelConstraints {
@@ -422,4 +426,52 @@ func pinnedChannelUnavailable(pin dto.ChannelPin, statusCode int, messageID stri
 // trail, which the retry log and the consume log's admin_info both read.
 func AppendUsedChannel(c *gin.Context, channelID int) {
 	c.Set("use_channel", append(c.GetStringSlice("use_channel"), fmt.Sprintf("%d", channelID)))
+}
+
+// WebSearchChannel returns the channel that sends a request using web search or
+// web fetch. A channel whose upstream cannot search, such as Bedrock, names
+// another channel in web_search_channel_id. The request then goes there
+// with that channel's own settings, and the user's group and price stay the
+// same. Other requests, and a target that is disabled or lacks the model, stay
+// on the selected channel.
+func WebSearchChannel(c *gin.Context, channel *model.Channel, modelName string) *model.Channel {
+	if channel == nil {
+		return channel
+	}
+	targetID := channel.GetOtherSettings().WebSearchChannelID
+	if targetID <= 0 || targetID == channel.Id {
+		return channel
+	}
+	storage, err := common.GetBodyStorage(c)
+	if err != nil {
+		return channel
+	}
+	body, err := storage.Bytes()
+	if err != nil || !bytes.Contains(body, []byte("web_search")) && !bytes.Contains(body, []byte("web_fetch")) {
+		return channel
+	}
+	// Claude names the tools web_search_<version> and web_fetch_<version>, the
+	// Responses API web_search, and chat completions asks with web_search_options.
+	searches := gjson.GetBytes(body, "web_search_options").Exists()
+	for _, tool := range gjson.GetBytes(body, "tools").Array() {
+		toolType := tool.Get("type").String()
+		if strings.HasPrefix(toolType, "web_search") || strings.HasPrefix(toolType, "web_fetch") {
+			searches = true
+			break
+		}
+	}
+	if !searches {
+		return channel
+	}
+	target, err := model.CacheGetChannel(targetID)
+	usable := err == nil && target.Status == common.ChannelStatusEnabled && slices.Contains(target.GetModels(), modelName)
+	if usable {
+		usable, _ = model.ChannelSatisfiesFilters(target, modelName, GetChannelConstraints(c).Filters)
+	}
+	if !usable {
+		logger.LogWarn(c, common.LogText("web search channel unavailable, request stays on channel %d: web_search_channel_id=%d model=%s", channel.Id, targetID, modelName))
+		return channel
+	}
+	logger.LogInfo(c, common.LogText("web search request sent to channel %d instead of channel %d", target.Id, channel.Id))
+	return target
 }

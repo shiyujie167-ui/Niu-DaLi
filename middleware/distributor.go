@@ -131,7 +131,9 @@ func Distribute() func(c *gin.Context) {
 			}
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
-		SetupContextForSelectedChannel(c, channel, modelRequest.Model)
+		// Affinity remembers the channel the group chose, not the one that
+		// sends a web search for it.
+		SetupContextForSelectedChannel(c, service.WebSearchChannel(c, channel, modelRequest.Model), modelRequest.Model)
 		c.Next()
 		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
 			service.RecordChannelAffinity(c, channel.Id)
