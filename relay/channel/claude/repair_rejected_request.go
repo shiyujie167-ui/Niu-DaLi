@@ -50,7 +50,8 @@ type rejectedRequestRepair struct {
 // upstream does not offer. So are thinking and tool_choice settings the model
 // does not have: tools that compare a channel with the official API expect those
 // to be rejected. They expect it of a forged thinking signature too, so that has
-// a setting of its own.
+// a setting of its own. Context editing the upstream does not offer is dropped:
+// it only clears old context, so the request still runs as the client wrote it.
 var rejectedRequestRepairs = []rejectedRequestRepair{
 	{"blocks in the latest assistant message cannot be modified", dropThinkingBlocks},
 	{"ids were found without `tool_result` blocks", addMissingToolResults},
@@ -61,6 +62,7 @@ var rejectedRequestRepairs = []rejectedRequestRepair{
 	{".input_schema", repairInputSchemas},
 	{"Only HTTPS URLs are supported", useHTTPSSources},
 	{"which is the maximum allowed number of output tokens", lowerMaxTokens},
+	{"context_management: Extra inputs are not permitted", dropContextManagement},
 	// The upstream lost the request before running it, so nothing runs twice.
 	{"Failed to read request body", nil},
 }
@@ -503,4 +505,10 @@ func lowerMaxTokens(body []byte, message string) ([]byte, error) {
 		return body, nil
 	}
 	return sjson.SetBytes(body, "max_tokens", limit)
+}
+
+// dropContextManagement sends the request without the context editing that an
+// upstream such as Bedrock rejects as an unknown field.
+func dropContextManagement(body []byte, _ string) ([]byte, error) {
+	return sjson.DeleteBytes(body, "context_management")
 }
