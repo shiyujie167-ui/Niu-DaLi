@@ -268,6 +268,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/balance-monitor/channels":     accessTokenScopeRule("billing:read"),
 	"GET /api/balance-monitor/sites/:id":    accessTokenScopeRule("billing:read"),
 	"POST /api/balance-monitor/refresh":     accessTokenScopeRule("billing:write"),
+	"POST /api/balance-monitor/login":       accessTokenScopeRule("billing:write"),
 	"POST /api/balance-monitor/sites":       accessTokenScopeRule("billing:write"),
 	"PUT /api/balance-monitor/sites/:id":    accessTokenScopeRule("billing:write"),
 	"DELETE /api/balance-monitor/sites/:id": accessTokenScopeRule("billing:write"),

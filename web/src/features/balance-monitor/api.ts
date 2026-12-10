@@ -21,6 +21,8 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
   BalanceMonitorChannelOption,
+  BalanceMonitorLoginPayload,
+  BalanceMonitorLoginResult,
   BalanceMonitorRefreshResult,
   BalanceMonitorSite,
   BalanceMonitorSiteDetail,
@@ -77,6 +79,16 @@ export async function updateBalanceMonitorSite(
 ): Promise<BalanceMonitorSite> {
   const res = await api.put<ServerResponse<BalanceMonitorSite>>(
     `/api/balance-monitor/sites/${id}`,
+    payload
+  )
+  return requireServerSuccess(res.data).data
+}
+
+export async function loginBalanceMonitorSite(
+  payload: BalanceMonitorLoginPayload
+): Promise<BalanceMonitorLoginResult> {
+  const res = await api.post<ServerResponse<BalanceMonitorLoginResult>>(
+    '/api/balance-monitor/login',
     payload
   )
   return requireServerSuccess(res.data).data

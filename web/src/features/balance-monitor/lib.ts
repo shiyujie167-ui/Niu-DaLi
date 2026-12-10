@@ -44,7 +44,8 @@ export const BALANCE_MONITOR_UNITS: {
 ]
 
 /**
- * 在上游站点执行的取凭据脚本。兼容 new-api 系把 token 存在
+ * 在上游站点的浏览器控制台里运行的取凭据脚本，供不支持账号密码一键获取的
+ * 上游类型使用。兼容 new-api 系把 token 存在
  * `token` / `access_token` 等键、把用户信息存成 JSON 的情况，并同时
  * 复制 cookie（用于 new-api 的 refresh 流程）。
  */
@@ -80,12 +81,6 @@ export const BALANCE_MONITOR_CREDENTIAL_SCRIPT = `(() => {
     alert('获取凭据失败：' + err);
   }
 })()`
-
-export function balanceMonitorBookmarkletHref(): string {
-  return `javascript:${encodeURIComponent(BALANCE_MONITOR_CREDENTIAL_SCRIPT)
-    .replaceAll('%0A', '')
-    .replaceAll('%20', ' ')}`
-}
 
 export function formatPercent(value: number | null | undefined): string {
   if (value == null || Number.isNaN(value)) return '-'
