@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"encoding/json"
 	"errors"
 	"net/url"
 	"sort"
@@ -127,7 +126,7 @@ func balanceMonitorSnapshotToView(snapshot *model.BalanceMonitorSnapshot) *balan
 
 // balanceMonitorBuildWindow 计算一个时间窗口内的收入、上游成本与毛利。
 // 收入来自绑定渠道的净消费（type=2 消费减去 type=6 退款），成本来自
-// 上游余额的下降；窗口只覆盖真实有采样的区间，避免把无数据的时间算成 0 成本。
+// 上游余额的下降；两者都只统计真实有采样覆盖的时间段。
 func balanceMonitorBuildWindow(site *model.BalanceMonitorSite, channelIds []int, hours float64, now int64, withChannels bool) *balanceMonitorWindowView {
 	view := &balanceMonitorWindowView{Hours: hours}
 	if len(channelIds) == 0 {
@@ -154,11 +153,8 @@ func balanceMonitorBuildWindow(site *model.BalanceMonitorSite, channelIds []int,
 		return view
 	}
 
-	start := since
-	if spend.FirstTs > start {
-		start = spend.FirstTs
-	}
-	quotaByChannel, err := model.SumBalanceMonitorChannelQuota(channelIds, start)
+	// 收入只统计成本实际覆盖的时间段，避免采样空档里的消费只有收入没有成本。
+	quotaByChannel, err := model.SumBalanceMonitorChannelQuota(channelIds, spend.Ranges)
 	if err != nil {
 		view.Reason = "load_failed"
 		return view
@@ -293,7 +289,7 @@ func GetBalanceMonitorState(c *gin.Context) {
 	}
 	for _, site := range sites {
 		view := balanceMonitorBuildSiteView(site, latestMap[site.Id], now, []float64{24})
-		if latest := view.Latest; latest != nil && latest.Ok {
+		if latest := view.Latest; site.Enabled && latest != nil && latest.Ok && now-latest.Ts <= int64(balanceMonitorFreshSeconds) {
 			state.Totals.Online++
 			state.Totals.BalanceCny += latest.Balance
 		}
@@ -346,11 +342,10 @@ func GetBalanceMonitorSiteDetail(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	view := balanceMonitorBuildSiteView(site, latestMap[site.Id], now, []float64{24, 24 * 7, 24 * 30})
-	channelIds := site.GetChannelIds()
+	view := balanceMonitorBuildSiteView(site, latestMap[site.Id], now, nil)
 	for _, windowHours := range []float64{24, 24 * 7, 24 * 30} {
 		key := balanceMonitorWindowKey(windowHours)
-		view.Windows[key] = balanceMonitorBuildWindow(site, channelIds, windowHours, now, true)
+		view.Windows[key] = balanceMonitorBuildWindow(site, view.ChannelIds, windowHours, now, true)
 	}
 	history := make([]*balanceMonitorSnapshotView, 0, len(snapshots))
 	for _, snapshot := range snapshots {
@@ -383,7 +378,7 @@ func balanceMonitorParseCredential(raw string) (token, cookie string, userId int
 			UserId      int    `json:"user_id"`
 			UserIdSnake int    `json:"userId"`
 		}
-		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		if err := common.UnmarshalJsonStr(raw, &payload); err != nil {
 			return "", "", 0, errors.New("粘贴的 JSON 无法解析")
 		}
 		token = payload.AccessToken
@@ -580,9 +575,15 @@ func UpdateBalanceMonitorSite(c *gin.Context) {
 		if token, cookie, userId, parseErr := balanceMonitorParseCredential(req.AccessToken); parseErr != nil {
 			common.ApiErrorMsg(c, parseErr.Error())
 			return
-		} else if token != "" || cookie != "" {
-			site.AccessToken = token
-			site.Cookie = cookie
+		} else {
+			// 只覆盖本次粘贴里出现的凭据；只粘贴令牌时保留已保存的 Cookie，
+			// 否则 new-api 上游失去自动刷新能力。整体清空请用 clear_credentials。
+			if token != "" {
+				site.AccessToken = token
+			}
+			if cookie != "" {
+				site.Cookie = cookie
+			}
 			if userId > 0 {
 				site.UserId = userId
 			}

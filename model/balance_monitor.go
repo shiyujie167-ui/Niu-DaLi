@@ -1,7 +1,7 @@
 package model
 
 import (
-	"encoding/json"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 
@@ -72,6 +72,15 @@ type BalanceMonitorSpend struct {
 	LastTs  int64   `json:"last_ts"`
 	// Covered 是真正参与计算的相邻区间总秒数（间隔过大的区间被跳过）。
 	Covered int64 `json:"covered"`
+	// Ranges 是参与计算的时间段（已合并相邻区间，左闭右开）。收入只统计
+	// 这些时间段内的日志，保证收入与成本覆盖同一段时间。
+	Ranges []BalanceMonitorRange `json:"-"`
+}
+
+// BalanceMonitorRange 是一个左闭右开的时间段 [Start, End)。
+type BalanceMonitorRange struct {
+	Start int64
+	End   int64
 }
 
 // HasEnabledBalanceMonitorSites 判断是否需要运行采样任务。
@@ -100,7 +109,7 @@ func (s *BalanceMonitorSite) GetChannelIds() []int {
 		return nil
 	}
 	var ids []int
-	if err := json.Unmarshal(s.ChannelIds, &ids); err != nil {
+	if err := common.Unmarshal(s.ChannelIds, &ids); err != nil {
 		return nil
 	}
 	out := make([]int, 0, len(ids))
@@ -122,7 +131,7 @@ func (s *BalanceMonitorSite) SetChannelIds(ids []int) error {
 	if ids == nil {
 		ids = []int{}
 	}
-	b, err := json.Marshal(ids)
+	b, err := common.Marshal(ids)
 	if err != nil {
 		return err
 	}
@@ -146,6 +155,16 @@ func (s *BalanceMonitorSite) Insert() error {
 func (s *BalanceMonitorSite) Update() error {
 	s.UpdatedTime = common.GetTimestamp()
 	return DB.Save(s).Error
+}
+
+// UpdateBalanceMonitorSiteCredentials 只写回凭据列。采样协程持有的站点可能已被
+// 管理员修改或删除，整行 Save 会覆盖这些修改甚至重建已删除的站点。
+func UpdateBalanceMonitorSiteCredentials(id int, accessToken, cookie string) error {
+	return DB.Model(&BalanceMonitorSite{}).Where("id = ?", id).Updates(map[string]any{
+		"access_token": accessToken,
+		"cookie":       cookie,
+		"updated_time": common.GetTimestamp(),
+	}).Error
 }
 
 func DeleteBalanceMonitorSiteById(id int) error {
@@ -225,6 +244,11 @@ func GetBalanceMonitorSpend(siteId int, sinceTs int64) (*BalanceMonitorSpend, er
 				spend.TopUp -= delta
 			}
 			spend.Covered += gap
+			if last := len(spend.Ranges) - 1; last >= 0 && spend.Ranges[last].End == prevTs {
+				spend.Ranges[last].End = snap.Ts
+			} else {
+				spend.Ranges = append(spend.Ranges, BalanceMonitorRange{Start: prevTs, End: snap.Ts})
+			}
 		}
 		prevTs, prevBal = snap.Ts, snap.Balance
 	}
@@ -239,14 +263,21 @@ type BalanceMonitorChannelQuota struct {
 	Requests  int64 `json:"requests"`
 }
 
-// SumBalanceMonitorChannelQuota 汇总绑定渠道在给定时间之后的净消费额度
+// SumBalanceMonitorChannelQuota 汇总绑定渠道在给定时间段内的净消费额度
 // （消费 type=2 减去退款 type=6）与消费请求数。日志可能存放在独立的 LOG_DB（含
 // ClickHouse），因此统一走 LOG_DB 而不是主库。
-func SumBalanceMonitorChannelQuota(channelIds []int, sinceTs int64) (map[int]BalanceMonitorChannelQuota, error) {
+func SumBalanceMonitorChannelQuota(channelIds []int, ranges []BalanceMonitorRange) (map[int]BalanceMonitorChannelQuota, error) {
 	out := make(map[int]BalanceMonitorChannelQuota, len(channelIds))
-	if len(channelIds) == 0 {
+	if len(channelIds) == 0 || len(ranges) == 0 {
 		return out, nil
 	}
+	rangeConds := make([]string, 0, len(ranges))
+	rangeArgs := make([]any, 0, len(ranges)*2)
+	for _, r := range ranges {
+		rangeConds = append(rangeConds, "(created_at >= ? AND created_at < ?)")
+		rangeArgs = append(rangeArgs, r.Start, r.End)
+	}
+	rangeWhere := strings.Join(rangeConds, " OR ")
 	const chunkSize = 200
 	for start := 0; start < len(channelIds); start += chunkSize {
 		end := min(start+chunkSize, len(channelIds))
@@ -256,7 +287,7 @@ func SumBalanceMonitorChannelQuota(channelIds []int, sinceTs int64) (map[int]Bal
 			Select("channel_id, COALESCE(SUM(CASE WHEN type = ? THEN quota ELSE -quota END), 0) AS quota, COALESCE(SUM(CASE WHEN type = ? THEN 1 ELSE 0 END), 0) AS requests", LogTypeConsume, LogTypeConsume).
 			Where("type IN ?", []int{LogTypeConsume, LogTypeRefund}).
 			Where("channel_id IN ?", chunk).
-			Where("created_at >= ?", sinceTs).
+			Where(rangeWhere, rangeArgs...).
 			Group("channel_id").
 			Scan(&rows).Error
 		if err != nil {

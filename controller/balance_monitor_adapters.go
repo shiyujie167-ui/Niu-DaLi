@@ -45,11 +45,9 @@ type balanceMonitorHTTPResponse struct {
 
 type balanceMonitorFetchResult struct {
 	// Balance 已换算为人民币。
-	Balance     float64
-	Used        *float64
-	Note        string
-	AccessToken string
-	Cookie      string
+	Balance float64
+	Used    *float64
+	Note    string
 }
 
 var balanceMonitorGenericPaths = []string{
@@ -246,7 +244,6 @@ func balanceMonitorFetchNewAPI(ctx context.Context, site *model.BalanceMonitorSi
 	if err != nil {
 		return nil, err
 	}
-	refreshedToken, refreshedCookie := "", ""
 	if resp.Status == http.StatusUnauthorized || resp.Status == http.StatusForbidden {
 		if site.Cookie == "" {
 			return nil, errBalanceMonitorNeedLogin
@@ -255,7 +252,10 @@ func balanceMonitorFetchNewAPI(ctx context.Context, site *model.BalanceMonitorSi
 		if refreshErr != nil {
 			return nil, errBalanceMonitorNeedLogin
 		}
-		refreshedToken, refreshedCookie = token, cookie
+		// 刷新可能轮换一次性的 refresh cookie，必须立刻落库，不能等到采样成功。
+		if saveErr := model.UpdateBalanceMonitorSiteCredentials(site.Id, token, cookie); saveErr != nil {
+			common.SysError(common.LogText("failed to persist refreshed balance monitor credentials for site %d: %s", site.Id, saveErr.Error()))
+		}
 		site.AccessToken, site.Cookie = token, cookie
 		resp, err = balanceMonitorRequest(ctx, site, http.MethodGet, "/api/user/self", extra)
 		if err != nil {
@@ -285,20 +285,16 @@ func balanceMonitorFetchNewAPI(ctx context.Context, site *model.BalanceMonitorSi
 			return nil, errors.New("接口可访问，但没有找到 quota 或余额字段")
 		}
 		result := &balanceMonitorFetchResult{
-			Balance:     balanceMonitorRound(balanceMonitorToCNY(value, site.Unit)),
-			Note:        fmt.Sprintf("字段 %s", key),
-			AccessToken: refreshedToken,
-			Cookie:      refreshedCookie,
+			Balance: balanceMonitorRound(balanceMonitorToCNY(value, site.Unit)),
+			Note:    fmt.Sprintf("字段 %s", key),
 		}
 		return result, nil
 	}
 
 	balanceUSD := quota / quotaPerUnit
 	result := &balanceMonitorFetchResult{
-		Balance:     balanceMonitorRound(balanceUSD * rate),
-		Note:        fmt.Sprintf("quota %s ÷ %s × %s", formatBalanceMonitorNumber(quota), formatBalanceMonitorNumber(quotaPerUnit), formatBalanceMonitorNumber(rate)),
-		AccessToken: refreshedToken,
-		Cookie:      refreshedCookie,
+		Balance: balanceMonitorRound(balanceUSD * rate),
+		Note:    fmt.Sprintf("quota %s ÷ %s × %s", formatBalanceMonitorNumber(quota), formatBalanceMonitorNumber(quotaPerUnit), formatBalanceMonitorNumber(rate)),
 	}
 	if hasUsed {
 		usedCNY := usedQuota / quotaPerUnit * rate
@@ -483,7 +479,7 @@ func formatBalanceMonitorNumber(value float64) string {
 	return strconv.FormatFloat(value, 'f', -1, 64)
 }
 
-// balanceMonitorSampleSite 采样一个站点并落库；凭据刷新会写回站点。
+// balanceMonitorSampleSite 采样一个站点并落库；凭据刷新在适配器内即时写回。
 func balanceMonitorSampleSite(ctx context.Context, site *model.BalanceMonitorSite) *model.BalanceMonitorSnapshot {
 	start := time.Now()
 	snapshot := &model.BalanceMonitorSnapshot{
@@ -499,22 +495,6 @@ func balanceMonitorSampleSite(ctx context.Context, site *model.BalanceMonitorSit
 		snapshot.Ok = true
 		snapshot.Balance = balanceMonitorRound(result.Balance)
 		snapshot.Currency = "CNY"
-		if result.AccessToken != "" || result.Cookie != "" {
-			changed := false
-			if result.AccessToken != "" && result.AccessToken != site.AccessToken {
-				site.AccessToken = result.AccessToken
-				changed = true
-			}
-			if result.Cookie != "" && result.Cookie != site.Cookie {
-				site.Cookie = result.Cookie
-				changed = true
-			}
-			if changed {
-				if saveErr := site.Update(); saveErr != nil {
-					common.SysError(common.LogText("failed to persist refreshed balance monitor credentials for site %d: %s", site.Id, saveErr.Error()))
-				}
-			}
-		}
 	}
 	if err := model.InsertBalanceMonitorSnapshot(snapshot); err != nil {
 		common.SysError(common.LogText("failed to save balance monitor snapshot for site %d: %s", site.Id, err.Error()))

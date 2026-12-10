@@ -91,6 +91,8 @@ func TestBalanceMonitorSpendDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, int64(900), spend.Covered, "failed samples are skipped and gaps beyond the limit are excluded")
 			assert.Equal(t, base, spend.FirstTs)
 			assert.Equal(t, samples[len(samples)-1].Ts, spend.LastTs)
+			assert.Equal(t, []BalanceMonitorRange{{Start: base, End: base + 900}}, spend.Ranges,
+				"adjacent covered intervals merge and the over-limit gap is not a revenue range")
 
 			require.NoError(t, DeleteBalanceMonitorSiteById(site.Id))
 			var snapshotCount int64
@@ -102,7 +104,7 @@ func TestBalanceMonitorSpendDatabaseMatrix(t *testing.T) {
 	}
 }
 
-// TestSumBalanceMonitorChannelQuota 验证消费减退款、时间窗口和渠道过滤。
+// TestSumBalanceMonitorChannelQuota 验证消费减退款、只统计覆盖时间段和渠道过滤。
 func TestSumBalanceMonitorChannelQuota(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "balance-monitor-logs.db")), &gorm.Config{})
 	require.NoError(t, err)
@@ -126,7 +128,10 @@ func TestSumBalanceMonitorChannelQuota(t *testing.T) {
 		{7, LogTypeConsume, 100, 1000},
 		{7, LogTypeRefund, 30, 1100},
 		{7, LogTypeConsume, 50, 900},
+		{7, LogTypeConsume, 40, 1300},
 		{8, LogTypeConsume, 10, 1000},
+		{8, LogTypeConsume, 1, 1200},
+		{8, LogTypeConsume, 5, 2000},
 		{9, 5, 999, 1000},
 	}
 	for _, row := range rows {
@@ -136,13 +141,18 @@ func TestSumBalanceMonitorChannelQuota(t *testing.T) {
 		).Error)
 	}
 
-	got, err := SumBalanceMonitorChannelQuota([]int{7, 8, 9}, 1000)
+	ranges := []BalanceMonitorRange{{Start: 1000, End: 1200}, {Start: 1900, End: 2100}}
+	got, err := SumBalanceMonitorChannelQuota([]int{7, 8, 9}, ranges)
 	require.NoError(t, err)
 	assert.Len(t, got, 2)
-	assert.Equal(t, int64(70), got[7].Quota, "refunds are subtracted and rows before the window are ignored")
+	assert.Equal(t, int64(70), got[7].Quota, "refunds are subtracted; rows before a range or inside a sampling gap are ignored")
 	assert.Equal(t, int64(1), got[7].Requests)
-	assert.Equal(t, int64(10), got[8].Quota)
-	assert.Equal(t, int64(1), got[8].Requests)
+	assert.Equal(t, int64(15), got[8].Quota, "every covered range counts and range ends are exclusive")
+	assert.Equal(t, int64(2), got[8].Requests)
 	_, ok := got[9]
 	assert.False(t, ok, "non consume/refund log types are ignored")
+
+	empty, err := SumBalanceMonitorChannelQuota([]int{7}, nil)
+	require.NoError(t, err)
+	assert.Empty(t, empty, "no covered range means no revenue")
 }
