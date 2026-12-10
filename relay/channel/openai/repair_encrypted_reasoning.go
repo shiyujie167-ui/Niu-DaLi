@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"io"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +32,22 @@ const (
 	// maxHeldResponsesFrames bounds the frames held back while waiting for the
 	// first event that is not an account pool's own.
 	maxHeldResponsesFrames = 8
+	// maxLoggedItemShapes and maxLoggedShapeLength bound the item shapes logged
+	// when the repair finds nothing more to drop.
+	maxLoggedItemShapes  = 12
+	maxLoggedShapeLength = 600
+)
+
+var (
+	// rejectedItemID finds the input item an upstream rejection names, as in
+	// "The encrypted content for item amsg_... could not be verified".
+	rejectedItemID = regexp.MustCompile(`\bitem ([A-Za-z0-9_-]+)`)
+	// shapeName matches the keys, types and roles an item shape shows as they
+	// are; anything else could be content.
+	shapeName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,40}$`)
+	// shapeLengths finds the lengths in an item shape, which items of one
+	// structure do not share.
+	shapeLengths = regexp.MustCompile(`(str|\[)[0-9]+`)
 )
 
 // doResponsesRequest sends a Responses request. On a channel with
@@ -82,6 +100,7 @@ func doResponsesRequest(a channel.Adaptor, c *gin.Context, info *relaycommon.Rel
 		}
 		repaired, err := dropEncryptedItems(body)
 		if err != nil || bytes.Equal(repaired, body) {
+			logger.LogInfo(c, common.LogText("Responses repair found nothing more to drop: %s", describeEncryptedInput(body, gjson.GetBytes(rejection, "error.message").String())))
 			return resp, nil
 		}
 		body = repaired
@@ -250,4 +269,134 @@ func responsesStreamFailure(eventType string, event gjson.Result) (gjson.Result,
 		return event.Get("response.error"), true
 	}
 	return gjson.Result{}, false
+}
+
+// describeEncryptedInput describes, without their content, the input of a
+// request the upstream still rejects for encrypted content after the repair
+// dropped all it knows: the rejection, how many items of each type the input
+// holds, and the shapes of its items. Codex keeps encrypted content in more
+// places than reasoning, and the shapes show where. Shapes are picked in turn:
+// the item the rejection names, the first item of each type, items whose
+// shape mentions encryption, then any other structure, one item per structure.
+func describeEncryptedInput(body []byte, rejection string) string {
+	if len(rejection) > 300 {
+		rejection = rejection[:300]
+	}
+	items := gjson.GetBytes(body, "input").Array()
+	named := ""
+	if match := rejectedItemID.FindStringSubmatch(rejection); match != nil {
+		named = match[1]
+	}
+	kinds := make([]string, len(items))
+	shapes := make([]string, len(items))
+	counts := map[string]int{}
+	var order []string
+	for i, item := range items {
+		kind := shapeValue(item.Get("type"))
+		if role := item.Get("role"); role.Exists() {
+			kind += "/" + shapeValue(role)
+		}
+		if counts[kind] == 0 {
+			order = append(order, kind)
+		}
+		counts[kind]++
+		kinds[i] = kind
+		shapes[i] = itemShape(item)
+	}
+	var picked []string
+	structures := map[string]bool{}
+	pick := func(i int, label string) {
+		structure := shapeLengths.ReplaceAllString(shapes[i], "")
+		if structures[structure] || len(picked) == maxLoggedItemShapes {
+			return
+		}
+		structures[structure] = true
+		shape := shapes[i]
+		if len(shape) > maxLoggedShapeLength {
+			shape = shape[:maxLoggedShapeLength] + "..."
+		}
+		picked = append(picked, label+shape)
+	}
+	for i, item := range items {
+		if named != "" && item.Get("id").String() == named {
+			pick(i, "named ")
+		}
+	}
+	firstOfKind := map[string]bool{}
+	for i := range items {
+		if !firstOfKind[kinds[i]] {
+			firstOfKind[kinds[i]] = true
+			pick(i, "")
+		}
+	}
+	for i := range items {
+		if strings.Contains(strings.ToLower(shapes[i]), "encrypt") {
+			pick(i, "")
+		}
+	}
+	for i := range items {
+		pick(i, "")
+	}
+	var tally strings.Builder
+	for i, kind := range order {
+		if i > 0 {
+			tally.WriteString(", ")
+		}
+		tally.WriteString(kind + "=" + strconv.Itoa(counts[kind]))
+	}
+	return "rejection " + strconv.Quote(rejection) + "; items " + tally.String() + "; shapes " + strings.Join(picked, " | ")
+}
+
+// itemShape writes a JSON value with its keys, types and roles and without
+// its content: a string becomes its length, an array its length and the shape
+// of its first element.
+func itemShape(value gjson.Result) string {
+	switch {
+	case value.IsObject():
+		var b strings.Builder
+		b.WriteByte('{')
+		first := true
+		value.ForEach(func(key, field gjson.Result) bool {
+			if !first {
+				b.WriteByte(',')
+			}
+			first = false
+			name := key.String()
+			if !shapeName.MatchString(name) {
+				name = "?"
+			}
+			b.WriteString(name + ":")
+			if name == "type" || name == "role" {
+				b.WriteString(shapeValue(field))
+			} else {
+				b.WriteString(itemShape(field))
+			}
+			return true
+		})
+		b.WriteByte('}')
+		return b.String()
+	case value.IsArray():
+		elements := value.Array()
+		if len(elements) == 0 {
+			return "[]"
+		}
+		return "[" + strconv.Itoa(len(elements)) + "x" + itemShape(elements[0]) + "]"
+	case value.Type == gjson.String:
+		return "str" + strconv.Itoa(len(value.String()))
+	case value.Type == gjson.Number:
+		return "num"
+	case value.Type == gjson.True || value.Type == gjson.False:
+		return "bool"
+	default:
+		return "null"
+	}
+}
+
+// shapeValue shows a type or role as it is when it looks like one, and
+// otherwise as a string of its length.
+func shapeValue(value gjson.Result) string {
+	if value.Type == gjson.String && shapeName.MatchString(value.String()) {
+		return value.String()
+	}
+	return itemShape(value)
 }
