@@ -21,6 +21,7 @@ import type { BalanceMonitorSiteKind, BalanceMonitorUnit } from './types'
 export const balanceMonitorQueryKeys = {
   state: ['balance-monitor', 'state'] as const,
   channels: ['balance-monitor', 'channels'] as const,
+  alertSettings: ['balance-monitor', 'alert-settings'] as const,
   detail: (id: number, hours: number) =>
     ['balance-monitor', 'sites', id, hours] as const,
 }

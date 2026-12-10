@@ -72,6 +72,7 @@ export function ChannelsDialog(props: {
         unit: site.unit,
         user_id: site.user_id,
         remark: site.remark,
+        alert_threshold: site.alert_threshold,
         enabled: site.enabled,
         channel_ids: selected,
       })

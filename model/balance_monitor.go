@@ -41,9 +41,13 @@ type BalanceMonitorSite struct {
 	UserId int `json:"user_id" gorm:"bigint"`
 	// ChannelIds 保存本站绑定给该上游的渠道 ID（JSON 数组），用于按渠道
 	// 汇总收入。以 JSON 保存以便三种数据库行为一致。
-	ChannelIds  JSONValue      `json:"-" gorm:"type:json"`
-	Enabled     bool           `json:"enabled"`
-	Remark      string         `json:"remark,omitempty" gorm:"type:varchar(255)"`
+	ChannelIds JSONValue `json:"-" gorm:"type:json"`
+	Enabled    bool      `json:"enabled"`
+	Remark     string    `json:"remark,omitempty" gorm:"type:varchar(255)"`
+	// AlertThreshold 是余额报警阈值（人民币），0 表示不报警。
+	AlertThreshold float64 `json:"alert_threshold"`
+	// AlertedAt 是余额低于阈值时最近一次发出报警的时间，0 表示当前没有报警。
+	AlertedAt   int64          `json:"alerted_at" gorm:"bigint"`
 	CreatedTime int64          `json:"created_time" gorm:"bigint"`
 	UpdatedTime int64          `json:"updated_time" gorm:"bigint"`
 	DeletedAt   gorm.DeletedAt `json:"-" gorm:"index"`
@@ -165,6 +169,11 @@ func UpdateBalanceMonitorSiteCredentials(id int, accessToken, cookie string) err
 		"cookie":       cookie,
 		"updated_time": common.GetTimestamp(),
 	}).Error
+}
+
+// UpdateBalanceMonitorSiteAlertedAt 只写回报警状态列，原因同上。
+func UpdateBalanceMonitorSiteAlertedAt(id int, alertedAt int64) error {
+	return DB.Model(&BalanceMonitorSite{}).Where("id = ?", id).Update("alerted_at", alertedAt).Error
 }
 
 func DeleteBalanceMonitorSiteById(id int) error {
