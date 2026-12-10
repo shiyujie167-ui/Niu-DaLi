@@ -233,3 +233,29 @@ func TestDoResponsesRequestDropsUnverifiableReasoning(t *testing.T) {
 		})
 	}
 }
+
+func TestDescribeEncryptedInputShowsShapesWithoutContent(t *testing.T) {
+	body := `{"model":"gpt-6-astra","input":[` +
+		`{"type":"message","role":"user","content":[{"type":"input_text","text":"secret question"}]},` +
+		`{"type":"message","role":"assistant","id":"amsg_01a2","content":[{"type":"encrypted_text","encrypted_content":"gAAAAsecret1"}]},` +
+		`{"type":"function_call","call_id":"c1","name":"shell","arguments":"{\"cmd\":\"cat secret\"}"},` +
+		`{"type":"function_call_output","call_id":"c1","output":"secret output"},` +
+		`{"type":"message","role":"user","content":[{"type":"input_text","text":"a much longer secret question"}]},` +
+		`{"type":"function_call_output","call_id":"c2","output":[{"type":"input_text","encrypted_output":"gAAAAsecret2"}]},` +
+		`{"type":"message","role":"assistant","id":"amsg_01a3","content":[{"type":"encrypted_text","encrypted_content":"gAAAAsecret3"}],"secret key":1},` +
+		`{"type":"secret type with spaces"}` +
+		`]}`
+	got := describeEncryptedInput([]byte(body), "The encrypted content for item amsg_01a3 could not be verified.")
+
+	assert.NotContains(t, got, "secret question")
+	assert.NotContains(t, got, "gAAAA")
+	assert.NotContains(t, got, "cat secret")
+	assert.NotContains(t, got, "secret key")
+	assert.NotContains(t, got, "secret type")
+	assert.Contains(t, got, `rejection "The encrypted content for item amsg_01a3 could not be verified."`)
+	assert.Contains(t, got, "items message/user=2, message/assistant=2, function_call=1, function_call_output=2, str23=1;")
+	assert.Contains(t, got, "shapes named {type:message,role:assistant,id:str9,content:[1x{type:encrypted_text,encrypted_content:str12}],?:num} | ")
+	assert.Contains(t, got, "{type:function_call_output,call_id:str2,output:str13}")
+	assert.Contains(t, got, "{type:function_call_output,call_id:str2,output:[1x{type:input_text,encrypted_output:str12}]}")
+	assert.Equal(t, 1, strings.Count(got, "{type:message,role:user,"), got)
+}
