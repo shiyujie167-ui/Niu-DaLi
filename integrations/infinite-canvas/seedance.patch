@@ -177,7 +177,7 @@
                  key={value}
 --- /dev/null
 +++ b/web/src/lib/seedance-capabilities.ts
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,66 @@
 +// 88API official and cloud contracts, verified 2026-10-12.
 +// Exact model IDs only: similarly named models at other providers are unrelated.
 +export type SeedanceCapabilities = {
@@ -227,9 +227,12 @@
 +// The DLN gateway (Niu-DaLi) exposes the same multi-asset Seedance contract as
 +// the 88API direct endpoint, so its address alone is enough to opt in — the
 +// channel editor no longer needs the per-channel adapter switch to be set.
++// Its old address stays: browsers that saved it keep using it.
++const dlnGatewayHosts = ["www.daliniu.vip", "8.216.57.93"];
++
 +export function isDlnGateway(baseUrl: string): boolean {
 +    try {
-+        return new URL(baseUrl).hostname === "8.216.57.93";
++        return dlnGatewayHosts.includes(new URL(baseUrl).hostname);
 +    } catch {
 +        return false;
 +    }
@@ -248,18 +251,18 @@
  import i18n from "@/i18n";
  import { computeVideoSize, inferVideoRatio, parseVideoResolution } from "@/lib/media-size";
  import { modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
-@@ -11,7 +12,9 @@
-     "minmax-h3": { resolutions: ["768", "2k"], ratios: ["16:9", "9:16", "1:1"] },
- };
+@@ -13,7 +14,9 @@
+ // The gateway, and its old address, which browsers that saved it keep using.
+ const gatewayOrigins = ["https://www.daliniu.vip", "https://8.216.57.93"];
  
 -export function getNiuVideoCapabilities(baseUrl: string, model: string) {
 +export function getNiuVideoCapabilities(baseUrl: string, model: string, videoAdapter?: VideoAdapter) {
 +    const seedance = usesSeedanceAdapter({baseUrl, videoAdapter}) ? getSeedanceCapabilities(modelOptionName(model)) : undefined;
 +    if (seedance) return seedance;
      try {
-         if (new URL(baseUrl).origin !== "https://8.216.57.93") return undefined;
+         if (!gatewayOrigins.includes(new URL(baseUrl).origin)) return undefined;
      } catch {
-@@ -25,8 +28,14 @@
+@@ -27,8 +30,14 @@
      const model = config.model || config.videoModel;
      if (resolveModelScript(config, model)) return "";
      const request = resolveModelRequestConfig(config, model);
@@ -672,9 +675,10 @@
 +});
 --- /dev/null
 +++ b/web/tests/video-config.test.ts
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,66 @@
 +import { afterAll, beforeAll, expect, test } from "bun:test";
 +
++import { usesSeedanceAdapter } from "../src/lib/seedance-capabilities";
 +import type { AiConfig } from "../src/stores/use-config-store";
 +import { installBrowserStorage } from "./helpers/browser-storage";
 +
@@ -724,4 +728,17 @@
 +test("models without a capability entry still normalise their size", () => {
 +    const config: AiConfig = { ...structuredClone(defaultConfig), model: "default::unlisted-video", videoModel: "default::unlisted-video", vquality: "720", size: "16:9", channels: [{ ...structuredClone(defaultConfig.channels[0]), apiKey: "fixture-key" }] };
 +    expect(buildVideoConfig(config, "default::unlisted-video").size).toBe("1280x720");
++});
++
++test.each(["https://www.daliniu.vip", "https://www.daliniu.vip/v1", "https://8.216.57.93", "http://8.216.57.93/v1"])(
++    "the DLN gateway at %s uses Seedance without the adapter switch",
++    (baseUrl) => {
++        expect(usesSeedanceAdapter({ baseUrl })).toBe(true);
++        expect(usesSeedanceAdapter({ baseUrl, videoAdapter: "standard" })).toBe(false);
++    },
++);
++
++test("another gateway needs the adapter switch for Seedance", () => {
++    expect(usesSeedanceAdapter({ baseUrl: "https://other-gateway.example/v1" })).toBe(false);
++    expect(usesSeedanceAdapter({ baseUrl: "https://other-gateway.example/v1", videoAdapter: "88api" })).toBe(true);
 +});
