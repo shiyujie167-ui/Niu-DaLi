@@ -581,6 +581,7 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, req.URL.Scheme+"://"+req.URL.Host)
 	// A retry that gets no ID must not log the ID of an earlier attempt.
 	c.Set(common2.UpstreamRequestIdKey, "")
+	common2.SetContextKey(c, appconstant.ContextKeyPublicAwsRequestId, "")
 	resp, err := relayClient.Do(req)
 	if err != nil {
 		// A url.Error quotes the request URL, whose query may carry a
@@ -608,12 +609,16 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 
 	// Sub2API upstreams name the request in their own headers. The ID of an
 	// account pool is preferred to the usage ID: it belongs to the system that
-	// knows which account served the request.
-	for _, header := range []string{common2.RequestIdKey, "X-Pool-Request-Id", "X-Sub2api-Usage-Id"} {
+	// knows which account served the request. Upstreams on Bedrock may only
+	// name it by the AWS ID.
+	for _, header := range []string{common2.RequestIdKey, "X-Pool-Request-Id", "X-Sub2api-Usage-Id", "X-Amzn-Requestid"} {
 		if upID := resp.Header.Get(header); upID != "" {
 			c.Set(common2.UpstreamRequestIdKey, upID)
 			break
 		}
+	}
+	if info.ChannelOtherSettings.ClaudeUpstreamRejections {
+		common2.SetContextKey(c, appconstant.ContextKeyPublicAwsRequestId, resp.Header.Get("X-Amzn-Requestid"))
 	}
 
 	// The transport closes req.Body once it has written it. Closing it here

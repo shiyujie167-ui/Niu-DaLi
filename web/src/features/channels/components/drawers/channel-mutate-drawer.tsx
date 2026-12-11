@@ -356,6 +356,7 @@ const SENSITIVE_FORM_FIELDS = [
   'claude_request_repair',
   'claude_signature_repair',
   'claude_official_params',
+  'claude_upstream_rejections',
   'claude_json_keep_alive',
   'claude_cache_session',
   'web_search_channel_id',
@@ -2202,6 +2203,34 @@ export function ChannelMutateDrawer({
             <FormDescription>
               {t(
                 'When a request sets thinking or sampling parameters that the official Claude API rejects for the model, such as a thinking budget on Claude Opus 5.5, answer with the same 400 instead of sending it upstream. For upstreams that accept these requests, so tools that compare a channel with the official API see the same behavior. When off, such requests are only logged. No effect with body passthrough.'
+              )}
+            </FormDescription>
+          </div>
+          <FormControl>
+            <Switch
+              disabled={sensitiveLocked}
+              checked={field.value === true}
+              onCheckedChange={field.onChange}
+            />
+          </FormControl>
+        </FormItem>
+      )}
+    />
+  )
+
+  const claudeUpstreamRejectionsFields = currentType === 14 && (
+    <FormField
+      control={form.control}
+      name='claude_upstream_rejections'
+      render={({ field }) => (
+        <FormItem className='flex items-center justify-between px-4 py-3'>
+          <div className='space-y-0.5'>
+            <FormLabel>
+              {t('Let the upstream reject invalid requests')}
+            </FormLabel>
+            <FormDescription>
+              {t(
+                "Send a request with a negative max_tokens or an unknown message role to the upstream instead of rejecting it here, so the client gets the upstream's own error. Error responses also carry the upstream's AWS request ID in the request-id and x-amzn-requestid headers. For Bedrock upstreams that reject such requests."
               )}
             </FormDescription>
           </div>
@@ -5301,6 +5330,7 @@ export function ChannelMutateDrawer({
                 {claudeRequestRepairFields}
                 {claudeSignatureRepairFields}
                 {claudeOfficialParamsFields}
+                {claudeUpstreamRejectionsFields}
                 {claudeJSONKeepAliveFields}
                 {claudeCacheSessionFields}
                 {webSearchChannelFields}

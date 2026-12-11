@@ -80,6 +80,12 @@ const (
 	// ContextKeyPublicRequestValidationError marks a gateway-generated error with a safe field message.
 	ContextKeyPublicRequestValidationError ContextKey = "public_request_validation_error"
 
+	// ContextKeyNegativeMaxTokens holds the negative max_tokens of a Claude request, as the client wrote it.
+	ContextKeyNegativeMaxTokens ContextKey = "negative_max_tokens"
+
+	// ContextKeyPublicAwsRequestId holds the AWS request ID of the last upstream response, when the channel shows it to clients.
+	ContextKeyPublicAwsRequestId ContextKey = "public_aws_request_id"
+
 	// ContextKeyAdminRejectReason stores an admin-only reject/block reason extracted from upstream responses.
 	// It is not returned to end users, but can be persisted into consume/error logs for debugging.
 	ContextKeyAdminRejectReason ContextKey = "admin_reject_reason"

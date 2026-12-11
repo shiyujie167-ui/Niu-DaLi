@@ -4,8 +4,13 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -99,4 +104,50 @@ func TestValidateClaudeRequestKeepsMaxTokensNormalization(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, request.MaxTokens)
 	})
+}
+
+// TestClaudeUpstreamRejectionsKeepOtherChecks pins what a channel with
+// claude_upstream_rejections still rejects itself: every max_tokens that could
+// reach billing arithmetic, and all that token counting, which calls no
+// upstream, is asked to count.
+func TestClaudeUpstreamRejectionsKeepOtherChecks(t *testing.T) {
+	const badRole = `{"model":"claude-opus-5-5","max_tokens":16,"messages":[{"role":"foo","content":"hi"}]}`
+	negative := func(rest string) string {
+		return `{"model":"claude-opus-5-5","max_tokens":-1,"messages":[{"role":"user","content":"hi"}]` + rest + `}`
+	}
+	newContext := func(t *testing.T, body string) *gin.Context {
+		c := newClaudeValidationContext(t, body)
+		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{ClaudeUpstreamRejections: true})
+		return c
+	}
+
+	t.Run("a negative max_tokens is not read as a number", func(t *testing.T) {
+		c := newContext(t, negative(""))
+		request, err := GetAndValidateRequest(c, types.RelayFormatClaude)
+		require.NoError(t, err)
+		require.Nil(t, request.(*dto.ClaudeRequest).MaxTokens)
+		require.Equal(t, "-1", common.GetContextKeyString(c, constant.ContextKeyNegativeMaxTokens))
+	})
+
+	for _, tc := range []struct {
+		name    string
+		request string
+		wantErr string
+	}{
+		{"huge max_tokens", `{"model":"claude-opus-5-5","max_tokens":18446744073686646784,"messages":[{"role":"user","content":"hi"}]}`, "max_tokens is invalid"},
+		{"max_tokens of another type", `{"model":"claude-opus-5-5","max_tokens":"-1","messages":[{"role":"user","content":"hi"}]}`, "cannot unmarshal"},
+		{"a negative max_tokens and then a huge one", negative(`,"max_tokens":18446744073686646784`), "max_tokens is invalid"},
+		{"a negative max_tokens and another mistake", negative(`,"temperature":2`), "temperature: 2 is out of range"},
+		{"a negative max_tokens that is not JSON", strings.Replace(negative(""), "-1", "-01", 1), "invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := GetAndValidateRequest(newContext(t, tc.request), types.RelayFormatClaude)
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+
+	for _, request := range []string{badRole, negative("")} {
+		_, err := GetAndValidateClaudeRequest(newContext(t, request))
+		require.Error(t, err, "token counting")
+	}
 }

@@ -360,6 +360,7 @@ export const channelFormSchema = z
     claude_request_repair: z.boolean().optional(), // Anthropic: fix a request rejected with a 400 and send it again
     claude_signature_repair: z.boolean().optional(), // Anthropic: drop the thinking of a request rejected for its signature and send it again
     claude_official_params: z.boolean().optional(), // Anthropic: answer thinking and sampling the official API rejects with its 400
+    claude_upstream_rejections: z.boolean().optional(), // Anthropic: leave invalid requests to the upstream and show its AWS request ID with errors
     claude_json_keep_alive: z.boolean().optional(), // Anthropic: send whitespace while a non-streaming response is not ready
     claude_cache_session: z.boolean().optional(), // Anthropic: add a session ID to requests that use prompt caching
     web_search_channel_id: z.number().int().min(0).optional(), // Anthropic: the channel that sends requests with web search or web fetch tools
@@ -588,6 +589,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   claude_request_repair: false,
   claude_signature_repair: false,
   claude_official_params: false,
+  claude_upstream_rejections: false,
   claude_json_keep_alive: false,
   claude_cache_session: false,
   web_search_channel_id: 0,
@@ -681,6 +683,7 @@ export function transformChannelToFormDefaults(
   let claudeRequestRepair = false
   let claudeSignatureRepair = false
   let claudeOfficialParams = false
+  let claudeUpstreamRejections = false
   let claudeJSONKeepAlive = false
   let claudeCacheSession = false
   let webSearchChannelId = 0
@@ -715,6 +718,7 @@ export function transformChannelToFormDefaults(
       claudeRequestRepair = parsed.claude_request_repair === true
       claudeSignatureRepair = parsed.claude_signature_repair === true
       claudeOfficialParams = parsed.claude_official_params === true
+      claudeUpstreamRejections = parsed.claude_upstream_rejections === true
       claudeJSONKeepAlive = parsed.claude_json_keep_alive === true
       claudeCacheSession = parsed.claude_cache_session === true
       if (
@@ -799,6 +803,7 @@ export function transformChannelToFormDefaults(
     claude_request_repair: claudeRequestRepair,
     claude_signature_repair: claudeSignatureRepair,
     claude_official_params: claudeOfficialParams,
+    claude_upstream_rejections: claudeUpstreamRejections,
     claude_json_keep_alive: claudeJSONKeepAlive,
     claude_cache_session: claudeCacheSession,
     web_search_channel_id: webSearchChannelId,
@@ -974,6 +979,8 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
       formData.claude_signature_repair === true
     settingsObj.claude_official_params =
       formData.claude_official_params === true
+    settingsObj.claude_upstream_rejections =
+      formData.claude_upstream_rejections === true
     settingsObj.claude_json_keep_alive =
       formData.claude_json_keep_alive === true
     settingsObj.claude_cache_session = formData.claude_cache_session === true
@@ -987,6 +994,7 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     delete settingsObj.claude_request_repair
     delete settingsObj.claude_signature_repair
     delete settingsObj.claude_official_params
+    delete settingsObj.claude_upstream_rejections
     delete settingsObj.claude_json_keep_alive
     delete settingsObj.claude_cache_session
     delete settingsObj.web_search_channel_id
