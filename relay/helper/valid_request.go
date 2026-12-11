@@ -22,6 +22,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 func GetAndValidateRequest(c *gin.Context, format types.RelayFormat) (request dto.Request, err error) {
@@ -39,7 +40,8 @@ func GetAndValidateRequest(c *gin.Context, format types.RelayFormat) (request dt
 			request, err = GetAndValidateGeminiRequest(c)
 		}
 	case types.RelayFormatClaude:
-		request, err = GetAndValidateClaudeRequest(c)
+		settings, _ := common.GetContextKeyType[dto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
+		request, err = getClaudeRequest(c, settings.ClaudeUpstreamRejections)
 	case types.RelayFormatOpenAIResponses:
 		request, err = GetAndValidateResponsesRequest(c)
 	case types.RelayFormatOpenAIResponsesCompaction:
@@ -352,9 +354,10 @@ var claudeMessageRoles = map[string]bool{"user": true, "assistant": true, "syste
 //   - Unknown JSON fields. Vendor extensions (chat_template_kwargs,
 //     context_management, mcp_servers, output_config, ...) are forwarded
 //     verbatim.
-func validateClaudeRequest(request *dto.ClaudeRequest) error {
+//   - With upstreamRejects, message roles. See getClaudeRequest.
+func validateClaudeRequest(request *dto.ClaudeRequest, upstreamRejects bool) error {
 	for i, message := range request.Messages {
-		if !claudeMessageRoles[message.Role] {
+		if !upstreamRejects && !claudeMessageRoles[message.Role] {
 			return fmt.Errorf("messages.%d.role: %q is not a valid role; expected \"user\", \"assistant\" or \"system\"", i, message.Role)
 		}
 	}
@@ -378,9 +381,48 @@ func validateClaudeRequest(request *dto.ClaudeRequest) error {
 	return nil
 }
 
-func GetAndValidateClaudeRequest(c *gin.Context) (textRequest *dto.ClaudeRequest, err error) {
+// unmarshalNegativeMaxTokens reads a Claude request with a negative max_tokens
+// as one without it, so that the value never reaches billing arithmetic, and
+// keeps the value in the context for the upstream request. It returns parseErr,
+// the error of reading the request as it is, when that is not the problem.
+func unmarshalNegativeMaxTokens(c *gin.Context, parseErr error) (*dto.ClaudeRequest, error) {
+	storage, err := common.GetBodyStorage(c)
+	if err != nil {
+		return nil, err
+	}
+	body, err := storage.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	maxTokens := gjson.GetBytes(body, "max_tokens")
+	if !gjson.ValidBytes(body) || maxTokens.Type != gjson.Number || maxTokens.Num >= 0 {
+		return nil, parseErr
+	}
+	body, err = sjson.DeleteBytes(body, "max_tokens")
+	if err != nil {
+		return nil, err
+	}
+	request := &dto.ClaudeRequest{}
+	if err = common.Unmarshal(body, request); err != nil {
+		return nil, err
+	}
+	common.SetContextKey(c, constant.ContextKeyNegativeMaxTokens, maxTokens.Raw)
+	return request, nil
+}
+
+func GetAndValidateClaudeRequest(c *gin.Context) (*dto.ClaudeRequest, error) {
+	return getClaudeRequest(c, false)
+}
+
+// getClaudeRequest reads and validates a Claude request. With upstreamRejects,
+// a negative max_tokens and unknown message roles are left for the upstream to
+// reject, so that the client gets the upstream's own error and request ID.
+func getClaudeRequest(c *gin.Context, upstreamRejects bool) (textRequest *dto.ClaudeRequest, err error) {
 	textRequest = &dto.ClaudeRequest{}
 	err = common.UnmarshalBodyReusableNoCopy(c, textRequest)
+	if err != nil && upstreamRejects {
+		textRequest, err = unmarshalNegativeMaxTokens(c, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -398,7 +440,7 @@ func GetAndValidateClaudeRequest(c *gin.Context) (textRequest *dto.ClaudeRequest
 	} else if textRequest.TTL != nil && *textRequest.TTL != "5m" && *textRequest.TTL != "1h" {
 		return nil, requestFieldError(c, "ttl", "ttl must be 5m or 1h")
 	}
-	if err = validateClaudeRequest(textRequest); err != nil {
+	if err = validateClaudeRequest(textRequest, upstreamRejects); err != nil {
 		return nil, err
 	}
 

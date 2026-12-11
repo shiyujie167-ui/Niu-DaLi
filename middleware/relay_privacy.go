@@ -85,9 +85,14 @@ func (w *relayPrivacyWriter) prepare() {
 			delete(w.Header(), name)
 		}
 	}
-	// The local request ID is the only infrastructure trace exposed to clients.
+	// The local request ID is the only infrastructure trace exposed to clients,
+	// unless the channel shows its upstream's AWS request ID with an error.
 	if id := w.ctx.GetString(common.RequestIdKey); id != "" {
 		w.Header().Set(common.RequestIdKey, id)
+	}
+	if id := common.GetContextKeyString(w.ctx, constant.ContextKeyPublicAwsRequestId); id != "" && w.Status() >= 400 {
+		w.Header().Set("Request-Id", id)
+		w.Header().Set("X-Amzn-Requestid", id)
 	}
 	if w.mode != "binary" {
 		w.Header().Del("Content-Length")

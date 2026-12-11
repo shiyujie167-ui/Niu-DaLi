@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/relay"
 	"github.com/QuantumNous/new-api/relay/channel/claude"
 	"github.com/QuantumNous/new-api/relay/channel/minimax"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
@@ -28,6 +29,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func privacyRouter(handler gin.HandlerFunc, middlewares ...gin.HandlerFunc) *gin.Engine {
@@ -963,4 +965,94 @@ func TestClaudeJSONKeepAlive(t *testing.T) {
 			assert.Empty(t, response.Header.Get("X-Upstream-Trace"))
 		})
 	}
+}
+
+// TestClaudeUpstreamRejections covers claude_upstream_rejections: the upstream
+// answers requests the gateway would reject, and its AWS request ID reaches the
+// client and the error log with its error.
+func TestClaudeUpstreamRejections(t *testing.T) {
+	withErrorPassthrough(t)
+	service.InitHttpClient()
+	const (
+		awsID     = "9a95aa51-7349-4fc2-b838-297c50bdc927"
+		rejection = "InvokeModel: operation error Bedrock Runtime: InvokeModel, https response error StatusCode: 400, RequestID: " + awsID + ", ValidationException: rejected"
+		negative  = `{"model":"claude-opus-5-5","max_tokens":-1,"messages":[{"role":"user","content":"hi"}]}`
+		badRole   = `{"model":"claude-opus-5-5","max_tokens":16,"messages":[{"role":"invalid_role","content":"hi"}]}`
+		valid     = `{"model":"claude-opus-5-5","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`
+	)
+	for _, tc := range []struct {
+		name          string
+		on            bool
+		request       string
+		wantMaxTokens string
+		wantRole      string
+		wantError     string
+	}{
+		{"negative max_tokens", true, negative, "-1", "user", rejection},
+		{"unknown role", true, badRole, "16", "invalid_role", rejection},
+		{"valid request", true, valid, "16", "user", rejection},
+		{"negative max_tokens, off", false, negative, "", "", "cannot unmarshal number -1"},
+		{"unknown role, off", false, badRole, "", "", "is not a valid role"},
+		{"valid request, off", false, valid, "16", "user", rejection},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sent []byte
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var err error
+				sent, err = io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Amzn-Requestid", awsID)
+				w.Header().Set("X-Provider", "private-provider")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprintf(w, `{"type":"error","error":{"type":"invalid_request_error","message":%q}}`, rejection)
+			}))
+			defer upstream.Close()
+
+			var loggedID string
+			engine := privacyRouter(func(c *gin.Context) {
+				defer common.CleanupBodyStorage(c)
+				common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAnthropic)
+				common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+				common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{ClaudeUpstreamRejections: tc.on})
+				common.SetContextKey(c, constant.ContextKeyOriginalModel, "claude-opus-5-5")
+				request, err := helper.GetAndValidateRequest(c, types.RelayFormatClaude)
+				if err == nil {
+					info := relaycommon.GenRelayInfoClaude(c, request)
+					err = relay.ClaudeHelper(c, info)
+				}
+				loggedID = c.GetString(common.UpstreamRequestIdKey)
+				c.JSON(http.StatusBadRequest, gin.H{"type": "error", "error": gin.H{"type": "invalid_request_error", "message": err.Error()}})
+			})
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodPost, "/test", strings.NewReader(tc.request))
+			request.Header.Set("Content-Type", "application/json")
+			engine.ServeHTTP(recorder, request)
+
+			assert.Equal(t, http.StatusBadRequest, recorder.Code)
+			assert.Contains(t, recorder.Body.String(), tc.wantError)
+			assert.Equal(t, tc.wantMaxTokens, gjson.GetBytes(sent, "max_tokens").Raw)
+			assert.Equal(t, tc.wantRole, gjson.GetBytes(sent, "messages.0.role").String())
+			wantLogged, wantShown := "", ""
+			if sent != nil {
+				wantLogged = awsID
+			}
+			if tc.on {
+				wantShown = awsID
+			}
+			assert.Equal(t, wantLogged, loggedID)
+			assert.Equal(t, wantShown, recorder.Header().Get("X-Amzn-Requestid"))
+			assert.Equal(t, wantShown, recorder.Header().Get("Request-Id"))
+			assert.Equal(t, "local-request", recorder.Header().Get(common.RequestIdKey))
+			assert.Empty(t, recorder.Header().Get("X-Provider"))
+		})
+	}
+
+	engine := privacyRouter(func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyPublicAwsRequestId, awsID)
+		c.JSON(http.StatusOK, gin.H{})
+	})
+	recorder := httptest.NewRecorder()
+	engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/test", nil))
+	assert.Empty(t, recorder.Header().Get("X-Amzn-Requestid"), "only errors show the ID")
 }
