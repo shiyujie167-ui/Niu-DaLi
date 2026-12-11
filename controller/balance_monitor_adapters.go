@@ -458,7 +458,14 @@ func balanceMonitorMergeCookie(header, name, value string) string {
 	return strings.Join(out, "; ")
 }
 
+// errBalanceMonitorSub2APISessionExpired 说明登录令牌（会话 JWT）过期：Sub2API 不提供续期，改填 API Key 才能长期采样。
+var errBalanceMonitorSub2APISessionExpired = errors.New("登录令牌已过期（Sub2API 登录令牌有效期一般 1–24 小时），请改填上游的 API Key（sk-…），Key 不会过期")
+
 func balanceMonitorFetchSub2API(ctx context.Context, site *model.BalanceMonitorSite) (*balanceMonitorFetchResult, error) {
+	// API Key 只能查 /v1/usage；登录令牌（JWT）才去 /api/v1/auth/me。
+	if strings.HasPrefix(strings.TrimSpace(site.AccessToken), "sk-") {
+		return balanceMonitorFetchSub2APIUsage(ctx, site, 0)
+	}
 	resp, err := balanceMonitorRequest(ctx, site, http.MethodGet, "/api/v1/auth/me", nil)
 	if err != nil {
 		return nil, err
@@ -482,10 +489,13 @@ func balanceMonitorFetchSub2API(ctx context.Context, site *model.BalanceMonitorS
 		}
 	}
 	if resp.Status == http.StatusUnauthorized || resp.Status == http.StatusForbidden {
-		return nil, errBalanceMonitorNeedLogin
+		return nil, errBalanceMonitorSub2APISessionExpired
 	}
+	return balanceMonitorFetchSub2APIUsage(ctx, site, resp.Status)
+}
 
-	// 也可能是渠道 Key，直接查 /v1/usage。
+// balanceMonitorFetchSub2APIUsage 用 API Key 查 /v1/usage；authMeStatus 为 0 表示没有先试 /api/v1/auth/me。
+func balanceMonitorFetchSub2APIUsage(ctx context.Context, site *model.BalanceMonitorSite, authMeStatus int) (*balanceMonitorFetchResult, error) {
 	usageResp, usageErr := balanceMonitorRequest(ctx, site, http.MethodGet, "/v1/usage", nil)
 	if usageErr != nil {
 		return nil, usageErr
@@ -494,7 +504,10 @@ func balanceMonitorFetchSub2API(ctx context.Context, site *model.BalanceMonitorS
 		return nil, errBalanceMonitorNeedLogin
 	}
 	if usageResp.Status != http.StatusOK {
-		return nil, fmt.Errorf("/api/v1/auth/me 与 /v1/usage 均不可用（HTTP %d / %d）", resp.Status, usageResp.Status)
+		if authMeStatus == 0 {
+			return nil, fmt.Errorf("/v1/usage 不可用（HTTP %d）", usageResp.Status)
+		}
+		return nil, fmt.Errorf("/api/v1/auth/me 与 /v1/usage 均不可用（HTTP %d / %d）", authMeStatus, usageResp.Status)
 	}
 	usage, decodeErr := balanceMonitorDecode(usageResp.Body)
 	if decodeErr != nil {

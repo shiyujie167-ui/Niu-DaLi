@@ -147,3 +147,33 @@ func TestBalanceMonitorLoginNewAPI(t *testing.T) {
 		})
 	}
 }
+
+func TestBalanceMonitorFetchSub2API(t *testing.T) {
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.URL.Path == "/v1/usage" && r.Header.Get("Authorization") == "Bearer sk-test" {
+			_, _ = io.WriteString(w, `{"isValid":true,"remaining":12.5,"unit":"USD"}`)
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+
+	t.Run("api key goes straight to usage", func(t *testing.T) {
+		paths = nil
+		site := &model.BalanceMonitorSite{BaseUrl: server.URL, Kind: model.BalanceMonitorKindSub2API, Unit: "CNY", AccessToken: "sk-test"}
+		result, err := balanceMonitorFetchSub2API(t.Context(), site)
+		require.NoError(t, err)
+		assert.Equal(t, 12.5, result.Balance)
+		assert.Equal(t, []string{"/v1/usage"}, paths)
+	})
+
+	t.Run("expired session token asks for an api key", func(t *testing.T) {
+		paths = nil
+		site := &model.BalanceMonitorSite{BaseUrl: server.URL, Kind: model.BalanceMonitorKindSub2API, Unit: "CNY", AccessToken: "eyJexpired.jwt.token"}
+		_, err := balanceMonitorFetchSub2API(t.Context(), site)
+		assert.ErrorIs(t, err, errBalanceMonitorSub2APISessionExpired)
+		assert.Equal(t, []string{"/api/v1/auth/me"}, paths)
+	})
+}
