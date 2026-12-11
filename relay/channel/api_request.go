@@ -579,6 +579,8 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	}
 
 	common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, req.URL.Scheme+"://"+req.URL.Host)
+	// A retry that gets no ID must not log the ID of an earlier attempt.
+	c.Set(common2.UpstreamRequestIdKey, "")
 	resp, err := relayClient.Do(req)
 	if err != nil {
 		// A url.Error quotes the request URL, whose query may carry a
@@ -604,8 +606,14 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 			resp.Proto)
 	}
 
-	if upID := resp.Header.Get(common2.RequestIdKey); upID != "" {
-		c.Set(common2.UpstreamRequestIdKey, upID)
+	// Sub2API upstreams name the request in their own headers. The ID of an
+	// account pool is preferred to the usage ID: it belongs to the system that
+	// knows which account served the request.
+	for _, header := range []string{common2.RequestIdKey, "X-Pool-Request-Id", "X-Sub2api-Usage-Id"} {
+		if upID := resp.Header.Get(header); upID != "" {
+			c.Set(common2.UpstreamRequestIdKey, upID)
+			break
+		}
 	}
 
 	// The transport closes req.Body once it has written it. Closing it here
