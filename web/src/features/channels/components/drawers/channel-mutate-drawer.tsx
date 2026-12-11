@@ -360,6 +360,7 @@ const SENSITIVE_FORM_FIELDS = [
   'claude_client_version_check',
   'claude_system_binding',
   'claude_signature_check',
+  'claude_computer_fallback',
   'claude_json_keep_alive',
   'claude_cache_session',
   'web_search_channel_id',
@@ -2249,7 +2250,7 @@ export function ChannelMutateDrawer({
     />
   )
 
-  const claudeStrictCheckFields =
+  const claudeBehaviorFields =
     currentType === 14 &&
     (
       [
@@ -2272,6 +2273,13 @@ export function ChannelMutateDrawer({
           t('Reject altered thinking blocks'),
           t(
             'Answer a request with a 400 when it sends back a thinking block returned within the last 24 hours with a different signature or text, or to another model. For upstreams that accept these requests. Conversations that switch models get errors. No effect with body passthrough.'
+          ),
+        ],
+        [
+          'claude_computer_fallback',
+          t('Replace the computer use tool when it is unavailable'),
+          t(
+            "When the upstream answers a request that has Claude's computer use tool with a 503, send it again with a custom tool that Claude calls the same way. The upstream's own tool is always tried first. Each request sent again counts several hundred more input tokens. No effect with body passthrough."
           ),
         ],
       ] as const
@@ -5383,7 +5391,7 @@ export function ChannelMutateDrawer({
                 {claudeSignatureRepairFields}
                 {claudeOfficialParamsFields}
                 {claudeUpstreamRejectionsFields}
-                {claudeStrictCheckFields}
+                {claudeBehaviorFields}
                 {claudeJSONKeepAliveFields}
                 {claudeCacheSessionFields}
                 {webSearchChannelFields}

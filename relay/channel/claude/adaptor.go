@@ -259,6 +259,11 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 	if err != nil {
 		return nil, err
 	}
+	if info.ChannelOtherSettings.ClaudeComputerFallback && !passThrough {
+		if resp, err = a.fallBackToCustomComputerTool(c, info, requestBody, resp); err != nil {
+			return nil, err
+		}
+	}
 	if repair {
 		if err = answerStreamedRejection(c, resp); err != nil {
 			return nil, err

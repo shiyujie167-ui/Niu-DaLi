@@ -5734,6 +5734,8 @@
     "Reject outdated Claude Code versions": "古い Claude Code のバージョンを拒否",
     "Bind sessions to their system prompt": "セッションをシステムプロンプトに固定",
     "Reject altered thinking blocks": "改変された思考ブロックを拒否",
+    "Replace the computer use tool when it is unavailable": "Computer Use ツールが使えないときに置き換える",
+    "When the upstream answers a request that has Claude's computer use tool with a 503, send it again with a custom tool that Claude calls the same way. The upstream's own tool is always tried first. Each request sent again counts several hundred more input tokens. No effect with body passthrough.": "Claude の Computer Use ツールを含むリクエストに上流が 503 を返したとき、Claude が同じ方法で呼び出すカスタムツールに置き換えて再送信します。常に上流のツールを先に試します。再送信したリクエストでは入力トークンが数百増えます。リクエストボディのパススルー時は無効です。",
     "Repair rejected Claude requests": "拒否された Claude リクエストを修正",
     "Repeat the administrator password": "管理者パスワードの再入力",
     "Replace": "置換",

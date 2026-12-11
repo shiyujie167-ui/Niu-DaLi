@@ -19,6 +19,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
@@ -1085,4 +1086,116 @@ func TestDoRequestResendsAnUnreadBodyOnItsOwnConnection(t *testing.T) {
 	assert.Equal(t, []string{"HTTP/2.0", "HTTP/1.1", "HTTP/1.1"}, protocols)
 	assert.Equal(t, []string{request, request, request}, bodies)
 	assert.Empty(t, info.ChannelSetting.HTTPProtocol, "the channel keeps its own protocol")
+}
+
+func TestDoRequestFallsBackToACustomComputerTool(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const (
+		unavailable = "ServiceUnavailableException: The service is currently unavailable. Try again later."
+		foreign     = "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation."
+		noBeta      = "tools.0: Input tag 'computer_20251124' found using 'type' does not match any of the expected tags: 'bash_20250124', 'custom'"
+		native      = `{"type":"computer_20251124","name":"computer","display_width_px":1280,"display_height_px":720,"display_number":1,"cache_control":{"type":"ephemeral"}}`
+		withZoom    = `{"type":"computer_20251124","name":"computer","display_width_px":1280,"display_height_px":720,"enable_zoom":true}`
+		bash        = `{"type":"bash_20250124","name":"bash"}`
+	)
+	request := func(tools string) string {
+		return `{"model":"claude-opus-5-5","tools":[` + tools + `],"messages":[{"role":"user","content":"<hi>"}],"max_tokens":64}`
+	}
+	type failure struct {
+		status  int
+		message string
+	}
+	tests := []struct {
+		name        string
+		off         bool
+		passThrough bool
+		failures    []failure
+		tools       string
+		// fallback says that the request goes out again with the custom tool,
+		// and answered that the client gets the response to that.
+		fallback bool
+		answered bool
+		zoom     bool
+	}{
+		{name: "the upstream cannot serve its own tool", failures: []failure{{503, unavailable}}, tools: bash + "," + native, fallback: true, answered: true},
+		{name: "zoom stays on", failures: []failure{{503, unavailable}}, tools: bash + "," + withZoom, fallback: true, answered: true, zoom: true},
+		{name: "a conversation that began with the custom tool keeps it", failures: []failure{{400, foreign}}, tools: bash + "," + native, fallback: true, answered: true},
+		{name: "the first failure stands when the custom tool fails too", failures: []failure{{503, unavailable}, {400, foreign}}, tools: bash + "," + native, fallback: true},
+		{name: "a rejected tool is left to the client", failures: []failure{{400, noBeta}}, tools: bash + "," + native},
+		{name: "a request without the tool is not sent again", failures: []failure{{503, unavailable}}, tools: bash},
+		{name: "an accepted request is sent once", tools: bash + "," + native, answered: true},
+		{name: "a channel without the setting sends once", off: true, failures: []failure{{503, unavailable}}, tools: bash + "," + native},
+		{name: "a channel that passes bodies through sends once", passThrough: true, failures: []failure{{503, unavailable}}, tools: bash + "," + native},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var sent []string
+			reply := func(status int, message string) string {
+				if status == http.StatusOK {
+					return `{"type":"message"}`
+				}
+				return fmt.Sprintf(`{"type":"error","error":{"type":"api_error","message":%q}}`, message)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				sent = append(sent, string(body))
+				answer := failure{status: http.StatusOK}
+				if len(sent) <= len(tt.failures) {
+					answer = tt.failures[len(sent)-1]
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Amzn-Requestid", fmt.Sprintf("aws-%d", len(sent)))
+				w.WriteHeader(answer.status)
+				_, _ = io.WriteString(w, reply(answer.status, answer.message))
+			}))
+			t.Cleanup(server.Close)
+
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: server.URL, UpstreamModelName: "claude-opus-5-5"}}
+			info.ChannelOtherSettings.ClaudeComputerFallback = !tt.off
+			info.ChannelOtherSettings.ClaudeUpstreamRejections = true
+			info.ChannelSetting.PassThroughBodyEnabled = tt.passThrough
+			body, closer, err := relaycommon.NewOutboundJSONBody([]byte(request(tt.tools)))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = closer.Close() })
+
+			out, err := (&Adaptor{}).DoRequest(c, info, body)
+			require.NoError(t, err)
+			resp := out.(*http.Response)
+			defer resp.Body.Close()
+			got, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+
+			require.NotEmpty(t, sent)
+			assert.Equal(t, request(tt.tools), sent[0], "the upstream's own tool goes first")
+			if !tt.fallback {
+				require.Len(t, sent, 1)
+			} else {
+				require.Len(t, sent, 2)
+				tool := gjson.Get(sent[1], "tools.1")
+				assert.Equal(t, request(bash+","+tool.Raw), sent[1], "nothing else changes")
+				assert.Equal(t, "computer", tool.Get("name").String())
+				assert.Contains(t, tool.Get("description").String(), "1280 x 720 pixels")
+				for _, field := range []string{"type", "display_width_px", "display_height_px", "display_number", "enable_zoom"} {
+					assert.False(t, tool.Get(field).Exists(), field)
+				}
+				assert.Equal(t, !tt.zoom, tool.Get("cache_control").Exists())
+				assert.Equal(t, tt.zoom, tool.Get(`input_schema.properties.action.enum.#(=="zoom")`).Exists())
+				assert.Equal(t, tt.zoom, tool.Get("input_schema.properties.region").Exists())
+				assert.Equal(t, tt.zoom, strings.Contains(tool.Get("description").String(), "zoom"))
+				assert.Equal(t, `["action"]`, tool.Get("input_schema.required").Raw)
+			}
+
+			// The logs and the headers name the request the client is answered with.
+			want, id := failure{status: http.StatusOK}, fmt.Sprintf("aws-%d", len(sent))
+			if !tt.answered {
+				want, id = tt.failures[0], "aws-1"
+			}
+			assert.Equal(t, want.status, resp.StatusCode)
+			assert.Equal(t, reply(want.status, want.message), string(got))
+			assert.Equal(t, id, c.GetString(common.UpstreamRequestIdKey))
+			assert.Equal(t, id, common.GetContextKeyString(c, constant.ContextKeyPublicAwsRequestId))
+		})
+	}
 }

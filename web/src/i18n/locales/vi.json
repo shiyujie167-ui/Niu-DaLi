@@ -5734,6 +5734,8 @@
     "Reject outdated Claude Code versions": "Từ chối phiên bản Claude Code quá cũ",
     "Bind sessions to their system prompt": "Gắn phiên với lời nhắc hệ thống",
     "Reject altered thinking blocks": "Từ chối khối suy nghĩ đã bị sửa",
+    "Replace the computer use tool when it is unavailable": "Thay thế công cụ Computer Use khi không khả dụng",
+    "When the upstream answers a request that has Claude's computer use tool with a 503, send it again with a custom tool that Claude calls the same way. The upstream's own tool is always tried first. Each request sent again counts several hundred more input tokens. No effect with body passthrough.": "Khi upstream trả về lỗi 503 cho yêu cầu có công cụ Computer Use của Claude, gửi lại yêu cầu với một công cụ tùy chỉnh mà Claude gọi theo cùng cách. Công cụ của upstream luôn được thử trước. Mỗi yêu cầu gửi lại tính thêm vài trăm token đầu vào. Không có hiệu lực khi chuyển tiếp nguyên nội dung yêu cầu.",
     "Repair rejected Claude requests": "Sửa yêu cầu Claude bị từ chối",
     "Repeat the administrator password": "Nhập lại mật khẩu quản trị viên",
     "Replace": "Thay thế",
