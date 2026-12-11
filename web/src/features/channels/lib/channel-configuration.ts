@@ -77,6 +77,7 @@ const CONFIGURATION_BLOCKS = {
       'claude_system_binding',
       'claude_signature_check',
       'claude_computer_fallback',
+      'claude_refusal_stop_details',
       'claude_json_keep_alive',
       'claude_cache_session',
       'web_search_channel_id',
@@ -200,6 +201,7 @@ export function getChannelConfigurationState(
           values.claude_system_binding ||
           values.claude_signature_check ||
           values.claude_computer_fallback ||
+          values.claude_refusal_stop_details ||
           values.claude_json_keep_alive ||
           values.claude_cache_session ||
           (values.web_search_channel_id ?? 0) > 0)) ||

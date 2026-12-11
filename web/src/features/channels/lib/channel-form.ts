@@ -365,6 +365,7 @@ export const channelFormSchema = z
     claude_system_binding: z.boolean().optional(), // Anthropic: reject a system prompt that changes within a session
     claude_signature_check: z.boolean().optional(), // Anthropic: reject thinking blocks that were altered or sent to another model
     claude_computer_fallback: z.boolean().optional(), // Anthropic: replace the computer use tool when the upstream cannot serve it
+    claude_refusal_stop_details: z.boolean().optional(), // Anthropic: add stop_details of type refusal when the upstream omits it
     claude_json_keep_alive: z.boolean().optional(), // Anthropic: send whitespace while a non-streaming response is not ready
     claude_cache_session: z.boolean().optional(), // Anthropic: add a session ID to requests that use prompt caching
     web_search_channel_id: z.number().int().min(0).optional(), // Anthropic: the channel that sends requests with web search or web fetch tools
@@ -598,6 +599,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   claude_system_binding: false,
   claude_signature_check: false,
   claude_computer_fallback: false,
+  claude_refusal_stop_details: false,
   claude_json_keep_alive: false,
   claude_cache_session: false,
   web_search_channel_id: 0,
@@ -696,6 +698,7 @@ export function transformChannelToFormDefaults(
   let claudeSystemBinding = false
   let claudeSignatureCheck = false
   let claudeComputerFallback = false
+  let claudeRefusalStopDetails = false
   let claudeJSONKeepAlive = false
   let claudeCacheSession = false
   let webSearchChannelId = 0
@@ -735,6 +738,7 @@ export function transformChannelToFormDefaults(
       claudeSystemBinding = parsed.claude_system_binding === true
       claudeSignatureCheck = parsed.claude_signature_check === true
       claudeComputerFallback = parsed.claude_computer_fallback === true
+      claudeRefusalStopDetails = parsed.claude_refusal_stop_details === true
       claudeJSONKeepAlive = parsed.claude_json_keep_alive === true
       claudeCacheSession = parsed.claude_cache_session === true
       if (
@@ -824,6 +828,7 @@ export function transformChannelToFormDefaults(
     claude_system_binding: claudeSystemBinding,
     claude_signature_check: claudeSignatureCheck,
     claude_computer_fallback: claudeComputerFallback,
+    claude_refusal_stop_details: claudeRefusalStopDetails,
     claude_json_keep_alive: claudeJSONKeepAlive,
     claude_cache_session: claudeCacheSession,
     web_search_channel_id: webSearchChannelId,
@@ -1008,6 +1013,8 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
       formData.claude_signature_check === true
     settingsObj.claude_computer_fallback =
       formData.claude_computer_fallback === true
+    settingsObj.claude_refusal_stop_details =
+      formData.claude_refusal_stop_details === true
     settingsObj.claude_json_keep_alive =
       formData.claude_json_keep_alive === true
     settingsObj.claude_cache_session = formData.claude_cache_session === true
@@ -1026,6 +1033,7 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     delete settingsObj.claude_system_binding
     delete settingsObj.claude_signature_check
     delete settingsObj.claude_computer_fallback
+    delete settingsObj.claude_refusal_stop_details
     delete settingsObj.claude_json_keep_alive
     delete settingsObj.claude_cache_session
     delete settingsObj.web_search_channel_id

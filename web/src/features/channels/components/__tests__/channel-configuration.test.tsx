@@ -1759,7 +1759,7 @@ test('configuration from fields unsupported by the selected provider stays unmar
     setting:
       '{"task_plugin_key":"video-a","force_format":true,"responses_websocket_enabled":true}',
     settings:
-      '{"allow_speed":true,"allow_service_tier":true,"upstream_model_update_check_enabled":true,"ollama_openai_chat":true,"claude_request_repair":true,"claude_signature_repair":true,"claude_official_params":true,"claude_upstream_rejections":true,"claude_client_version_check":true,"claude_system_binding":true,"claude_signature_check":true,"claude_computer_fallback":true,"claude_json_keep_alive":true,"claude_cache_session":true,"web_search_channel_id":163,"reasoning_repair":true}',
+      '{"allow_speed":true,"allow_service_tier":true,"upstream_model_update_check_enabled":true,"ollama_openai_chat":true,"claude_request_repair":true,"claude_signature_repair":true,"claude_official_params":true,"claude_upstream_rejections":true,"claude_client_version_check":true,"claude_system_binding":true,"claude_signature_check":true,"claude_computer_fallback":true,"claude_refusal_stop_details":true,"claude_json_keep_alive":true,"claude_cache_session":true,"web_search_channel_id":163,"reasoning_repair":true}',
   }
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
@@ -1807,6 +1807,9 @@ test('configuration from fields unsupported by the selected provider stays unmar
     screen.queryByRole('switch', {
       name: 'Replace the computer use tool when it is unavailable',
     })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('switch', { name: 'Add stop details to refusals' })
   ).not.toBeInTheDocument()
   expect(
     screen.queryByRole('switch', { name: 'Keep non-streaming requests alive' })
@@ -1866,6 +1869,7 @@ test.each([
     'claude_computer_fallback',
     'Replace the computer use tool when it is unavailable',
   ],
+  ['claude_refusal_stop_details', 'Add stop details to refusals'],
   ['claude_json_keep_alive', 'Keep non-streaming requests alive'],
   ['claude_cache_session', 'Add session IDs for prompt caching'],
 ])(

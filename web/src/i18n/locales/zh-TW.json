@@ -5735,6 +5735,8 @@
     "Bind sessions to their system prompt": "工作階段綁定系統提示詞",
     "Reject altered thinking blocks": "拒絕被改過的思考內容",
     "Replace the computer use tool when it is unavailable": "Computer Use 無法使用時改用一般工具",
+    "Add stop details to refusals": "補全拒答的 stop_details",
+    "When a refusal response leaves out stop_details, add stop_details of type refusal so the client always receives the refusal detail. A stop_details the upstream already sent is kept. No effect with body passthrough.": "拒答回應缺少 stop_details 時，補上 refusal 類型的 stop_details，讓用戶端始終能取得拒答詳情。上游已回傳的 stop_details 會保留。透傳請求體時不生效。",
     "When the upstream answers a request that has Claude's computer use tool with a 503, send it again with a custom tool that Claude calls the same way. The upstream's own tool is always tried first. Each request sent again counts several hundred more input tokens. No effect with body passthrough.": "請求帶有 Claude 的 Computer Use 工具而上游回傳 503 時，改用 Claude 以相同方式呼叫的一般工具重新傳送。每次都先用上游自己的工具。重新傳送的請求會多算幾百個輸入 token。透傳請求體時不生效。",
     "Repair rejected Claude requests": "校正被拒絕的 Claude 請求",
     "Repeat the administrator password": "重複輸入管理員密碼",

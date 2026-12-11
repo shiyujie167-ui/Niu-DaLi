@@ -5735,6 +5735,8 @@
     "Bind sessions to their system prompt": "Закреплять системный промпт за сеансом",
     "Reject altered thinking blocks": "Отклонять изменённые блоки размышлений",
     "Replace the computer use tool when it is unavailable": "Заменять инструмент Computer Use, когда он недоступен",
+    "Add stop details to refusals": "Добавлять stop_details к отказам",
+    "When a refusal response leaves out stop_details, add stop_details of type refusal so the client always receives the refusal detail. A stop_details the upstream already sent is kept. No effect with body passthrough.": "Когда в ответе-отказе нет stop_details, добавлять stop_details типа refusal, чтобы клиент всегда получал сведения об отказе. Уже присланный вышестоящим сервисом stop_details сохраняется. Не действует при передаче тела запроса без изменений.",
     "When the upstream answers a request that has Claude's computer use tool with a 503, send it again with a custom tool that Claude calls the same way. The upstream's own tool is always tried first. Each request sent again counts several hundred more input tokens. No effect with body passthrough.": "Если вышестоящий сервис отвечает ошибкой 503 на запрос с инструментом Computer Use от Claude, отправлять запрос повторно с пользовательским инструментом, который Claude вызывает так же. Собственный инструмент сервиса всегда используется первым. Каждый повторный запрос учитывает на несколько сотен входных токенов больше. Не действует при сквозной передаче тела запроса.",
     "Repair rejected Claude requests": "Исправлять отклонённые запросы Claude",
     "Repeat the administrator password": "Повторите пароль администратора",

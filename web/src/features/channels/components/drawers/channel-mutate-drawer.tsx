@@ -361,6 +361,7 @@ const SENSITIVE_FORM_FIELDS = [
   'claude_system_binding',
   'claude_signature_check',
   'claude_computer_fallback',
+  'claude_refusal_stop_details',
   'claude_json_keep_alive',
   'claude_cache_session',
   'web_search_channel_id',
@@ -2280,6 +2281,13 @@ export function ChannelMutateDrawer({
           t('Replace the computer use tool when it is unavailable'),
           t(
             "When the upstream answers a request that has Claude's computer use tool with a 503, send it again with a custom tool that Claude calls the same way. The upstream's own tool is always tried first. Each request sent again counts several hundred more input tokens. No effect with body passthrough."
+          ),
+        ],
+        [
+          'claude_refusal_stop_details',
+          t('Add stop details to refusals'),
+          t(
+            'When a refusal response leaves out stop_details, add stop_details of type refusal so the client always receives the refusal detail. A stop_details the upstream already sent is kept. No effect with body passthrough.'
           ),
         ],
       ] as const
