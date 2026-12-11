@@ -190,6 +190,9 @@ func (e *NewAPIError) ToOpenAIError(upstreamURLs ...string) OpenAIError {
 	case ErrorTypeOpenAIError:
 		if openAIError, ok := e.RelayError.(OpenAIError); ok {
 			result = openAIError
+			if result.Type == "" {
+				result.Type = "upstream_error"
+			}
 		}
 	case ErrorTypeClaudeError:
 		if claudeError, ok := e.RelayError.(ClaudeError); ok {
@@ -225,7 +228,12 @@ func (e *NewAPIError) ToClaudeError(upstreamURLs ...string) ClaudeError {
 		if openAIError, ok := e.RelayError.(OpenAIError); ok {
 			result = ClaudeError{
 				Message: e.Error(),
-				Type:    fmt.Sprintf("%v", openAIError.Code),
+				Type:    openAIError.Type,
+			}
+			// The gateway's own errors carry an ErrorCode and repeat it as
+			// their type, so neither names a type the upstream gave.
+			if _, own := openAIError.Code.(ErrorCode); own || result.Type == "" {
+				result.Type = ClaudeErrorTypeForStatus(e.StatusCode)
 			}
 		}
 	case ErrorTypeClaudeError:
@@ -245,6 +253,35 @@ func (e *NewAPIError) ToClaudeError(upstreamURLs ...string) ClaudeError {
 		result.Message = string(e.errorType)
 	}
 	return result
+}
+
+// ClaudeErrorTypeForStatus is the error type the Anthropic API documents for an
+// HTTP status. It documents no type for 503, which counts as an overload here.
+func ClaudeErrorTypeForStatus(statusCode int) string {
+	switch statusCode {
+	case http.StatusUnauthorized:
+		return "authentication_error"
+	case http.StatusPaymentRequired:
+		return "billing_error"
+	case http.StatusForbidden:
+		return "permission_error"
+	case http.StatusNotFound:
+		return "not_found_error"
+	case http.StatusConflict:
+		return "conflict_error"
+	case http.StatusRequestEntityTooLarge:
+		return "request_too_large"
+	case http.StatusTooManyRequests:
+		return "rate_limit_error"
+	case http.StatusGatewayTimeout:
+		return "timeout_error"
+	case http.StatusServiceUnavailable, 529:
+		return "overloaded_error"
+	}
+	if statusCode >= 400 && statusCode < 500 {
+		return "invalid_request_error"
+	}
+	return "api_error"
 }
 
 type NewAPIErrorOptions func(*NewAPIError)
@@ -330,9 +367,6 @@ func WithOpenAIError(openAIError OpenAIError, statusCode int, ops ...NewAPIError
 		} else {
 			code = "unknown_error"
 		}
-	}
-	if openAIError.Type == "" {
-		openAIError.Type = "upstream_error"
 	}
 	e := &NewAPIError{
 		RelayError: openAIError,

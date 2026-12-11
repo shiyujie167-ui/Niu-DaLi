@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -119,6 +120,54 @@ func TestRelayErrorHandlerKeepsOpenAIErrorMessage(t *testing.T) {
 
 	require.NotNil(t, newAPIError)
 	require.Equal(t, message, newAPIError.Error())
+}
+
+// A Claude client gets the type the upstream gave or, when it gave none, the
+// official one for the status. What OpenAI clients get stays as it was.
+func TestRelayErrorHandlerClaudeErrorType(t *testing.T) {
+	tests := []struct {
+		name       string
+		status     int
+		body       string
+		claudeType string
+		openAIType string
+		openAICode any
+	}{
+		{"Claude error", 400, `{"type":"error","error":{"type":"invalid_request_error","message":"rejected"}}`, "invalid_request_error", "invalid_request_error", nil},
+		{"Claude error with another type than its status", 400, `{"type":"error","error":{"type":"overloaded_error","message":"rejected"}}`, "overloaded_error", "overloaded_error", nil},
+		{"the type the gateway fills in, given by the upstream", 502, `{"type":"error","error":{"type":"upstream_error","message":"rejected"}}`, "upstream_error", "upstream_error", nil},
+		{"OpenAI error", 401, `{"error":{"message":"rejected","type":"invalid_request_error","code":"invalid_api_key"}}`, "invalid_request_error", "invalid_request_error", "invalid_api_key"},
+		{"Gemini error", 400, `{"error":{"code":400,"message":"rejected","status":"INVALID_ARGUMENT"}}`, "invalid_request_error", "upstream_error", float64(400)},
+		{"message alone", 429, `{"message":"rejected"}`, "rate_limit_error", "bad_response_status_code", types.ErrorCodeBadResponseStatusCode},
+		{"no JSON", 502, `<html>rejected</html>`, "api_error", "bad_response_status_code", types.ErrorCodeBadResponseStatusCode},
+		{"no type, 400", 400, `{"error":{"message":"rejected"}}`, "invalid_request_error", "upstream_error", nil},
+		{"no type, 401", 401, `{"error":{"message":"rejected"}}`, "authentication_error", "upstream_error", nil},
+		{"no type, 402", 402, `{"error":{"message":"rejected"}}`, "billing_error", "upstream_error", nil},
+		{"no type, 403", 403, `{"error":{"message":"rejected"}}`, "permission_error", "upstream_error", nil},
+		{"no type, 404", 404, `{"error":{"message":"rejected"}}`, "not_found_error", "upstream_error", nil},
+		{"no type, 409", 409, `{"error":{"message":"rejected"}}`, "conflict_error", "upstream_error", nil},
+		{"no type, 413", 413, `{"error":{"message":"rejected"}}`, "request_too_large", "upstream_error", nil},
+		{"no type, 422", 422, `{"error":{"message":"rejected"}}`, "invalid_request_error", "upstream_error", nil},
+		{"no type, 429", 429, `{"error":{"message":"rejected"}}`, "rate_limit_error", "upstream_error", nil},
+		{"no type, 500", 500, `{"error":{"message":"rejected"}}`, "api_error", "upstream_error", nil},
+		{"no type, 503", 503, `{"error":{"message":"rejected"}}`, "overloaded_error", "upstream_error", nil},
+		{"no type, 504", 504, `{"error":{"message":"rejected"}}`, "timeout_error", "upstream_error", nil},
+		{"no type, 529", 529, `{"error":{"message":"rejected"}}`, "overloaded_error", "upstream_error", nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}
+
+			apiErr := RelayErrorHandler(context.Background(), resp, false)
+
+			require.NotNil(t, apiErr)
+			assert.Equal(t, tc.status, apiErr.StatusCode)
+			assert.Equal(t, types.ClaudeError{Type: tc.claudeType, Message: apiErr.Error()}, apiErr.ToClaudeError())
+			openAIError := apiErr.ToOpenAIError()
+			assert.Equal(t, tc.openAIType, openAIError.Type)
+			assert.Equal(t, tc.openAICode, openAIError.Code)
+		})
+	}
 }
 
 func TestRelayErrorHandlerKeepsInvalidJSONBodyInDebugLog(t *testing.T) {
