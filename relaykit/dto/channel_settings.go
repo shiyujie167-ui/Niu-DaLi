@@ -127,6 +127,7 @@ type ChannelOtherSettings struct {
 	ClaudeSignatureRepair                 bool                  `json:"claude_signature_repair,omitempty"`    // Claude 渠道：上游以 400 拒绝无效的思考签名时，是否去掉历史中的思考内容后重发
 	ClaudeJSONKeepAlive                   bool                  `json:"claude_json_keep_alive,omitempty"`     // Claude 渠道：等待非流式响应时，是否定期发送空白字符，避免客户端超时断开
 	ClaudeCacheSession                    bool                  `json:"claude_cache_session,omitempty"`       // Claude 渠道：请求使用提示词缓存但没有会话 ID 时，是否在 metadata.user_id 中补上
+	ClaudeOfficialParams                  bool                  `json:"claude_official_params,omitempty"`     // Claude 渠道：请求带有官方 API 对该模型会拒绝的思考或采样参数时，是否像官方一样直接以 400 拒绝（上游放行这些参数时使用）
 	WebSearchChannelID                    int                   `json:"web_search_channel_id,omitempty"`      // 上游不能联网搜索时，带 web_search / web_fetch 工具的请求改由这个渠道发送
 	ReasoningRepair                       bool                  `json:"reasoning_repair,omitempty"`           // OpenAI 渠道：上游无法验证 Responses 历史中的加密推理内容时，是否去掉加密推理后重发
 	AllowServiceTier                      bool                  `json:"allow_service_tier,omitempty"`         // 是否允许 service_tier 透传（默认过滤以避免额外计费）

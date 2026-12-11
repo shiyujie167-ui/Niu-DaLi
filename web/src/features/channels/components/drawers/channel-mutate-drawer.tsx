@@ -355,6 +355,7 @@ const SENSITIVE_FORM_FIELDS = [
   'claude_beta_query',
   'claude_request_repair',
   'claude_signature_repair',
+  'claude_official_params',
   'claude_json_keep_alive',
   'claude_cache_session',
   'web_search_channel_id',
@@ -2175,6 +2176,32 @@ export function ChannelMutateDrawer({
             <FormDescription>
               {t(
                 'When the upstream returns 400 for a malformed request, fix the known mistakes and send it again. No effect with body passthrough.'
+              )}
+            </FormDescription>
+          </div>
+          <FormControl>
+            <Switch
+              disabled={sensitiveLocked}
+              checked={field.value === true}
+              onCheckedChange={field.onChange}
+            />
+          </FormControl>
+        </FormItem>
+      )}
+    />
+  )
+
+  const claudeOfficialParamsFields = currentType === 14 && (
+    <FormField
+      control={form.control}
+      name='claude_official_params'
+      render={({ field }) => (
+        <FormItem className='flex items-center justify-between px-4 py-3'>
+          <div className='space-y-0.5'>
+            <FormLabel>{t('Reject what the official API rejects')}</FormLabel>
+            <FormDescription>
+              {t(
+                'When a request sets thinking or sampling parameters that the official Claude API rejects for the model, such as a thinking budget on Claude Opus 5.5, answer with the same 400 instead of sending it upstream. For upstreams that accept these requests, so tools that compare a channel with the official API see the same behavior. When off, such requests are only logged. No effect with body passthrough.'
               )}
             </FormDescription>
           </div>
@@ -5273,6 +5300,7 @@ export function ChannelMutateDrawer({
                 {ollamaOpenAIChatFields}
                 {claudeRequestRepairFields}
                 {claudeSignatureRepairFields}
+                {claudeOfficialParamsFields}
                 {claudeJSONKeepAliveFields}
                 {claudeCacheSessionFields}
                 {webSearchChannelFields}

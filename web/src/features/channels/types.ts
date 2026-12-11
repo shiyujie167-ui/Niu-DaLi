@@ -143,6 +143,7 @@ export interface ChannelOtherSettings {
   claude_beta_query?: boolean
   claude_request_repair?: boolean
   claude_signature_repair?: boolean
+  claude_official_params?: boolean
   claude_json_keep_alive?: boolean
   claude_cache_session?: boolean
   web_search_channel_id?: number
