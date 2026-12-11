@@ -25,24 +25,7 @@ func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code
 	}) {
 		responseMessage := common.MessageWithRequestId(message, c.GetString(common.RequestIdKey))
 		if c.Request.URL.Path == "/v1/messages" || c.Request.URL.Path == "/v1/messages/count_tokens" {
-			errorType := "api_error"
-			switch statusCode {
-			case http.StatusBadRequest:
-				errorType = "invalid_request_error"
-			case http.StatusUnauthorized:
-				errorType = "authentication_error"
-			case http.StatusForbidden:
-				errorType = "permission_error"
-			case http.StatusNotFound:
-				errorType = "not_found_error"
-			case http.StatusRequestEntityTooLarge:
-				errorType = "request_too_large"
-			case http.StatusTooManyRequests:
-				errorType = "rate_limit_error"
-			case http.StatusServiceUnavailable:
-				errorType = "overloaded_error"
-			}
-			c.JSON(statusCode, gin.H{"type": "error", "error": types.ClaudeError{Type: errorType, Message: responseMessage}})
+			c.JSON(statusCode, gin.H{"type": "error", "error": types.ClaudeError{Type: types.ClaudeErrorTypeForStatus(statusCode), Message: responseMessage}})
 		} else {
 			c.JSON(statusCode, gin.H{
 				"error": gin.H{
