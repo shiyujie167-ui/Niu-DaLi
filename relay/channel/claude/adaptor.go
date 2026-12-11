@@ -50,10 +50,13 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 		}
 		if message := officialParamRejection(model, original); message != "" {
 			if info.ChannelOtherSettings.ClaudeOfficialParams {
-				return nil, types.WithClaudeError(types.ClaudeError{Type: "invalid_request_error", Message: message}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+				return nil, invalidRequestError(message)
 			}
 			logger.LogInfo(c, common.LogText("Claude request sets what the official API rejects for %s: %s", model, message))
 		}
+	}
+	if message := strictCheckRejection(c, info); message != "" {
+		return nil, invalidRequestError(message)
 	}
 	if request.MaxTokens != nil && *request.MaxTokens == 0 {
 		request.MaxTokens = nil
@@ -87,6 +90,34 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 		info.UpstreamModelName = request.Model
 	}
 	return request, nil
+}
+
+func invalidRequestError(message string) error {
+	return types.WithClaudeError(types.ClaudeError{Type: "invalid_request_error", Message: message}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+}
+
+// strictCheckRejection runs the checks the channel turned on, on the request as
+// the client sent it, and returns the message of the first that fails.
+func strictCheckRejection(c *gin.Context, info *relaycommon.RelayInfo) string {
+	request, ok := info.Request.(*dto.ClaudeRequest)
+	if !ok {
+		return ""
+	}
+	settings := info.ChannelOtherSettings
+	if settings.ClaudeClientVersionCheck {
+		if message := clientVersionRejection(info.UpstreamModelName, c.Request.UserAgent()); message != "" {
+			return message
+		}
+	}
+	if settings.ClaudeSystemBinding {
+		if message := systemBindingRejection(c, info, request); message != "" {
+			return message
+		}
+	}
+	if settings.ClaudeSignatureCheck {
+		return signatureRejection(c, info.UpstreamModelName, request)
+	}
+	return ""
 }
 
 func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.AudioRequest) (io.Reader, error) {
@@ -248,6 +279,9 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
 	info.FinalRequestRelayFormat = types.RelayFormatClaude
+	if info.ChannelOtherSettings.ClaudeSystemBinding {
+		bindSessionSystem(c, info)
+	}
 	if info.RelayFormat == types.RelayFormatOpenAIResponses && info.IsStream {
 		return ClaudeResponsesStreamHandler(c, resp, info)
 	}
