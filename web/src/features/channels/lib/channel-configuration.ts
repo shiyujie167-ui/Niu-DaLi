@@ -71,6 +71,7 @@ const CONFIGURATION_BLOCKS = {
       'ollama_openai_chat',
       'claude_request_repair',
       'claude_signature_repair',
+      'claude_official_params',
       'claude_json_keep_alive',
       'claude_cache_session',
       'web_search_channel_id',
@@ -188,6 +189,7 @@ export function getChannelConfigurationState(
       (values.type === 14 &&
         (values.claude_request_repair ||
           values.claude_signature_repair ||
+          values.claude_official_params ||
           values.claude_json_keep_alive ||
           values.claude_cache_session ||
           (values.web_search_channel_id ?? 0) > 0)) ||

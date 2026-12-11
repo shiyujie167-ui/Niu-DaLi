@@ -417,6 +417,28 @@ func IsKnownClaudeModel(model string) bool {
 	return isKnownClaudeModel(model)
 }
 
+// ClaudeAcceptsThinkingBudget reports whether the model accepts
+// {"type":"enabled","budget_tokens":N}. Models with adaptive thinking only
+// answer it with a 400. Unknown models report true.
+func ClaudeAcceptsThinkingBudget(model string) bool {
+	return claudeCapabilitiesFor(model).supportsManual
+}
+
+// ClaudeThinkingOffType returns the thinking type that turns thinking off on
+// the model: "disabled", "between_tools", or "" when it cannot be turned off.
+// The model answers {"type":"disabled"} with a 400 unless this returns
+// "disabled". Unknown models return "disabled".
+func ClaudeThinkingOffType(model string) string {
+	capabilities := claudeCapabilitiesFor(model)
+	switch {
+	case capabilities.disableAsBetweenTools:
+		return "between_tools"
+	case capabilities.supportsDisable:
+		return "disabled"
+	}
+	return ""
+}
+
 // ClaudeRequiresStrictSampling reports whether a model rejects the sampling
 // controls older Claude models accepted. Anthropic only keeps temperature=1.0,
 // top_p>=0.99 and no top_k for these models, and returns 400 for anything else.

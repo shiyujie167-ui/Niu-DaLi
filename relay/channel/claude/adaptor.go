@@ -11,11 +11,13 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
@@ -38,6 +40,21 @@ func (a *Adaptor) ConvertGeminiRequest(c *gin.Context, info *relaycommon.RelayIn
 }
 
 func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ClaudeRequest) (any, error) {
+	// The client's own settings are checked, before the gateway clears or
+	// overrides any. A model name with a reasoning modifier is not an official
+	// one, and the modifier replaces the client's thinking.
+	if original, ok := info.Request.(*dto.ClaudeRequest); ok && info.ReasoningConversion == nil {
+		model := request.Model
+		if !reasoning.IsKnownClaudeModel(model) {
+			model = info.OriginModelName
+		}
+		if message := officialParamRejection(model, original); message != "" {
+			if info.ChannelOtherSettings.ClaudeOfficialParams {
+				return nil, types.WithClaudeError(types.ClaudeError{Type: "invalid_request_error", Message: message}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			}
+			logger.LogInfo(c, common.LogText("Claude request sets what the official API rejects for %s: %s", model, message))
+		}
+	}
 	if request.MaxTokens != nil && *request.MaxTokens == 0 {
 		request.MaxTokens = nil
 	}

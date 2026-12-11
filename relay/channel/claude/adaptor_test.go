@@ -14,6 +14,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -111,6 +112,73 @@ func TestConvertClaudeRequestDropsSamplingTheProviderRemoved(t *testing.T) {
 	diagnostics := info.ConversionDiagnostics()
 	require.Len(t, diagnostics, 1)
 	assert.Equal(t, "claude_sampling_removed", diagnostics[0].Code)
+}
+
+// TestConvertClaudeRequestRejectsWhatTheOfficialAPIRejects covers
+// claude_official_params: with it on, a request whose thinking or sampling the
+// model does not accept gets the Claude API's own 400 instead of reaching an
+// upstream that would take it. With it off, the request goes on as before.
+func TestConvertClaudeRequestRejectsWhatTheOfficialAPIRejects(t *testing.T) {
+	budget := 512
+	low, one, topP, topK := 0.5, 1.0, 0.9, 10
+	withBudget := func(r *dto.ClaudeRequest) { r.Thinking = &dto.Thinking{Type: "enabled", BudgetTokens: &budget} }
+	disabled := func(r *dto.ClaudeRequest) { r.Thinking = &dto.Thinking{Type: "disabled"} }
+	cases := []struct {
+		name      string
+		model     string
+		edit      func(*dto.ClaudeRequest)
+		modifier  bool
+		rejection string
+	}{
+		{"budget on Opus 5.5", "claude-opus-5-5", withBudget, false, `"thinking.type.enabled" is not supported for this model. Use "thinking.type.adaptive" and "output_config.effort" to control thinking behavior.`},
+		{"budget on Haiku 5.5", "claude-haiku-5-5", withBudget, false, `"thinking.type.enabled" is not supported for this model. Use "thinking.type.adaptive" and "output_config.effort" to control thinking behavior.`},
+		{"disabled on Opus 5.5", "claude-opus-5-5", disabled, false, `"thinking.type.disabled" is not supported for this model. Use "thinking.type.adaptive" and "output_config.effort" to control thinking behavior.`},
+		{"disabled on Sonnet 5.5", "claude-sonnet-5-5", disabled, false, `To turn thinking off on this model, send "thinking": {"type": "between_tools"} instead of {"type": "disabled"}. The model does not think before responding. The short updates it writes between tool calls come back as thinking blocks.`},
+		{"temperature on Opus 4.7", "claude-opus-4-7", func(r *dto.ClaudeRequest) { r.Temperature = &low }, false, "`temperature` is deprecated for this model."},
+		{"top_p on Opus 5", "claude-opus-5", func(r *dto.ClaudeRequest) { r.TopP = &topP }, false, "`top_p` is deprecated for this model."},
+		{"top_k on Opus 5.5", "claude-opus-5-5", func(r *dto.ClaudeRequest) { r.TopK = &topK }, false, "`top_k` is deprecated for this model."},
+		{"budget on Opus 4.6", "claude-opus-4-6", withBudget, false, ""},
+		{"disabled on Opus 4.8", "claude-opus-4-8", disabled, false, ""},
+		{"adaptive on Opus 5.5", "claude-opus-5-5", func(r *dto.ClaudeRequest) { r.Thinking = &dto.Thinking{Type: "adaptive"} }, false, ""},
+		{"default temperature on Opus 5.5", "claude-opus-5-5", func(r *dto.ClaudeRequest) { r.Temperature = &one }, false, ""},
+		{"budget on a model the gateway does not know", "glm-5", withBudget, false, ""},
+		{"budget under a reasoning modifier", "claude-opus-5-5", withBudget, true, ""},
+	}
+	for _, tc := range cases {
+		for _, on := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/switch %t", tc.name, on), func(t *testing.T) {
+				maxTokens := uint(1024)
+				req := &dto.ClaudeRequest{Model: tc.model, MaxTokens: &maxTokens, Messages: []dto.ClaudeMessage{{Role: "user", Content: "hi"}}}
+				tc.edit(req)
+				original, err := common.DeepCopy(req)
+				require.NoError(t, err)
+				info := &relaycommon.RelayInfo{
+					OriginModelName: tc.model,
+					Request:         original,
+					ChannelMeta: &relaycommon.ChannelMeta{
+						UpstreamModelName:    tc.model,
+						ChannelOtherSettings: dto.ChannelOtherSettings{ClaudeOfficialParams: on},
+					},
+				}
+				if tc.modifier {
+					info.ReasoningConversion = &dto.ReasoningConversionState{Mode: "enabled", Effort: "high"}
+				}
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+
+				out, err := (&Adaptor{}).ConvertClaudeRequest(c, info, req)
+				if !on || tc.rejection == "" {
+					require.NoError(t, err)
+					assert.NotNil(t, out)
+					return
+				}
+				assert.Nil(t, out)
+				var apiErr *types.NewAPIError
+				require.ErrorAs(t, err, &apiErr)
+				assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+				assert.Equal(t, types.ClaudeError{Type: "invalid_request_error", Message: tc.rejection}, apiErr.ToClaudeError())
+			})
+		}
+	}
 }
 
 // TestConvertClaudeRequestKeepsSamplingWhenChannelOptsOut covers the
