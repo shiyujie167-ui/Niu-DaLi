@@ -43,7 +43,8 @@ func maybeMarkClaudeRefusal(c *gin.Context, info *relaycommon.RelayInfo, stopRea
 // response that omits it, so the client always receives the refusal detail even
 // when the upstream (for example AWS Bedrock) leaves stop_details out. It edits
 // the raw JSON at the given paths, only when the channel enables it, and never
-// overwrites a stop_details the upstream already sent.
+// overwrites a stop_details the upstream already sent. A null stop_details counts
+// as left out: Bedrock sends null on responses that carry no detail.
 func fillClaudeRefusalStopDetails(info *relaycommon.RelayInfo, data, stopReasonPath, stopDetailsPath string) string {
 	if info == nil || info.ChannelMeta == nil || !info.ChannelOtherSettings.ClaudeRefusalStopDetails {
 		return data
@@ -51,7 +52,7 @@ func fillClaudeRefusalStopDetails(info *relaycommon.RelayInfo, data, stopReasonP
 	if !strings.EqualFold(gjson.Get(data, stopReasonPath).String(), "refusal") {
 		return data
 	}
-	if gjson.Get(data, stopDetailsPath).Exists() {
+	if stopDetails := gjson.Get(data, stopDetailsPath); stopDetails.Exists() && stopDetails.Type != gjson.Null {
 		return data
 	}
 	patched, err := sjson.SetRaw(data, stopDetailsPath, `{"type":"refusal"}`)
