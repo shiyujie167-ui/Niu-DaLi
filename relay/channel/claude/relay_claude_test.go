@@ -807,3 +807,106 @@ func TestClaudeThinkingTokensMapToOpenAIReasoningTokens(t *testing.T) {
 		}
 	})
 }
+
+func TestClaudeRefusalStopDetails(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	newInfo := func(on bool) *relaycommon.RelayInfo {
+		return &relaycommon.RelayInfo{
+			RelayFormat: types.RelayFormatClaude,
+			ChannelMeta: &relaycommon.ChannelMeta{
+				UpstreamModelName:    "claude-opus-5-5",
+				ChannelOtherSettings: dto.ChannelOtherSettings{ClaudeRefusalStopDetails: on},
+			},
+		}
+	}
+	newContext := func() (*gin.Context, *httptest.ResponseRecorder) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		return c, w
+	}
+
+	t.Run("non-stream", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			on          bool
+			stopper     string
+			contains    string
+			notContains string
+		}{
+			{
+				name:     "fills a refusal that omits stop_details",
+				on:       true,
+				stopper:  `"stop_reason":"refusal"`,
+				contains: `"stop_details":{"type":"refusal"}`,
+			},
+			{
+				name:        "keeps the stop_details the upstream already sent",
+				on:          true,
+				stopper:     `"stop_reason":"refusal","stop_details":{"type":"guardrail"}`,
+				contains:    `"stop_details":{"type":"guardrail"}`,
+				notContains: `"type":"refusal"`,
+			},
+			{
+				name:        "leaves the response alone when the switch is off",
+				on:          false,
+				stopper:     `"stop_reason":"refusal"`,
+				notContains: "stop_details",
+			},
+			{
+				name:        "fills nothing for a non-refusal stop reason",
+				on:          true,
+				stopper:     `"stop_reason":"end_turn"`,
+				notContains: "stop_details",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				c, w := newContext()
+				body := `{"id":"msg_r","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],` +
+					tc.stopper + `,"stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":2}}`
+				require.Nil(t, HandleClaudeResponseData(c, newInfo(tc.on), &ClaudeResponseInfo{Usage: &dto.Usage{}}, nil, []byte(body)))
+				got := w.Body.String()
+				if tc.contains != "" {
+					assert.Contains(t, got, tc.contains)
+				}
+				if tc.notContains != "" {
+					assert.NotContains(t, got, tc.notContains)
+				}
+			})
+		}
+	})
+
+	t.Run("stream message_delta", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			on          bool
+			contains    string
+			notContains string
+		}{
+			{
+				name:     "fills the message_delta of a refusal",
+				on:       true,
+				contains: `"stop_details":{"type":"refusal"}`,
+			},
+			{
+				name:        "leaves the message_delta alone when the switch is off",
+				on:          false,
+				notContains: "stop_details",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				c, w := newContext()
+				event := `{"type":"message_delta","delta":{"stop_reason":"refusal","stop_sequence":null},"usage":{"output_tokens":2}}`
+				require.Nil(t, HandleStreamResponseData(c, newInfo(tc.on), &ClaudeResponseInfo{Usage: &dto.Usage{}}, event))
+				got := w.Body.String()
+				if tc.contains != "" {
+					assert.Contains(t, got, tc.contains)
+				}
+				if tc.notContains != "" {
+					assert.NotContains(t, got, tc.notContains)
+				}
+			})
+		}
+	})
+}

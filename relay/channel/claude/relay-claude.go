@@ -39,6 +39,28 @@ func maybeMarkClaudeRefusal(c *gin.Context, info *relaycommon.RelayInfo, stopRea
 	}
 }
 
+// fillClaudeRefusalStopDetails adds stop_details of type refusal to a refusal
+// response that omits it, so the client always receives the refusal detail even
+// when the upstream (for example AWS Bedrock) leaves stop_details out. It edits
+// the raw JSON at the given paths, only when the channel enables it, and never
+// overwrites a stop_details the upstream already sent.
+func fillClaudeRefusalStopDetails(info *relaycommon.RelayInfo, data, stopReasonPath, stopDetailsPath string) string {
+	if info == nil || info.ChannelMeta == nil || !info.ChannelOtherSettings.ClaudeRefusalStopDetails {
+		return data
+	}
+	if !strings.EqualFold(gjson.Get(data, stopReasonPath).String(), "refusal") {
+		return data
+	}
+	if gjson.Get(data, stopDetailsPath).Exists() {
+		return data
+	}
+	patched, err := sjson.SetRaw(data, stopDetailsPath, `{"type":"refusal"}`)
+	if err != nil {
+		return data
+	}
+	return patched
+}
+
 func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCompletionsStreamResponse {
 	return relayconvert.StreamResponseClaude2OpenAI(claudeResponse)
 }
@@ -126,6 +148,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			if !shouldSkipClaudeMessageDeltaUsagePatch(info) {
 				data = patchClaudeMessageDeltaUsageData(data, buildMessageDeltaPatchUsage(&claudeResponse, claudeInfo))
 			}
+			data = fillClaudeRefusalStopDetails(info, data, "delta.stop_reason", "delta.stop_details")
 		}
 		countClaudeStreamBillableTools(info, &claudeResponse)
 		helper.ClaudeChunkData(c, claudeResponse, data)
@@ -498,7 +521,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			return types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
 	case types.RelayFormatClaude:
-		responseData = data
+		responseData = []byte(fillClaudeRefusalStopDetails(info, string(data), "stop_reason", "stop_details"))
 	case types.RelayFormatGemini:
 		{
 			convertResult, convertErr := service.ConvertResponse(c, info, types.RelayFormatGemini, &claudeResponse)

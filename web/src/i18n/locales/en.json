@@ -5735,6 +5735,8 @@
     "Bind sessions to their system prompt": "Bind sessions to their system prompt",
     "Reject altered thinking blocks": "Reject altered thinking blocks",
     "Replace the computer use tool when it is unavailable": "Replace the computer use tool when it is unavailable",
+    "Add stop details to refusals": "Add stop details to refusals",
+    "When a refusal response leaves out stop_details, add stop_details of type refusal so the client always receives the refusal detail. A stop_details the upstream already sent is kept. No effect with body passthrough.": "When a refusal response leaves out stop_details, add stop_details of type refusal so the client always receives the refusal detail. A stop_details the upstream already sent is kept. No effect with body passthrough.",
     "When the upstream answers a request that has Claude's computer use tool with a 503, send it again with a custom tool that Claude calls the same way. The upstream's own tool is always tried first. Each request sent again counts several hundred more input tokens. No effect with body passthrough.": "When the upstream answers a request that has Claude's computer use tool with a 503, send it again with a custom tool that Claude calls the same way. The upstream's own tool is always tried first. Each request sent again counts several hundred more input tokens. No effect with body passthrough.",
     "Repair rejected Claude requests": "Repair rejected Claude requests",
     "Repeat the administrator password": "Repeat the administrator password",
