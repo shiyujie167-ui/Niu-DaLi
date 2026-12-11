@@ -140,7 +140,8 @@ func TestClaudeStreamBodyClosesUpstream(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				pr, pw := io.Pipe()
-				body := newStreamBody(pr)
+				reader, _ := io.Pipe()
+				body := &streamBody{PipeReader: reader, upstream: pr}
 				body.finished.Store(tc.finished)
 				require.NoError(t, body.Close())
 
