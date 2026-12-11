@@ -750,6 +750,19 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 			want:       `{"max_tokens":64}`,
 		},
 		{
+			name:       "tools with names Claude rejects are renamed wherever they are named",
+			rejections: []string{"InvokeModel: operation error Bedrock Runtime: InvokeModel, https response error StatusCode: 400, RequestID: r, ValidationException: tools.0.custom.name: String should match pattern '^[a-zA-Z0-9_-]{1,128}$'"},
+			body: `{"tools":[{"name":"a.b","input_schema":{}},{"name":"a_b","input_schema":{}},{"name":"查询","input_schema":{}},{"name":"` + strings.Repeat("x", 130) + `","input_schema":{}},{"type":"web_search_20250305","name":"web_search"}],"tool_choice":{"type":"tool","name":"a.b"},"messages":[` + user +
+				`,{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"a.b","input":{}},{"type":"tool_use","id":"b","name":"a_b","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":[{"type":"tool_reference","tool_name":"查询"}]},{"type":"tool_result","tool_use_id":"b","content":"a.b"}]}]}`,
+			want: `{"tools":[{"name":"a_b_2","input_schema":{}},{"name":"a_b","input_schema":{}},{"name":"__","input_schema":{}},{"name":"` + strings.Repeat("x", 128) + `","input_schema":{}},{"type":"web_search_20250305","name":"web_search"}],"tool_choice":{"type":"tool","name":"a_b_2"},"messages":[` + user +
+				`,{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"a_b_2","input":{}},{"type":"tool_use","id":"b","name":"a_b","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":[{"type":"tool_reference","tool_name":"__"}]},{"type":"tool_result","tool_use_id":"b","content":"a.b"}]}]}`,
+		},
+		{
+			name:       "a rejected name that is not a tool's is left to the client",
+			rejections: []string{"mcp_servers.0.name: String should match pattern '^[a-zA-Z0-9_-]{1,128}$'"},
+			body:       `{"mcp_servers":[{"name":"a.b"}],"tools":[{"name":"f","input_schema":{}}]}`,
+		},
+		{
 			name:       "two mistakes are fixed in turn",
 			rejections: []string{tooMany, "Only HTTPS URLs are supported."},
 			body:       `{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"http://a/b.png"}}]}],"max_tokens":200000}`,
@@ -908,6 +921,74 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 			assert.Equal(t, tt.want, sent[len(sent)-1])
 			assert.Equal(t, http.StatusOK, resp.StatusCode)
 			assert.Equal(t, `{"type":"message"}`, string(reply))
+		})
+	}
+}
+
+func TestDoRequestAnswersWithTheClientsToolNames(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const (
+		request   = `{"model":"claude-opus-5-5","tools":[{"name":"db.query","input_schema":{}},{"name":"f","input_schema":{}}],"max_tokens":64}`
+		rejection = "tools.0.custom.name: String should match pattern '^[a-zA-Z0-9_-]{1,128}$'"
+		delta     = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"db_query content_block_start\"}}\n\n"
+		stop      = "event: message_stop\ndata: {\"type\":\"message_stop\"}"
+	)
+	start := func(name string) string {
+		return fmt.Sprintf("event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"a\",\"name\":%q,\"input\":{}}}\n\n", name)
+	}
+	reply := func(name string) string {
+		return fmt.Sprintf(`{"type":"message","content":[{"type":"text","text":"db_query"},{"type":"tool_use","id":"a","name":%q,"input":{"name":"db_query"}},{"type":"tool_use","id":"b","name":"f","input":{}}]}`, name)
+	}
+	tests := []struct {
+		name, contentType, upstream, want string
+		streamedRejection                 bool
+	}{
+		{name: "JSON", contentType: "application/json", upstream: reply("db_query"), want: reply("db.query")},
+		{name: "stream", contentType: "text/event-stream", upstream: delta + start("db_query") + start("f") + stop, want: delta + start("db.query") + start("f") + stop},
+		{name: "stream after a streamed rejection", contentType: "text/event-stream", upstream: start("db_query") + stop, want: start("db.query") + stop, streamedRejection: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var sent []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				sent = append(sent, string(body))
+				switch {
+				case len(sent) > 1:
+					w.Header().Set("Content-Type", tt.contentType)
+					_, _ = io.WriteString(w, tt.upstream)
+				case tt.streamedRejection:
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, rejectionStream(t, "tools.0.custom.name: String should have at least 1 character"))
+				default:
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = fmt.Fprintf(w, `{"type":"error","error":{"type":"invalid_request_error","message":%q}}`, rejection)
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: server.URL, UpstreamModelName: "claude-opus-5-5"}}
+			info.IsStream = tt.contentType == "text/event-stream"
+			info.ChannelOtherSettings.ClaudeRequestRepair = true
+			body, closer, err := relaycommon.NewOutboundJSONBody([]byte(request))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = closer.Close() })
+
+			out, err := (&Adaptor{}).DoRequest(c, info, body)
+			require.NoError(t, err)
+			resp := out.(*http.Response)
+			defer resp.Body.Close()
+			got, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			require.Len(t, sent, 2)
+			assert.Contains(t, sent[1], `"name":"db_query"`)
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.Equal(t, tt.want, string(got))
 		})
 	}
 }

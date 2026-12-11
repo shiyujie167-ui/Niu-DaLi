@@ -63,6 +63,7 @@ var rejectedRequestRepairs = []rejectedRequestRepair{
 	{"Only HTTPS URLs are supported", useHTTPSSources},
 	{"which is the maximum allowed number of output tokens", lowerMaxTokens},
 	{"context_management: Extra inputs are not permitted", dropContextManagement},
+	{toolNameRejection, renameTools},
 	// The upstream lost the request before running it, so nothing runs twice.
 	{"Failed to read request body", nil},
 }
@@ -94,10 +95,11 @@ func (a *Adaptor) repairRejectedRequest(c *gin.Context, info *relaycommon.RelayI
 		repairs = append(repairs, signatureRepairs...)
 	}
 	var body []byte
+	var toolNames map[string]string
 	unreadResends := 0
 	for range maxRequestRepairs {
 		if resp.StatusCode != http.StatusBadRequest {
-			return resp, nil
+			break
 		}
 		rejection, err := io.ReadAll(resp.Body)
 		service.CloseResponseBodyGracefully(resp)
@@ -136,6 +138,9 @@ func (a *Adaptor) repairRejectedRequest(c *gin.Context, info *relaycommon.RelayI
 			if err != nil || bytes.Equal(repaired, body) {
 				return resp, nil
 			}
+			if matched.rejection == toolNameRejection {
+				toolNames = upstreamToolNames(body)
+			}
 			body = repaired
 		}
 		// A body the upstream could not read goes again on a connection of its
@@ -154,6 +159,9 @@ func (a *Adaptor) repairRejectedRequest(c *gin.Context, info *relaycommon.RelayI
 			return nil, err
 		}
 		logger.LogInfo(c, common.LogText("Claude request repaired (%s) and sent again: status %d", matched.rejection, resp.StatusCode))
+	}
+	if err := restoreToolNames(resp, toolNames); err != nil {
+		return nil, err
 	}
 	return resp, nil
 }
