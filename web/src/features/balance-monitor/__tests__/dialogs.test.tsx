@@ -183,8 +183,21 @@ test('getting the credential for a New API upstream signs in once and fills in t
   expect(password).toHaveValue('')
 })
 
-test('an upstream type without account sign-in offers the console script instead', async () => {
+test('a Sub2API upstream asks for an API key instead of a sign-in token', async () => {
   renderMonitor(stateWith([{ ...site, kind: 'sub2api', has_token: false }]))
+
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+
+  const dialog = await screen.findByRole('dialog', { name: 'Edit upstream' })
+  expect(within(dialog).getByText('Paste the API key below')).toBeVisible()
+  expect(
+    within(dialog).queryByRole('button', { name: 'Copy script' })
+  ).toBeNull()
+  expect(within(dialog).queryByLabelText('Upstream password')).toBeNull()
+})
+
+test('an upstream type without account sign-in offers the console script instead', async () => {
+  renderMonitor(stateWith([{ ...site, kind: 'generic', has_token: false }]))
 
   await userEvent.click(await screen.findByRole('button', { name: 'Edit' }))
 

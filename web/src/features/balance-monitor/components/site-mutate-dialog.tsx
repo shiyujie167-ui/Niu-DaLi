@@ -379,7 +379,40 @@ export function SiteMutateDialog(props: {
           ) : null}
 
           {(!site || !site.has_token || credential.trim() === '') &&
-          !supportsLogin ? (
+          kind === 'sub2api' ? (
+            <div className='bg-muted/40 space-y-2 rounded-lg border p-3 text-xs'>
+              <p className='font-medium'>{t('How to get the credential')}</p>
+              <ol className='text-muted-foreground list-decimal space-y-1 ps-4'>
+                <li>{t('Open the upstream site and sign in')}</li>
+                <li>
+                  {t(
+                    'Create an API key on the upstream API keys page and copy it (starts with sk-)'
+                  )}
+                </li>
+                <li>{t('Paste the API key below')}</li>
+              </ol>
+              <p className='text-muted-foreground'>
+                {t(
+                  'API keys do not expire. Sign-in tokens copied from the browser expire within hours.'
+                )}
+              </p>
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                disabled={!baseUrl.trim()}
+                onClick={() =>
+                  window.open(baseUrl.trim(), '_blank', 'noopener')
+                }
+              >
+                {t('Open upstream')}
+              </Button>
+            </div>
+          ) : null}
+
+          {(!site || !site.has_token || credential.trim() === '') &&
+          !supportsLogin &&
+          kind !== 'sub2api' ? (
             <div className='bg-muted/40 space-y-2 rounded-lg border p-3 text-xs'>
               <p className='font-medium'>{t('How to get the credential')}</p>
               <ol className='text-muted-foreground list-decimal space-y-1 ps-4'>
