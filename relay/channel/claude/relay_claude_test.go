@@ -849,6 +849,13 @@ func TestClaudeRefusalStopDetails(t *testing.T) {
 				notContains: `"type":"refusal"`,
 			},
 			{
+				name:        "fills a refusal whose stop_details is null",
+				on:          true,
+				stopper:     `"stop_reason":"refusal","stop_details":null`,
+				contains:    `"stop_details":{"type":"refusal"}`,
+				notContains: `"stop_details":null`,
+			},
+			{
 				name:        "leaves the response alone when the switch is off",
 				on:          false,
 				stopper:     `"stop_reason":"refusal"`,
@@ -859,6 +866,13 @@ func TestClaudeRefusalStopDetails(t *testing.T) {
 				on:          true,
 				stopper:     `"stop_reason":"end_turn"`,
 				notContains: "stop_details",
+			},
+			{
+				name:        "keeps a null stop_details on a non-refusal stop reason",
+				on:          true,
+				stopper:     `"stop_reason":"end_turn","stop_details":null`,
+				contains:    `"stop_details":null`,
+				notContains: `"type":"refusal"`,
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -881,23 +895,33 @@ func TestClaudeRefusalStopDetails(t *testing.T) {
 		for _, tc := range []struct {
 			name        string
 			on          bool
+			delta       string
 			contains    string
 			notContains string
 		}{
 			{
 				name:     "fills the message_delta of a refusal",
 				on:       true,
+				delta:    `"stop_reason":"refusal","stop_sequence":null`,
 				contains: `"stop_details":{"type":"refusal"}`,
+			},
+			{
+				name:        "fills a null stop_details in the message_delta of a refusal",
+				on:          true,
+				delta:       `"stop_reason":"refusal","stop_sequence":null,"stop_details":null`,
+				contains:    `"stop_details":{"type":"refusal"}`,
+				notContains: `"stop_details":null`,
 			},
 			{
 				name:        "leaves the message_delta alone when the switch is off",
 				on:          false,
+				delta:       `"stop_reason":"refusal","stop_sequence":null`,
 				notContains: "stop_details",
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				c, w := newContext()
-				event := `{"type":"message_delta","delta":{"stop_reason":"refusal","stop_sequence":null},"usage":{"output_tokens":2}}`
+				event := `{"type":"message_delta","delta":{` + tc.delta + `},"usage":{"output_tokens":2}}`
 				require.Nil(t, HandleStreamResponseData(c, newInfo(tc.on), &ClaudeResponseInfo{Usage: &dto.Usage{}}, event))
 				got := w.Body.String()
 				if tc.contains != "" {
