@@ -394,9 +394,15 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		Usage:        &dto.Usage{},
 	}
 	cache5m, cache1h := kimiMessagesCacheWriteCounts(info, resp.Header)
+	body := newStreamBody(resp.Body)
+	resp.Body = body
 	var err *types.NewAPIError
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		eventType := gjson.Get(data, "type").String()
+		if eventType == "message_stop" {
+			// Before the client gets the event, because it may hang up on it.
+			body.finished.Store(true)
+		}
 		if cache5m != 0 || cache1h != 0 {
 			switch eventType {
 			case "message_start":

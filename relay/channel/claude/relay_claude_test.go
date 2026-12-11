@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -120,8 +121,36 @@ func TestClaudeStreamHandlerEndsAtMessageStop(t *testing.T) {
 	assert.Equal(t, string(relaycommon.ResponseOutcomeCompleted), info.StreamStatus.ResponseOutcome())
 	assert.Contains(t, recorder.Body.String(), `"type":"message_stop"`)
 
-	_, err = fmt.Fprint(pw, "data: {\"type\":\"ping\"}\n\n")
-	require.ErrorIs(t, err, io.ErrClosedPipe, "the upstream body should be closed once message_stop is relayed")
+	// An account pool that cannot end its own stream logs the request as failed.
+	_, err = fmt.Fprint(pw, "\n")
+	require.NoError(t, err, "the upstream was cut off before it ended its stream")
+}
+
+// Only a finished stream may keep its upstream for a while. Anything else must
+// stop it at once, or it keeps generating tokens that nobody reads.
+func TestClaudeStreamBodyClosesUpstream(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		finished bool
+		after    time.Duration
+	}{
+		{name: "client hangs up midway"},
+		{name: "upstream holds a finished stream open", finished: true, after: streamEndGrace},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				pr, pw := io.Pipe()
+				body := newStreamBody(pr)
+				body.finished.Store(tc.finished)
+				require.NoError(t, body.Close())
+
+				time.Sleep(tc.after)
+				synctest.Wait()
+				_, err := fmt.Fprint(pw, "\n")
+				require.ErrorIs(t, err, io.ErrClosedPipe)
+			})
+		})
+	}
 }
 
 // A retry writes into the same client response, so it is only allowed while the
