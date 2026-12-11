@@ -357,6 +357,9 @@ const SENSITIVE_FORM_FIELDS = [
   'claude_signature_repair',
   'claude_official_params',
   'claude_upstream_rejections',
+  'claude_client_version_check',
+  'claude_system_binding',
+  'claude_signature_check',
   'claude_json_keep_alive',
   'claude_cache_session',
   'web_search_channel_id',
@@ -2245,6 +2248,55 @@ export function ChannelMutateDrawer({
       )}
     />
   )
+
+  const claudeStrictCheckFields =
+    currentType === 14 &&
+    (
+      [
+        [
+          'claude_client_version_check',
+          t('Reject outdated Claude Code versions'),
+          t(
+            'Answer a request from a Claude Code version that is too old for the model with a 400 that asks for an upgrade. Claude Opus 5.5 needs Claude Code 2.1.280 or later. No effect with body passthrough.'
+          ),
+        ],
+        [
+          'claude_system_binding',
+          t('Bind sessions to their system prompt'),
+          t(
+            'Answer a request with a 400 when its system prompt differs from the one its session started with. A session is forgotten after an hour without requests. Clients that change the system prompt during a session get errors. No effect with body passthrough.'
+          ),
+        ],
+        [
+          'claude_signature_check',
+          t('Reject altered thinking blocks'),
+          t(
+            'Answer a request with a 400 when it sends back a thinking block returned within the last 24 hours with a different signature or text, or to another model. For upstreams that accept these requests. Conversations that switch models get errors. No effect with body passthrough.'
+          ),
+        ],
+      ] as const
+    ).map(([name, label, description]) => (
+      <FormField
+        key={name}
+        control={form.control}
+        name={name}
+        render={({ field }) => (
+          <FormItem className='flex items-center justify-between px-4 py-3'>
+            <div className='space-y-0.5'>
+              <FormLabel>{label}</FormLabel>
+              <FormDescription>{description}</FormDescription>
+            </div>
+            <FormControl>
+              <Switch
+                disabled={sensitiveLocked}
+                checked={field.value === true}
+                onCheckedChange={field.onChange}
+              />
+            </FormControl>
+          </FormItem>
+        )}
+      />
+    ))
 
   const claudeSignatureRepairFields = currentType === 14 && (
     <FormField
@@ -5331,6 +5383,7 @@ export function ChannelMutateDrawer({
                 {claudeSignatureRepairFields}
                 {claudeOfficialParamsFields}
                 {claudeUpstreamRejectionsFields}
+                {claudeStrictCheckFields}
                 {claudeJSONKeepAliveFields}
                 {claudeCacheSessionFields}
                 {webSearchChannelFields}

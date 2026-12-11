@@ -145,6 +145,9 @@ export interface ChannelOtherSettings {
   claude_signature_repair?: boolean
   claude_official_params?: boolean
   claude_upstream_rejections?: boolean
+  claude_client_version_check?: boolean
+  claude_system_binding?: boolean
+  claude_signature_check?: boolean
   claude_json_keep_alive?: boolean
   claude_cache_session?: boolean
   web_search_channel_id?: number

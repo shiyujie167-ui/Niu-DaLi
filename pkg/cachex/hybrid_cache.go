@@ -108,6 +108,47 @@ func (c *HybridCache[V]) Get(key string) (value V, found bool, err error) {
 	return c.memCache().Get(full)
 }
 
+// GetMany returns the values found, by raw key. A value that fails to decode
+// counts as not found.
+func (c *HybridCache[V]) GetMany(keys []string) (map[string]V, error) {
+	found := make(map[string]V)
+	if len(keys) == 0 {
+		return found, nil
+	}
+
+	if !c.redisOn() {
+		for _, key := range keys {
+			value, ok, err := c.memCache().Get(c.ns.FullKey(key))
+			if err != nil {
+				return found, err
+			}
+			if ok {
+				found[key] = value
+			}
+		}
+		return found, nil
+	}
+
+	fullKeys := make([]string, len(keys))
+	for i, key := range keys {
+		fullKeys[i] = c.ns.FullKey(key)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), defaultRedisOpTimeout)
+	defer cancel()
+	values, err := c.redis.MGet(ctx, fullKeys...).Result()
+	if err != nil {
+		return found, err
+	}
+	for i, raw := range values {
+		if text, ok := raw.(string); ok {
+			if value, err := c.redisCodec.Decode(text); err == nil {
+				found[keys[i]] = value
+			}
+		}
+	}
+	return found, nil
+}
+
 func (c *HybridCache[V]) SetWithTTL(key string, v V, ttl time.Duration) error {
 	full := c.ns.FullKey(key)
 	if full == "" {

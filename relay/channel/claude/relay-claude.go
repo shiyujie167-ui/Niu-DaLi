@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/model_setting"
 
 	"github.com/gin-gonic/gin"
+	"github.com/samber/lo"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -396,12 +397,21 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	cache5m, cache1h := kimiMessagesCacheWriteCounts(info, resp.Header)
 	body := newStreamBody(resp.Body)
 	resp.Body = body
+	// The upstream's model name replaces info.UpstreamModelName during the stream.
+	var thinking *thinkingRecorder
+	if info.ChannelOtherSettings.ClaudeSignatureCheck {
+		thinking = &thinkingRecorder{model: info.UpstreamModelName, blocks: make(map[int64]*bufferedContentBlock)}
+	}
 	var err *types.NewAPIError
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		eventType := gjson.Get(data, "type").String()
 		if eventType == "message_stop" {
 			// Before the client gets the event, because it may hang up on it.
 			body.finished.Store(true)
+		}
+		if thinking != nil {
+			// Before the client gets the block, because it may reply at once.
+			thinking.observe(c, data)
 		}
 		if cache5m != 0 || cache1h != 0 {
 			switch eventType {
@@ -507,7 +517,11 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	}
 
 	for i := range claudeResponse.Content {
-		countClaudeContentBlockTools(info, &claudeResponse.Content[i])
+		block := &claudeResponse.Content[i]
+		countClaudeContentBlockTools(info, block)
+		if block.Type == "thinking" && info.ChannelOtherSettings.ClaudeSignatureCheck {
+			recordIssuedThinking(c, info.UpstreamModelName, block.Signature, lo.FromPtr(block.Thinking))
+		}
 	}
 	if claudeResponse.Usage != nil {
 		recordClaudeServerToolUse(info, claudeResponse.Usage.ServerToolUse)
