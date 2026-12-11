@@ -6,7 +6,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,6 +25,60 @@ func TestNewTaskAPIRequestInheritsClientCancellation(t *testing.T) {
 	cancel()
 
 	require.ErrorIs(t, upstream.Context().Err(), context.Canceled)
+}
+
+func TestDoRequestRecordsUpstreamRequestId(t *testing.T) {
+	service.InitHttpClient()
+	tests := []struct {
+		name    string
+		headers map[string]string
+		want    string
+	}{
+		{
+			name:    "one-api upstream",
+			headers: map[string]string{"X-Oneapi-Request-Id": "one-api-id"},
+			want:    "one-api-id",
+		},
+		{
+			name:    "Sub2API upstream with an account pool",
+			headers: map[string]string{"X-Pool-Request-Id": "pool-id", "X-Sub2api-Usage-Id": "client:usage-id"},
+			want:    "pool-id",
+		},
+		{
+			name:    "Sub2API upstream without an account pool",
+			headers: map[string]string{"X-Sub2api-Usage-Id": "client:usage-id"},
+			want:    "client:usage-id",
+		},
+		{name: "upstream that sends no ID"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				for name, value := range tc.headers {
+					w.Header().Set(name, value)
+				}
+			}))
+			defer upstream.Close()
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}}
+
+			c.Set(common.UpstreamRequestIdKey, "earlier-attempt")
+			req, err := http.NewRequest(http.MethodPost, upstream.URL, nil)
+			require.NoError(t, err)
+			resp, err := doRequest(c, req, info)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			assert.Equal(t, tc.want, c.GetString(common.UpstreamRequestIdKey))
+
+			upstream.Close()
+			req, err = http.NewRequest(http.MethodPost, upstream.URL, nil)
+			require.NoError(t, err)
+			_, err = doRequest(c, req, info)
+			require.Error(t, err)
+			assert.Empty(t, c.GetString(common.UpstreamRequestIdKey), "a retry that fails to connect keeps no ID")
+		})
+	}
 }
 
 func TestProcessHeaderOverride_ChannelTestSkipsPassthroughRules(t *testing.T) {
