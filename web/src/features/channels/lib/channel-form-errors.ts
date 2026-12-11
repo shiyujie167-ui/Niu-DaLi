@@ -59,6 +59,7 @@ const ADVANCED_SETTINGS_FIELDS = new Set<FieldPath<ChannelFormValues>>([
   'claude_client_version_check',
   'claude_system_binding',
   'claude_signature_check',
+  'claude_computer_fallback',
   'claude_json_keep_alive',
   'claude_cache_session',
   'web_search_channel_id',
