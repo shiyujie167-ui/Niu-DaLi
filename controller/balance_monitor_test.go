@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -343,4 +344,178 @@ func TestBalanceMonitorBuildWindowReason(t *testing.T) {
 			assert.Equal(t, tt.want, view.Reason)
 		})
 	}
+}
+
+func TestBalanceMonitorDiscover(t *testing.T) {
+	previousDB := model.DB
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.BalanceMonitorSite{}, &model.BalanceMonitorSnapshot{}))
+	model.DB = db
+
+	// 三个模拟上游：Sub2API、New API、两种公开接口都没有的上游。记下每次请求，确认识别只访问公开接口、不带 Key。
+	var requests []string
+	newUpstream := func(name string, routes map[string]string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests = append(requests, name+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
+			body, ok := routes[r.URL.Path]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_, _ = io.WriteString(w, body)
+		}))
+	}
+	sub2api := newUpstream("sub2api", map[string]string{
+		"/api/v1/settings/public": `{"code":0,"message":"success","data":{"registration_enabled":true,"email_verify_enabled":true}}`,
+	})
+	newAPI := newUpstream("newapi", map[string]string{
+		"/api/status": `{"success":true,"message":"","data":{"system_name":"Upstream","version":"v0.13.4","quota_per_unit":500000}}`,
+	})
+	unknown := newUpstream("unknown", map[string]string{"/api/status": `<html>console</html>`})
+	var messages []string
+	feishu := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Content struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		}
+		body, _ := io.ReadAll(r.Body)
+		if common.Unmarshal(body, &payload) == nil {
+			messages = append(messages, payload.Content.Text)
+		}
+		_, _ = io.WriteString(w, `{"code":0,"msg":"success"}`)
+	}))
+	common.OptionMapRWMutex.Lock()
+	previousOptions := common.OptionMap
+	common.OptionMap = map[string]string{balanceMonitorFeishuWebhookOption: feishu.URL}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		sub2api.Close()
+		newAPI.Close()
+		unknown.Close()
+		feishu.Close()
+		model.DB = previousDB
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previousOptions
+		common.OptionMapRWMutex.Unlock()
+		balanceMonitorDiscoverMisses.Range(func(key, _ any) bool {
+			balanceMonitorDiscoverMisses.Delete(key)
+			return true
+		})
+	})
+
+	addChannel := func(id int, baseURL string, status int) {
+		require.NoError(t, db.Create(&model.Channel{Id: id, Name: fmt.Sprintf("channel %d", id), Key: fmt.Sprintf("sk-channel-%d", id), Status: status, BaseURL: &baseURL}).Error)
+	}
+	addSite := func(name, baseURL string, channelIds []int) *model.BalanceMonitorSite {
+		site := &model.BalanceMonitorSite{Name: name, BaseUrl: baseURL, Kind: model.BalanceMonitorKindSub2API, Unit: "cny", Enabled: true}
+		require.NoError(t, site.SetChannelIds(channelIds))
+		require.NoError(t, site.Insert())
+		return site
+	}
+	covered := addSite("covered", "https://covered.test", []int{1})
+	deleted := addSite("deleted", "https://gone.test", nil)
+	require.NoError(t, model.DeleteBalanceMonitorSiteById(deleted.Id))
+	accountA := addSite("shared account A", "https://shared.test", nil)
+	addSite("shared account B", "https://shared.test/", nil)
+
+	enabled, disabled := common.ChannelStatusEnabled, common.ChannelStatusManuallyDisabled
+	addChannel(1, "https://direct.covered.test", enabled)
+	addChannel(2, "https://direct.covered.test/v1", enabled) // 和站点已绑定渠道同一个主机
+	addChannel(3, "https://image.covered.test", enabled)     // 同一主域名的另一个主机
+	addChannel(4, "https://api.gone.test", enabled)          // 管理员删除过的上游
+	addChannel(5, sub2api.URL, enabled)
+	addChannel(6, sub2api.URL+"/", enabled)
+	addChannel(7, newAPI.URL, enabled)
+	addChannel(8, unknown.URL, enabled)
+	addChannel(9, "http://127.0.0.1:1", disabled)
+	addChannel(10, "", enabled)
+	addChannel(13, "https://shared.test/v1", enabled) // 同一个主机有两个站点
+
+	added, bound := balanceMonitorDiscover(t.Context())
+	assert.Equal(t, 2, added)
+	assert.Equal(t, 1, bound)
+
+	stored, err := model.GetBalanceMonitorSiteById(covered.Id)
+	require.NoError(t, err)
+	assert.Equal(t, []int{1, 2}, stored.GetChannelIds(), "a new channel on a monitored host is bound to that site, not added again")
+
+	stored, err = model.GetBalanceMonitorSiteById(accountA.Id)
+	require.NoError(t, err)
+	assert.Empty(t, stored.GetChannelIds(), "a host with two sites is left for the admin to bind")
+	for _, domain := range []string{"covered.test", "gone.test", "shared.test"} {
+		_, probed := balanceMonitorDiscoverMisses.Load(domain)
+		assert.False(t, probed, "%s is monitored or was deleted, so it is never probed", domain)
+	}
+
+	sites, err := model.GetBalanceMonitorSites()
+	require.NoError(t, err)
+	require.Len(t, sites, 5, "only the Sub2API and New API upstreams are added")
+	bySite := map[string]*model.BalanceMonitorSite{}
+	for _, site := range sites {
+		bySite[site.Kind+" "+site.BaseUrl] = site
+	}
+	sub2apiSite := bySite[model.BalanceMonitorKindSub2API+" "+sub2api.URL]
+	require.NotNil(t, sub2apiSite)
+	assert.Equal(t, strings.TrimPrefix(sub2api.URL, "http://"), sub2apiSite.Name)
+	assert.Equal(t, []int{5, 6}, sub2apiSite.GetChannelIds(), "channels of one upstream share one site")
+	assert.Empty(t, sub2apiSite.AccessToken, "a Sub2API site reads its balance with the channel keys and stores no credential")
+	assert.True(t, sub2apiSite.Enabled)
+	assert.Equal(t, "cny", sub2apiSite.Unit)
+	assert.Contains(t, sub2apiSite.Remark, "自动添加：渠道 #5、#6")
+	newAPISite := bySite[model.BalanceMonitorKindNewAPI+" "+newAPI.URL]
+	require.NotNil(t, newAPISite)
+	assert.Equal(t, []int{7}, newAPISite.GetChannelIds())
+
+	_, err = balanceMonitorFetchNewAPI(t.Context(), newAPISite)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "一键获取访问令牌", "a New API site without a credential says how to finish setting it up")
+
+	require.Len(t, messages, 2)
+	assert.Contains(t, messages[0], "自动添加了上游「"+sub2apiSite.Name+"」（Sub2API，渠道 #5、#6）")
+	assert.Contains(t, messages[1], "一键获取访问令牌")
+
+	assert.ElementsMatch(t, []string{
+		"sub2api /api/v1/settings/public ",
+		"newapi /api/v1/settings/public ",
+		"newapi /api/status ",
+		"unknown /api/v1/settings/public ",
+		"unknown /api/status ",
+	}, requests, "upstreams are identified with their public endpoints only, never with a channel key")
+
+	// 第二轮：新渠道补绑到自动添加的站点；认不出的上游 6 小时内不再探测。
+	requests = nil
+	addChannel(11, sub2api.URL+"/v1", enabled)
+	added, bound = balanceMonitorDiscover(t.Context())
+	assert.Equal(t, 0, added)
+	assert.Equal(t, 1, bound)
+	stored, err = model.GetBalanceMonitorSiteById(sub2apiSite.Id)
+	require.NoError(t, err)
+	assert.Equal(t, []int{5, 6, 11}, stored.GetChannelIds())
+	assert.Empty(t, requests, "monitored upstreams and recently unrecognized ones are not probed again")
+	assert.Len(t, messages, 2, "binding a channel to a monitored upstream sends no notice")
+
+	// 任务被取消时停下，不把没探测的上游记成认不出，下一轮照常添加。
+	another := newUpstream("another", map[string]string{
+		"/api/v1/settings/public": `{"code":0,"message":"success","data":{"registration_enabled":false}}`,
+	})
+	t.Cleanup(another.Close)
+	for id := 20; id < 32; id++ {
+		addChannel(id, another.URL, enabled)
+	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	requests = nil
+	added, bound = balanceMonitorDiscover(cancelled)
+	assert.Zero(t, added)
+	assert.Zero(t, bound)
+	assert.Empty(t, requests)
+	added, _ = balanceMonitorDiscover(t.Context())
+	assert.Equal(t, 1, added, "an upstream skipped by a cancelled run is added by the next one")
+	sites, err = model.GetBalanceMonitorSites()
+	require.NoError(t, err)
+	last := sites[len(sites)-1]
+	assert.Len(t, last.GetChannelIds(), 12)
+	assert.Contains(t, last.Remark, "#20、#21、#22、#23、#24、#25、#26、#27、#28、#29 等 12 个", "a long channel list is shortened to fit the remark column")
 }

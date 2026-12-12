@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -52,8 +53,8 @@ func TestBalanceMonitorSpendDatabaseMatrix(t *testing.T) {
 				assert.NoError(t, sqlDB.Close())
 			})
 
-			require.NoError(t, db.Migrator().DropTable(&BalanceMonitorSnapshot{}, &BalanceMonitorSite{}))
-			require.NoError(t, db.AutoMigrate(&BalanceMonitorSite{}, &BalanceMonitorSnapshot{}))
+			require.NoError(t, db.Migrator().DropTable(&BalanceMonitorSnapshot{}, &BalanceMonitorSite{}, &Channel{}))
+			require.NoError(t, db.AutoMigrate(&BalanceMonitorSite{}, &BalanceMonitorSnapshot{}, &Channel{}))
 			// 第二次迁移必须无副作用，保证应用重启不会反复改表。
 			require.NoError(t, db.AutoMigrate(&BalanceMonitorSite{}, &BalanceMonitorSnapshot{}))
 
@@ -70,6 +71,25 @@ func TestBalanceMonitorSpendDatabaseMatrix(t *testing.T) {
 			reloaded, err := GetBalanceMonitorSiteById(site.Id)
 			require.NoError(t, err)
 			assert.Equal(t, []int{7, 8}, reloaded.GetChannelIds(), "channel ids must round-trip through the JSON column")
+			require.NoError(t, UpdateBalanceMonitorSiteChannelIds(site.Id, []int{7, 8, 9}))
+			reloaded, err = GetBalanceMonitorSiteById(site.Id)
+			require.NoError(t, err)
+			assert.Equal(t, []int{7, 8, 9}, reloaded.GetChannelIds(), "auto-discovery appends channels through the JSON column")
+
+			customURL, defaultURL := "https://api.upstream.example.com", ""
+			for _, channel := range []*Channel{
+				{Id: 7, Name: "custom address", Key: "sk-custom", Status: common.ChannelStatusEnabled, BaseURL: &customURL},
+				{Id: 8, Name: "default address", Key: "sk-default", Status: common.ChannelStatusEnabled, BaseURL: &defaultURL},
+				{Id: 9, Name: "disabled", Key: "sk-disabled", Status: common.ChannelStatusManuallyDisabled, BaseURL: &customURL},
+			} {
+				require.NoError(t, db.Create(channel).Error)
+			}
+			channels, err := GetEnabledChannelsWithBaseURL()
+			require.NoError(t, err)
+			require.Len(t, channels, 1, "only enabled channels with their own upstream address are discovered")
+			assert.Equal(t, 7, channels[0].Id)
+			assert.Equal(t, customURL, *channels[0].BaseURL)
+			assert.Empty(t, channels[0].Key, "discovery never loads channel keys")
 
 			base := int64(1_700_000_000)
 			samples := []*BalanceMonitorSnapshot{
@@ -100,6 +120,10 @@ func TestBalanceMonitorSpendDatabaseMatrix(t *testing.T) {
 			assert.Zero(t, snapshotCount, "deleting a site removes its samples")
 			_, err = GetBalanceMonitorSiteById(site.Id)
 			assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+			withDeleted, err := GetBalanceMonitorSitesWithDeleted()
+			require.NoError(t, err)
+			require.Len(t, withDeleted, 1)
+			assert.True(t, withDeleted[0].DeletedAt.Valid, "a deleted site stays visible to auto-discovery so it is not added back")
 		})
 	}
 }

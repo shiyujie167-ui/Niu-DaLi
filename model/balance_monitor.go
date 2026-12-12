@@ -102,6 +102,24 @@ func GetBalanceMonitorSites() ([]*BalanceMonitorSite, error) {
 	return sites, err
 }
 
+// GetBalanceMonitorSitesWithDeleted 返回全部站点，包括管理员删除过的。自动发现靠删除记录
+// 认出管理员不想监控的上游，不再把它加回来。
+func GetBalanceMonitorSitesWithDeleted() ([]*BalanceMonitorSite, error) {
+	var sites []*BalanceMonitorSite
+	err := DB.Unscoped().Order("id ASC").Find(&sites).Error
+	return sites, err
+}
+
+// GetEnabledChannelsWithBaseURL 返回启用中、填了上游地址的渠道，只取自动发现要用的列，不读 Key。
+func GetEnabledChannelsWithBaseURL() ([]*Channel, error) {
+	var channels []*Channel
+	err := DB.Select("id", "name", "type", "status", "base_url").
+		Where("status = ? AND base_url <> ?", common.ChannelStatusEnabled, "").
+		Order("id ASC").
+		Find(&channels).Error
+	return channels, err
+}
+
 func GetBalanceMonitorSiteById(id int) (*BalanceMonitorSite, error) {
 	var site BalanceMonitorSite
 	if err := DB.First(&site, id).Error; err != nil {
@@ -169,6 +187,18 @@ func UpdateBalanceMonitorSiteCredentials(id int, accessToken, cookie string) err
 	return DB.Model(&BalanceMonitorSite{}).Where("id = ?", id).Updates(map[string]any{
 		"access_token": accessToken,
 		"cookie":       cookie,
+		"updated_time": common.GetTimestamp(),
+	}).Error
+}
+
+// UpdateBalanceMonitorSiteChannelIds 只写回绑定渠道列，原因同上。
+func UpdateBalanceMonitorSiteChannelIds(id int, ids []int) error {
+	site := &BalanceMonitorSite{}
+	if err := site.SetChannelIds(ids); err != nil {
+		return err
+	}
+	return DB.Model(&BalanceMonitorSite{}).Where("id = ?", id).Updates(map[string]any{
+		"channel_ids":  site.ChannelIds,
 		"updated_time": common.GetTimestamp(),
 	}).Error
 }

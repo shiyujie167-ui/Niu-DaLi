@@ -323,6 +323,10 @@ func balanceMonitorFetch(ctx context.Context, site *model.BalanceMonitorSite) (*
 }
 
 func balanceMonitorFetchNewAPI(ctx context.Context, site *model.BalanceMonitorSite) (*balanceMonitorFetchResult, error) {
+	// 自动发现建的 New API 站点一开始没有凭据，这时上游一定会拒绝，不发请求，直接说怎么补。
+	if strings.TrimSpace(site.AccessToken) == "" && strings.TrimSpace(site.Cookie) == "" {
+		return nil, errors.New("还没有凭据：New API 只凭渠道 Key 查不到账户余额，请编辑这个上游，用上游账号密码一键获取访问令牌（系统访问令牌不会过期）")
+	}
 	extra := map[string]string{}
 	if site.UserId > 0 {
 		extra["New-Api-User"] = strconv.Itoa(site.UserId)
@@ -805,6 +809,9 @@ type balanceMonitorSampleSummary struct {
 	Succeeded int `json:"succeeded"`
 	Failed    int `json:"failed"`
 	Cleaned   int `json:"cleaned"`
+	// Added 和 Bound 是这一轮自动发现新建的站点数、补绑的渠道数，只有定时任务会填。
+	Added int `json:"added,omitempty"`
+	Bound int `json:"bound,omitempty"`
 }
 
 // balanceMonitorSampleAll 采样所有启用的站点，并清理过期采样。
