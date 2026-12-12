@@ -16,14 +16,45 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { BalanceMonitorSiteKind, BalanceMonitorUnit } from './types'
+import type {
+  BalanceMonitorRangeParams,
+  BalanceMonitorSiteKind,
+  BalanceMonitorUnit,
+} from './types'
 
 export const balanceMonitorQueryKeys = {
   state: ['balance-monitor', 'state'] as const,
+  stateInRange: (range: BalanceMonitorRangeParams) =>
+    [
+      'balance-monitor',
+      'state',
+      range.start_timestamp ?? null,
+      range.end_timestamp ?? null,
+    ] as const,
   channels: ['balance-monitor', 'channels'] as const,
   alertSettings: ['balance-monitor', 'alert-settings'] as const,
-  detail: (id: number, hours: number) =>
-    ['balance-monitor', 'sites', id, hours] as const,
+  detail: (id: number, range: BalanceMonitorRangeParams) =>
+    [
+      'balance-monitor',
+      'sites',
+      id,
+      range.start_timestamp ?? null,
+      range.end_timestamp ?? null,
+    ] as const,
+}
+
+/** 选中的时间段（null 表示没选）换成接口参数；没选的一端不传，由后端按截至现在的 24 小时补上。 */
+export function balanceMonitorRangeParams(
+  range: { start?: Date; end?: Date } | null
+): BalanceMonitorRangeParams {
+  return {
+    start_timestamp: range?.start
+      ? Math.floor(range.start.getTime() / 1000)
+      : undefined,
+    end_timestamp: range?.end
+      ? Math.floor(range.end.getTime() / 1000)
+      : undefined,
+  }
 }
 
 export const BALANCE_MONITOR_SITE_KINDS: {
@@ -88,17 +119,19 @@ export function formatPercent(value: number | null | undefined): string {
   return `${(value * 100).toFixed(1)}%`
 }
 
+/** 说明时间段里有多少小时有可用采样，hours 是时间段的总长度。 */
 export function formatCoveredHours(
   covered: number,
   hours: number,
   t: (key: string, options?: Record<string, unknown>) => string
 ): string {
+  const total = Number(hours.toFixed(1))
   if (covered >= hours * 0.95) {
-    return t('Last {{hours}}h', { hours })
+    return t('{{hours}}h covered', { hours: total })
   }
-  return t('Last {{covered}}h of {{hours}}h', {
+  return t('{{covered}}h of {{hours}}h covered', {
     covered: covered.toFixed(1),
-    hours,
+    hours: total,
   })
 }
 

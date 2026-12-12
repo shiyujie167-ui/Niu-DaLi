@@ -16,10 +16,11 @@ import (
 // 余额监控：仅管理员可见。上游凭据只用于服务端采样，永远不会返回给前端。
 
 const (
-	balanceMonitorDefaultWindowHours = 24
-	balanceMonitorMaxWindowHours     = 30 * 24
-	balanceMonitorFreshSeconds       = 2 * model.BalanceMonitorSampleIntervalSeconds
-	balanceMonitorMinCoveredSeconds  = 30 * 60
+	balanceMonitorDefaultWindowSeconds = 24 * 60 * 60
+	// 采样只保留 balanceMonitorSnapshotTTL（30 天），再长的时间段也没有数据可算。
+	balanceMonitorMaxWindowSeconds  = balanceMonitorSnapshotTTL
+	balanceMonitorFreshSeconds      = 2 * model.BalanceMonitorSampleIntervalSeconds
+	balanceMonitorMinCoveredSeconds = 30 * 60
 )
 
 type balanceMonitorSnapshotView struct {
@@ -42,6 +43,8 @@ type balanceMonitorChannelView struct {
 }
 
 type balanceMonitorWindowView struct {
+	Start        int64                       `json:"start"`
+	End          int64                       `json:"end"`
 	Hours        float64                     `json:"hours"`
 	Available    bool                        `json:"available"`
 	Reason       string                      `json:"reason,omitempty"`
@@ -69,15 +72,15 @@ type balanceMonitorSiteView struct {
 	HasToken  bool   `json:"has_token"`
 	HasCookie bool   `json:"has_cookie"`
 	// CredentialExpiresAt 是保存的 Sub2API 登录令牌的过期时间，凭据不是登录令牌时为 0。
-	CredentialExpiresAt int64                                `json:"credential_expires_at"`
-	AlertThreshold      float64                              `json:"alert_threshold"`
-	AlertRepeatMinutes  int                                  `json:"alert_repeat_minutes"`
-	Alerting            bool                                 `json:"alerting"`
-	ChannelIds          []int                                `json:"channel_ids"`
-	CreatedTime         int64                                `json:"created_time"`
-	UpdatedTime         int64                                `json:"updated_time"`
-	Latest              *balanceMonitorSnapshotView          `json:"latest,omitempty"`
-	Windows             map[string]*balanceMonitorWindowView `json:"windows"`
+	CredentialExpiresAt int64                       `json:"credential_expires_at"`
+	AlertThreshold      float64                     `json:"alert_threshold"`
+	AlertRepeatMinutes  int                         `json:"alert_repeat_minutes"`
+	Alerting            bool                        `json:"alerting"`
+	ChannelIds          []int                       `json:"channel_ids"`
+	CreatedTime         int64                       `json:"created_time"`
+	UpdatedTime         int64                       `json:"updated_time"`
+	Latest              *balanceMonitorSnapshotView `json:"latest,omitempty"`
+	Window              *balanceMonitorWindowView   `json:"window"`
 }
 
 type balanceMonitorStateView struct {
@@ -86,6 +89,8 @@ type balanceMonitorStateView struct {
 	QuotaPerUnit   float64                   `json:"quota_per_unit"`
 	SampleInterval int                       `json:"sample_interval"`
 	UpdatedAt      int64                     `json:"updated_at"`
+	StartTimestamp int64                     `json:"start_timestamp"`
+	EndTimestamp   int64                     `json:"end_timestamp"`
 	Totals         balanceMonitorTotalsView  `json:"totals"`
 	Sites          []*balanceMonitorSiteView `json:"sites"`
 }
@@ -129,26 +134,43 @@ func balanceMonitorSnapshotToView(snapshot *model.BalanceMonitorSnapshot) *balan
 	}
 }
 
-// balanceMonitorBuildWindow 计算一个时间窗口内的收入、上游成本与毛利。
+// balanceMonitorParseRange 读取查询参数 start_timestamp / end_timestamp（秒）。
+// 缺省是截至现在的 24 小时；结束时间不晚于现在，开始时间不早于结束前 30 天，
+// 开始不早于结束时退回结束前 24 小时。
+func balanceMonitorParseRange(c *gin.Context, now int64) (start, end int64) {
+	end = now
+	if parsed, err := strconv.ParseInt(c.Query("end_timestamp"), 10, 64); err == nil && parsed > 0 && parsed < now {
+		end = parsed
+	}
+	start = end - balanceMonitorDefaultWindowSeconds
+	if parsed, err := strconv.ParseInt(c.Query("start_timestamp"), 10, 64); err == nil && parsed > 0 && parsed < end {
+		start = parsed
+	}
+	return max(start, end-balanceMonitorMaxWindowSeconds), end
+}
+
+// balanceMonitorBuildWindow 计算 [start, end] 时间段内的收入、上游成本与毛利。
 // 收入来自绑定渠道的净消费（type=2 消费减去 type=6 退款），成本来自
 // 上游余额的下降；两者都只统计真实有采样覆盖的时间段。latest 是最近一次采样
-// （含失败），用来区分"采样在跑但失败"和"采样任务停了"。
-func balanceMonitorBuildWindow(site *model.BalanceMonitorSite, channelIds []int, hours float64, now int64, latest *model.BalanceMonitorSnapshot, withChannels bool) *balanceMonitorWindowView {
-	view := &balanceMonitorWindowView{Hours: hours}
+// （含失败），用来区分"采样在跑但失败"和"采样任务停了"；只有截至现在的时间段
+// 才要求最近的采样够新，查过去的时间段不受之后采样的影响。
+func balanceMonitorBuildWindow(site *model.BalanceMonitorSite, channelIds []int, start, end, now int64, latest *model.BalanceMonitorSnapshot, withChannels bool) *balanceMonitorWindowView {
+	hours := float64(end-start) / 3600
+	view := &balanceMonitorWindowView{Start: start, End: end, Hours: balanceMonitorRound(hours)}
 	if len(channelIds) == 0 {
 		view.Reason = "no_channels"
 		return view
 	}
-	since := now - int64(hours*3600)
-	spend, err := model.GetBalanceMonitorSpend(site.Id, since)
+	spend, err := model.GetBalanceMonitorSpend(site.Id, start, end)
 	if err != nil {
 		view.Reason = "load_failed"
 		return view
 	}
 	view.Samples = spend.Samples
-	if spend.Samples < 2 || now-spend.LastTs > int64(balanceMonitorFreshSeconds) {
+	live := now-end <= int64(balanceMonitorFreshSeconds)
+	if spend.Samples < 2 || (live && now-spend.LastTs > int64(balanceMonitorFreshSeconds)) {
 		switch {
-		case latest != nil && !latest.Ok && now-latest.Ts <= int64(balanceMonitorFreshSeconds):
+		case live && latest != nil && !latest.Ok && now-latest.Ts <= int64(balanceMonitorFreshSeconds):
 			view.Reason = "latest_sample_failed"
 		case spend.Samples < 2:
 			view.Reason = "not_enough_samples"
@@ -233,7 +255,8 @@ func balanceMonitorBuildChannels(channelIds []int, quotaByChannel map[int]model.
 	return out
 }
 
-func balanceMonitorBuildSiteView(site *model.BalanceMonitorSite, latest *model.BalanceMonitorSnapshot, now int64, windowHours []float64) *balanceMonitorSiteView {
+// balanceMonitorBuildSiteView 生成上游卡片，毛利按 [start, end] 时间段计算；withChannels 时附上各渠道的收入。
+func balanceMonitorBuildSiteView(site *model.BalanceMonitorSite, latest *model.BalanceMonitorSnapshot, now, start, end int64, withChannels bool) *balanceMonitorSiteView {
 	view := &balanceMonitorSiteView{
 		Id:                  site.Id,
 		Name:                site.Name,
@@ -253,29 +276,18 @@ func balanceMonitorBuildSiteView(site *model.BalanceMonitorSite, latest *model.B
 		CreatedTime:         site.CreatedTime,
 		UpdatedTime:         site.UpdatedTime,
 		Latest:              balanceMonitorSnapshotToView(latest),
-		Windows:             make(map[string]*balanceMonitorWindowView, len(windowHours)),
 	}
-	for _, hours := range windowHours {
-		key := balanceMonitorWindowKey(hours)
-		view.Windows[key] = balanceMonitorBuildWindow(site, view.ChannelIds, hours, now, latest, false)
-	}
+	view.Window = balanceMonitorBuildWindow(site, view.ChannelIds, start, end, now, latest, withChannels)
 	return view
 }
 
-func balanceMonitorWindowKey(hours float64) string {
-	switch hours {
-	case 24:
-		return "24h"
-	case 24 * 7:
-		return "7d"
-	case 24 * 30:
-		return "30d"
-	default:
-		return strconv.FormatFloat(hours, 'f', -1, 64) + "h"
-	}
+// balanceMonitorBuildDefaultSiteView 生成保存上游后返回的卡片，毛利按最近 24 小时计算。
+func balanceMonitorBuildDefaultSiteView(site *model.BalanceMonitorSite) *balanceMonitorSiteView {
+	now := common.GetTimestamp()
+	return balanceMonitorBuildSiteView(site, nil, now, now-balanceMonitorDefaultWindowSeconds, now, false)
 }
 
-// GetBalanceMonitorState 返回总览：每个上游的最新余额与 24 小时毛利。
+// GetBalanceMonitorState 返回总览：每个上游的最新余额与所选时间段（默认最近 24 小时）的毛利。
 func GetBalanceMonitorState(c *gin.Context) {
 	sites, err := model.GetBalanceMonitorSites()
 	if err != nil {
@@ -283,6 +295,7 @@ func GetBalanceMonitorState(c *gin.Context) {
 		return
 	}
 	now := common.GetTimestamp()
+	start, end := balanceMonitorParseRange(c, now)
 	ids := make([]int, 0, len(sites))
 	for _, site := range sites {
 		ids = append(ids, site.Id)
@@ -298,15 +311,17 @@ func GetBalanceMonitorState(c *gin.Context) {
 		QuotaPerUnit:   common.QuotaPerUnit,
 		SampleInterval: model.BalanceMonitorSampleIntervalSeconds,
 		UpdatedAt:      now,
+		StartTimestamp: start,
+		EndTimestamp:   end,
 		Sites:          make([]*balanceMonitorSiteView, 0, len(sites)),
 	}
 	for _, site := range sites {
-		view := balanceMonitorBuildSiteView(site, latestMap[site.Id], now, []float64{24})
+		view := balanceMonitorBuildSiteView(site, latestMap[site.Id], now, start, end, false)
 		if latest := view.Latest; site.Enabled && latest != nil && latest.Ok && now-latest.Ts <= int64(balanceMonitorFreshSeconds) {
 			state.Totals.Online++
 			state.Totals.BalanceCny += latest.Balance
 		}
-		if window, ok := view.Windows["24h"]; ok && window.Available {
+		if window := view.Window; window.Available {
 			state.Totals.RevenueCny += window.RevenueCny
 			state.Totals.CostCny += window.CostCny
 			state.Totals.ProfitCny += window.ProfitCny
@@ -326,7 +341,7 @@ func GetBalanceMonitorState(c *gin.Context) {
 	common.ApiSuccess(c, state)
 }
 
-// GetBalanceMonitorSiteDetail 返回单个上游的采样历史与多窗口毛利。
+// GetBalanceMonitorSiteDetail 返回单个上游在所选时间段内的采样历史与毛利。
 func GetBalanceMonitorSiteDetail(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -338,14 +353,9 @@ func GetBalanceMonitorSiteDetail(c *gin.Context) {
 		common.ApiErrorMsg(c, "上游不存在")
 		return
 	}
-	hours := balanceMonitorDefaultWindowHours
-	if raw := c.Query("hours"); raw != "" {
-		if parsed, parseErr := strconv.Atoi(raw); parseErr == nil && parsed > 0 {
-			hours = min(parsed, balanceMonitorMaxWindowHours)
-		}
-	}
 	now := common.GetTimestamp()
-	snapshots, err := model.GetBalanceMonitorSnapshots(site.Id, now-int64(hours)*3600)
+	start, end := balanceMonitorParseRange(c, now)
+	snapshots, err := model.GetBalanceMonitorSnapshots(site.Id, start, end)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -355,11 +365,7 @@ func GetBalanceMonitorSiteDetail(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	view := balanceMonitorBuildSiteView(site, latestMap[site.Id], now, nil)
-	for _, windowHours := range []float64{24, 24 * 7, 24 * 30} {
-		key := balanceMonitorWindowKey(windowHours)
-		view.Windows[key] = balanceMonitorBuildWindow(site, view.ChannelIds, windowHours, now, latestMap[site.Id], true)
-	}
+	view := balanceMonitorBuildSiteView(site, latestMap[site.Id], now, start, end, true)
 	history := make([]*balanceMonitorSnapshotView, 0, len(snapshots))
 	for _, snapshot := range snapshots {
 		history = append(history, balanceMonitorSnapshotToView(snapshot))
@@ -367,7 +373,8 @@ func GetBalanceMonitorSiteDetail(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{
 		"site":            view,
 		"history":         history,
-		"hours":           hours,
+		"start_timestamp": start,
+		"end_timestamp":   end,
 		"currency":        "CNY",
 		"exchange_rate":   balanceMonitorCNYRate(),
 		"quota_per_unit":  common.QuotaPerUnit,
@@ -582,7 +589,7 @@ func CreateBalanceMonitorSite(c *gin.Context) {
 		return
 	}
 	recordManageAudit(c, "balance_monitor.site.create", map[string]any{"site_id": site.Id, "name": site.Name})
-	common.ApiSuccess(c, balanceMonitorBuildSiteView(site, nil, common.GetTimestamp(), []float64{24}))
+	common.ApiSuccess(c, balanceMonitorBuildDefaultSiteView(site))
 }
 
 func UpdateBalanceMonitorSite(c *gin.Context) {
@@ -659,7 +666,7 @@ func UpdateBalanceMonitorSite(c *gin.Context) {
 		return
 	}
 	recordManageAudit(c, "balance_monitor.site.update", map[string]any{"site_id": site.Id, "name": site.Name})
-	common.ApiSuccess(c, balanceMonitorBuildSiteView(site, nil, common.GetTimestamp(), []float64{24}))
+	common.ApiSuccess(c, balanceMonitorBuildDefaultSiteView(site))
 }
 
 func DeleteBalanceMonitorSite(c *gin.Context) {

@@ -8458,7 +8458,6 @@
     "Bound channels updated": "已更新绑定渠道",
     "Channel usage": "渠道用量",
     "Copy script": "复制脚本",
-    "Cost (24h)": "成本（24 小时）",
     "Credential": "凭据",
     "Delete upstream": "删除上游",
     "Delete {{name}} and all of its balance samples? This cannot be undone.": "删除 {{name}} 及其全部余额采样记录？此操作无法撤销。",
@@ -8472,8 +8471,6 @@
     "Failed to load usage data": "加载用量数据失败",
     "Get credential": "获取凭据",
     "How to get the credential": "如何获取凭据",
-    "Last {{covered}}h of {{hours}}h": "最近 {{hours}} 小时中可用 {{covered}} 小时",
-    "Last {{hours}}h": "最近 {{hours}} 小时",
     "Leave blank to keep the saved credential": "留空则保留已保存的凭据",
     "Less than 30 minutes of usable samples": "可用采样不足 30 分钟",
     "Margin": "毛利率",
@@ -8493,10 +8490,8 @@
     "Paste the copied JSON below": "把复制到的 JSON 粘贴到下方",
     "Paste the upstream credential": "粘贴上游凭据",
     "Profit": "利润",
-    "Profit (24h)": "利润（24 小时）",
     "Refresh all": "全部刷新",
     "Refreshed {{succeeded}} of {{total}} upstreams": "已刷新 {{succeeded}}/{{total}} 个上游",
-    "Revenue (24h)": "收入（24 小时）",
     "Revenue is the net quota consumed by these channels in the window.": "收入为该时间段内这些渠道的净消费额度。",
     "Sample now": "立即采样",
     "Sampled every {{seconds}}s": "每 {{seconds}} 秒采样一次",
@@ -8518,6 +8513,9 @@
     "Waiting for samples": "等待采样",
     "{{count}} requests": "{{count}} 次请求",
     "{{count}} samples": "{{count}} 个采样",
-    "{{online}} of {{total}} online": "{{total}} 个中 {{online}} 个在线"
+    "{{online}} of {{total}} online": "{{total}} 个中 {{online}} 个在线",
+    "Last 24 hours": "最近 24 小时",
+    "{{hours}}h covered": "统计 {{hours}} 小时",
+    "{{covered}}h of {{hours}}h covered": "{{hours}} 小时中可用 {{covered}} 小时"
   }
 }

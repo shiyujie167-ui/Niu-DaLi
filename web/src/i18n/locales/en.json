@@ -8458,7 +8458,6 @@
     "Bound channels updated": "Bound channels updated",
     "Channel usage": "Channel usage",
     "Copy script": "Copy script",
-    "Cost (24h)": "Cost (24h)",
     "Credential": "Credential",
     "Delete upstream": "Delete upstream",
     "Delete {{name}} and all of its balance samples? This cannot be undone.": "Delete {{name}} and all of its balance samples? This cannot be undone.",
@@ -8472,8 +8471,6 @@
     "Failed to load usage data": "Failed to load usage data",
     "Get credential": "Get credential",
     "How to get the credential": "How to get the credential",
-    "Last {{covered}}h of {{hours}}h": "Last {{covered}}h of {{hours}}h",
-    "Last {{hours}}h": "Last {{hours}}h",
     "Leave blank to keep the saved credential": "Leave blank to keep the saved credential",
     "Less than 30 minutes of usable samples": "Less than 30 minutes of usable samples",
     "Margin": "Margin",
@@ -8493,10 +8490,8 @@
     "Paste the copied JSON below": "Paste the copied JSON below",
     "Paste the upstream credential": "Paste the upstream credential",
     "Profit": "Profit",
-    "Profit (24h)": "Profit (24h)",
     "Refresh all": "Refresh all",
     "Refreshed {{succeeded}} of {{total}} upstreams": "Refreshed {{succeeded}} of {{total}} upstreams",
-    "Revenue (24h)": "Revenue (24h)",
     "Revenue is the net quota consumed by these channels in the window.": "Revenue is the net quota consumed by these channels in the window.",
     "Sample now": "Sample now",
     "Sampled every {{seconds}}s": "Sampled every {{seconds}}s",
@@ -8518,6 +8513,9 @@
     "Waiting for samples": "Waiting for samples",
     "{{count}} requests": "{{count}} requests",
     "{{count}} samples": "{{count}} samples",
-    "{{online}} of {{total}} online": "{{online}} of {{total}} online"
+    "{{online}} of {{total}} online": "{{online}} of {{total}} online",
+    "Last 24 hours": "Last 24 hours",
+    "{{hours}}h covered": "{{hours}}h covered",
+    "{{covered}}h of {{hours}}h covered": "{{covered}}h of {{hours}}h covered"
   }
 }

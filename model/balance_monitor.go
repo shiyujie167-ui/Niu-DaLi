@@ -245,10 +245,10 @@ func GetBalanceMonitorLatestSnapshots(siteIds []int) (map[int]*BalanceMonitorSna
 	return out, nil
 }
 
-// GetBalanceMonitorSnapshots 返回给定时间之后、按时间升序的采样点。
-func GetBalanceMonitorSnapshots(siteId int, sinceTs int64) ([]*BalanceMonitorSnapshot, error) {
+// GetBalanceMonitorSnapshots 返回 [sinceTs, untilTs] 之间、按时间升序的采样点。
+func GetBalanceMonitorSnapshots(siteId int, sinceTs, untilTs int64) ([]*BalanceMonitorSnapshot, error) {
 	var snaps []*BalanceMonitorSnapshot
-	err := DB.Where("site_id = ? AND ts >= ?", siteId, sinceTs).Order("ts ASC").Find(&snaps).Error
+	err := DB.Where("site_id = ? AND ts >= ? AND ts <= ?", siteId, sinceTs, untilTs).Order("ts ASC").Find(&snaps).Error
 	return snaps, err
 }
 
@@ -265,9 +265,9 @@ func GetBalanceMonitorFirstOkTs(siteId int) (int64, error) {
 	return *first, nil
 }
 
-// GetBalanceMonitorSpend 按相邻采样点余额下降估算上游成本。
-func GetBalanceMonitorSpend(siteId int, sinceTs int64) (*BalanceMonitorSpend, error) {
-	snaps, err := GetBalanceMonitorSnapshots(siteId, sinceTs)
+// GetBalanceMonitorSpend 按 [sinceTs, untilTs] 之间相邻采样点的余额下降估算上游成本。
+func GetBalanceMonitorSpend(siteId int, sinceTs, untilTs int64) (*BalanceMonitorSpend, error) {
+	snaps, err := GetBalanceMonitorSnapshots(siteId, sinceTs, untilTs)
 	if err != nil {
 		return nil, err
 	}

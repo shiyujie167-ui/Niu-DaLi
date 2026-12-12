@@ -34,6 +34,8 @@ import type { BalanceMonitorTotals } from '../types'
 export function SummaryTiles(props: {
   totals: BalanceMonitorTotals
   sampleInterval: number
+  /** 所选时间段的长度（小时） */
+  hours: number
 }) {
   const { t } = useTranslation()
   const totals = props.totals
@@ -53,19 +55,19 @@ export function SummaryTiles(props: {
           icon={<Wallet className='size-4' />}
         />
         <SummaryTile
-          label={t('Revenue (24h)')}
+          label={t('Revenue')}
           value={formatLocalCurrencyAmount(totals.revenue_cny)}
           hint={t('Net quota of bound channels')}
           icon={<ArrowUpRight className='size-4' />}
         />
         <SummaryTile
-          label={t('Cost (24h)')}
+          label={t('Cost')}
           value={formatLocalCurrencyAmount(totals.cost_cny)}
           hint={t('Estimated from upstream balance drops')}
           icon={<ArrowDownRight className='size-4' />}
         />
         <SummaryTile
-          label={t('Profit (24h)')}
+          label={t('Profit')}
           value={formatLocalCurrencyAmount(totals.profit_cny)}
           hint={
             margin == null
@@ -82,7 +84,7 @@ export function SummaryTiles(props: {
             seconds: props.sampleInterval,
           })}
         </span>
-        <span>{formatCoveredHours(totals.covered_hours, 24, t)}</span>
+        <span>{formatCoveredHours(totals.covered_hours, props.hours, t)}</span>
       </p>
     </div>
   )

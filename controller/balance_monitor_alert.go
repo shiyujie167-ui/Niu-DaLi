@@ -161,7 +161,7 @@ func UpdateBalanceMonitorSiteAlert(c *gin.Context) {
 		return
 	}
 	recordManageAudit(c, "balance_monitor.site.alert", map[string]any{"site_id": site.Id, "alert_threshold": site.AlertThreshold, "alert_repeat_minutes": site.AlertRepeatMinutes})
-	common.ApiSuccess(c, balanceMonitorBuildSiteView(site, nil, common.GetTimestamp(), []float64{24}))
+	common.ApiSuccess(c, balanceMonitorBuildDefaultSiteView(site))
 }
 
 func balanceMonitorAlertSettingsView() gin.H {

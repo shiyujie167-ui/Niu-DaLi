@@ -16,7 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import { Bell, Plus, RefreshCw, Wallet } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -36,12 +41,16 @@ import {
 } from './api'
 import { AlertSettingsDialog } from './components/alert-settings-dialog'
 import { ChannelsDialog } from './components/channels-dialog'
+import {
+  BalanceMonitorRangePicker,
+  type BalanceMonitorRange,
+} from './components/range-picker'
 import { SiteAlertDialog } from './components/site-alert-dialog'
 import { SiteCard } from './components/site-card'
 import { SiteDetailSheet } from './components/site-detail-sheet'
 import { SiteMutateDialog } from './components/site-mutate-dialog'
 import { SummaryTiles } from './components/summary-tiles'
-import { balanceMonitorQueryKeys } from './lib'
+import { balanceMonitorQueryKeys, balanceMonitorRangeParams } from './lib'
 import type { BalanceMonitorSite } from './types'
 
 export function BalanceMonitor() {
@@ -60,10 +69,14 @@ export function BalanceMonitor() {
   const [deletingSite, setDeletingSite] = useState<BalanceMonitorSite | null>(
     null
   )
+  // null 是默认的截至现在的 24 小时；总览和详情共用这个时间段。
+  const [range, setRange] = useState<BalanceMonitorRange | null>(null)
+  const rangeParams = balanceMonitorRangeParams(range)
 
   const query = useQuery({
-    queryKey: balanceMonitorQueryKeys.state,
-    queryFn: getBalanceMonitorState,
+    queryKey: balanceMonitorQueryKeys.stateInRange(rangeParams),
+    queryFn: () => getBalanceMonitorState(rangeParams),
+    placeholderData: keepPreviousData,
     refetchInterval: 30_000,
     refetchOnWindowFocus: true,
   })
@@ -155,10 +168,12 @@ export function BalanceMonitor() {
           )}
           {!query.isPending && !query.isError && sites.length > 0 && (
             <div className='space-y-4'>
+              <BalanceMonitorRangePicker range={range} onChange={setRange} />
               {state && (
                 <SummaryTiles
                   totals={state.totals}
                   sampleInterval={state.sample_interval}
+                  hours={(state.end_timestamp - state.start_timestamp) / 3600}
                 />
               )}
               <div className='grid gap-3 sm:grid-cols-2 xl:grid-cols-3'>
@@ -205,6 +220,8 @@ export function BalanceMonitor() {
       )}
       <SiteDetailSheet
         siteId={detailId}
+        range={range}
+        onRangeChange={setRange}
         onOpenChange={(open) => {
           if (!open) setDetailId(null)
         }}

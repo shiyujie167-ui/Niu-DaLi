@@ -25,6 +25,7 @@ import type {
   BalanceMonitorChannelOption,
   BalanceMonitorLoginPayload,
   BalanceMonitorLoginResult,
+  BalanceMonitorRangeParams,
   BalanceMonitorRefreshResult,
   BalanceMonitorSite,
   BalanceMonitorSiteAlertPayload,
@@ -39,20 +40,23 @@ type ServerResponse<T> = {
   data: T
 }
 
-export async function getBalanceMonitorState(): Promise<BalanceMonitorState> {
+export async function getBalanceMonitorState(
+  range: BalanceMonitorRangeParams
+): Promise<BalanceMonitorState> {
   const res = await api.get<ServerResponse<BalanceMonitorState>>(
-    '/api/balance-monitor/'
+    '/api/balance-monitor/',
+    { params: range }
   )
   return requireServerSuccess(res.data).data
 }
 
 export async function getBalanceMonitorSiteDetail(
   id: number,
-  hours = 24
+  range: BalanceMonitorRangeParams
 ): Promise<BalanceMonitorSiteDetail> {
   const res = await api.get<ServerResponse<BalanceMonitorSiteDetail>>(
     `/api/balance-monitor/sites/${id}`,
-    { params: { hours } }
+    { params: range }
   )
   return requireServerSuccess(res.data).data
 }

@@ -46,7 +46,7 @@ export function SiteCard(props: {
   const { i18n, t } = useTranslation()
   const site = props.site
   const latest = site.latest
-  const window24 = site.windows['24h']
+  const siteWindow = site.window
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const stale =
     latest?.ok === true && Date.now() / 1000 - latest.ts > STALE_AFTER_SECONDS
@@ -57,7 +57,7 @@ export function SiteCard(props: {
     latest?.ok === true &&
     site.credential_expires_at > 0 &&
     site.credential_expires_at < Date.now() / 1000
-  const profitPositive = (window24?.profit_cny ?? 0) >= 0
+  const profitPositive = (siteWindow?.profit_cny ?? 0) >= 0
   let statusDotClass = 'bg-muted-foreground/30'
   if (online) statusDotClass = 'bg-success'
   else if (latest?.ok) statusDotClass = 'bg-warning'
@@ -124,31 +124,39 @@ export function SiteCard(props: {
         ) : null}
       </div>
 
-      {window24?.available ? (
+      {siteWindow?.available ? (
         <>
           <div className='grid grid-cols-3 divide-x border-t'>
             <SiteStat
               label={t('Revenue')}
-              value={formatLocalCurrencyAmount(window24.revenue_cny)}
+              value={formatLocalCurrencyAmount(siteWindow.revenue_cny)}
             />
             <SiteStat
               label={t('Cost')}
-              value={formatLocalCurrencyAmount(window24.cost_cny)}
+              value={formatLocalCurrencyAmount(siteWindow.cost_cny)}
             />
             <SiteStat
               label={t('Profit')}
-              value={formatLocalCurrencyAmount(window24.profit_cny)}
+              value={formatLocalCurrencyAmount(siteWindow.profit_cny)}
               tone={profitPositive ? 'success' : 'danger'}
             />
           </div>
           <div className='text-muted-foreground flex items-center justify-between border-t px-4 py-2 text-[11px]'>
-            <span>{formatCoveredHours(window24.covered_hours, 24, t)}</span>
-            <span>{t('{{count}} requests', { count: window24.requests })}</span>
+            <span>
+              {formatCoveredHours(
+                siteWindow.covered_hours,
+                siteWindow.hours,
+                t
+              )}
+            </span>
+            <span>
+              {t('{{count}} requests', { count: siteWindow.requests })}
+            </span>
           </div>
         </>
       ) : (
         <div className='text-muted-foreground border-t px-4 py-3 text-xs'>
-          {balanceMonitorWindowReason(window24?.reason, t)}
+          {balanceMonitorWindowReason(siteWindow?.reason, t)}
         </div>
       )}
 
