@@ -42,6 +42,7 @@ const site: BalanceMonitorSite = {
   user_id: 1,
   has_token: true,
   has_cookie: false,
+  credential_expires_at: 0,
   alert_threshold: 0,
   alert_repeat_minutes: 0,
   alerting: false,
@@ -196,6 +197,40 @@ test('a Sub2API upstream asks for an API key instead of a sign-in token', async 
   expect(within(dialog).queryByLabelText('Upstream password')).toBeNull()
 })
 
+test('adding a Sub2API upstream with no credential saves it for the bound channels to sample', async () => {
+  renderMonitor(stateWith([]))
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, message: '', data: { ...site, kind: 'sub2api' } },
+  })
+  const [addButton] = await screen.findAllByRole('button', {
+    name: 'Add upstream',
+  })
+  await userEvent.click(addButton)
+  const dialog = await screen.findByRole('dialog', { name: 'Add upstream' })
+  await userEvent.type(
+    within(dialog).getByRole('textbox', { name: /^Name/ }),
+    'socode'
+  )
+  await userEvent.type(
+    within(dialog).getByRole('textbox', { name: /Upstream URL/ }),
+    'https://api.socode.cc'
+  )
+  const [kindSelect] = within(dialog).getAllByRole('combobox')
+  await userEvent.click(kindSelect)
+  await userEvent.click(await screen.findByRole('option', { name: 'Sub2API' }))
+
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+  expect(post).toHaveBeenCalledWith(
+    '/api/balance-monitor/sites',
+    expect.objectContaining({
+      name: 'socode',
+      kind: 'sub2api',
+      access_token: undefined,
+    })
+  )
+})
+
 test('an upstream type without account sign-in offers the console script instead', async () => {
   renderMonitor(stateWith([{ ...site, kind: 'generic', has_token: false }]))
 
@@ -241,6 +276,67 @@ test('saving the Feishu webhook in Alert settings sends it once and offers a tes
     await within(dialog).findByRole('button', { name: 'Send test message' })
   ).toBeVisible()
   expect(webhook).toHaveValue('')
+})
+
+test('a Sub2API card whose saved sign-in token expired but still samples says the balance comes from the bound channels', async () => {
+  renderMonitor(
+    stateWith([
+      {
+        ...site,
+        kind: 'sub2api',
+        credential_expires_at: 1_700_000_000,
+        latest: {
+          ts: Math.floor(Date.now() / 1000),
+          ok: true,
+          balance: 882.22,
+          currency: 'CNY',
+          latency_ms: 60,
+        },
+      },
+    ])
+  )
+
+  expect(
+    await screen.findByText(
+      'The saved sign-in token expired. The balance is read with the API keys of the bound channels.'
+    )
+  ).toBeVisible()
+})
+
+test('an upstream whose latest sample failed shows the reason instead of blaming the sampling task', async () => {
+  renderMonitor(
+    stateWith([
+      {
+        ...site,
+        kind: 'sub2api',
+        latest: {
+          ts: Math.floor(Date.now() / 1000),
+          ok: false,
+          balance: 0,
+          currency: '',
+          latency_ms: 60,
+          error: '上游拒绝了这个 API Key（HTTP 403：Access denied.）',
+        },
+        windows: {
+          '24h': { ...site.windows['24h'], reason: 'latest_sample_failed' },
+        },
+      },
+    ])
+  )
+
+  expect(
+    await screen.findByText(
+      '上游拒绝了这个 API Key（HTTP 403：Access denied.）'
+    )
+  ).toBeVisible()
+  expect(
+    screen.getByText(
+      'The latest sample failed; revenue resumes once sampling recovers'
+    )
+  ).toBeVisible()
+  expect(
+    screen.queryByText('The latest sample is stale, check the sampling task')
+  ).toBeNull()
 })
 
 test('an upstream below its alert amount shows a Low balance badge', async () => {

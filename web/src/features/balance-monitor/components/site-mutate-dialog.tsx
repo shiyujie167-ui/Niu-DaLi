@@ -94,6 +94,15 @@ export function SiteMutateDialog(props: {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const supportsLogin = kind === 'newapi' || kind === 'oneapi'
+  // Sub2API 可以不填凭据：采样时用绑定渠道的 API Key 查余额。
+  const credentialRequired = !site && kind !== 'sub2api'
+  let credentialPlaceholder =
+    '{"access_token":"...","cookie":"...","user_id":1}'
+  if (site) {
+    credentialPlaceholder = t('Leave blank to keep the saved credential')
+  } else if (kind === 'sub2api') {
+    credentialPlaceholder = 'sk-...'
+  }
 
   useEffect(() => {
     if (!props.open) return
@@ -167,7 +176,7 @@ export function SiteMutateDialog(props: {
   })
 
   const submit = form.handleSubmit((values) => {
-    if (!site && !values.credential.trim()) {
+    if (credentialRequired && !values.credential.trim()) {
       form.setError('credential', {
         message: t('Paste the upstream credential'),
       })
@@ -316,16 +325,14 @@ export function SiteMutateDialog(props: {
             name='credential'
             render={({ field }) => (
               <FormItem>
-                <FormLabel required={!site}>{t('Credential')}</FormLabel>
+                <FormLabel required={credentialRequired}>
+                  {t('Credential')}
+                </FormLabel>
                 <FormControl>
                   <Textarea
                     rows={3}
                     className='font-mono text-xs'
-                    placeholder={
-                      site
-                        ? t('Leave blank to keep the saved credential')
-                        : '{"access_token":"...","cookie":"...","user_id":1}'
-                    }
+                    placeholder={credentialPlaceholder}
                     {...field}
                   />
                 </FormControl>
@@ -386,14 +393,14 @@ export function SiteMutateDialog(props: {
                 <li>{t('Open the upstream site and sign in')}</li>
                 <li>
                   {t(
-                    'Create an API key on the upstream API keys page and copy it (starts with sk-)'
+                    'Create an API key with no quota limit or IP restriction on the upstream API keys page and copy it'
                   )}
                 </li>
                 <li>{t('Paste the API key below')}</li>
               </ol>
               <p className='text-muted-foreground'>
                 {t(
-                  'API keys do not expire. Sign-in tokens copied from the browser expire within hours.'
+                  'Leave it blank to read the balance with the API keys of the bound channels. Sign-in tokens copied from the browser expire in about 24 hours.'
                 )}
               </p>
               <Button

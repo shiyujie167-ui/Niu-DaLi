@@ -68,6 +68,8 @@ export interface BalanceMonitorSite {
   user_id: number
   has_token: boolean
   has_cookie: boolean
+  /** 保存的 Sub2API 登录令牌的过期时间（秒），凭据不是登录令牌时为 0 */
+  credential_expires_at: number
   alert_threshold: number
   alert_repeat_minutes: number
   alerting: boolean

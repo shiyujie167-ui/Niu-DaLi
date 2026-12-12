@@ -127,6 +127,10 @@ export function balanceMonitorWindowReason(
       return t('Not enough samples yet')
     case 'stale_sample':
       return t('The latest sample is stale, check the sampling task')
+    case 'latest_sample_failed':
+      return t(
+        'The latest sample failed; revenue resumes once sampling recovers'
+      )
     case 'insufficient_coverage':
       return t('Less than 30 minutes of usable samples')
     case 'load_failed':
