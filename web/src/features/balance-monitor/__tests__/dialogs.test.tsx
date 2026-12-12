@@ -49,21 +49,21 @@ const site: BalanceMonitorSite = {
   channel_ids: [],
   created_time: 1_700_000_000,
   updated_time: 1_700_000_000,
-  windows: {
-    '24h': {
-      hours: 24,
-      available: false,
-      reason: 'no_channels',
-      revenue_cny: 0,
-      cost_cny: 0,
-      profit_cny: 0,
-      topup_cny: 0,
-      margin: 0,
-      covered_hours: 0,
-      full: false,
-      requests: 0,
-      samples: 0,
-    },
+  window: {
+    start: 1_699_913_600,
+    end: 1_700_000_000,
+    hours: 24,
+    available: false,
+    reason: 'no_channels',
+    revenue_cny: 0,
+    cost_cny: 0,
+    profit_cny: 0,
+    topup_cny: 0,
+    margin: 0,
+    covered_hours: 0,
+    full: false,
+    requests: 0,
+    samples: 0,
   },
 }
 
@@ -74,6 +74,8 @@ function stateWith(sites: BalanceMonitorSite[]): BalanceMonitorState {
     quota_per_unit: 500_000,
     sample_interval: 300,
     updated_at: 1_700_000_000,
+    start_timestamp: 1_699_913_600,
+    end_timestamp: 1_700_000_000,
     totals: {
       balance_cny: 0,
       revenue_cny: 0,
@@ -317,9 +319,7 @@ test('an upstream whose latest sample failed shows the reason instead of blaming
           latency_ms: 60,
           error: '上游拒绝了这个 API Key（HTTP 403：Access denied.）',
         },
-        windows: {
-          '24h': { ...site.windows['24h'], reason: 'latest_sample_failed' },
-        },
+        window: { ...site.window, reason: 'latest_sample_failed' },
       },
     ])
   )

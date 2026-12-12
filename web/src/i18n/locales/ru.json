@@ -8458,7 +8458,6 @@
     "Bound channels updated": "Привязанные каналы обновлены",
     "Channel usage": "Использование каналов",
     "Copy script": "Скопировать скрипт",
-    "Cost (24h)": "Затраты (24 ч)",
     "Credential": "Учётные данные",
     "Delete upstream": "Удалить источник",
     "Delete {{name}} and all of its balance samples? This cannot be undone.": "Удалить {{name}} и все его записи баланса? Это действие нельзя отменить.",
@@ -8472,8 +8471,6 @@
     "Failed to load usage data": "Не удалось загрузить данные об использовании",
     "Get credential": "Получить учётные данные",
     "How to get the credential": "Как получить учётные данные",
-    "Last {{covered}}h of {{hours}}h": "Доступно {{covered}} ч из {{hours}} ч",
-    "Last {{hours}}h": "За {{hours}} ч",
     "Leave blank to keep the saved credential": "Оставьте пустым, чтобы сохранить прежние учётные данные",
     "Less than 30 minutes of usable samples": "Менее 30 минут пригодных данных",
     "Margin": "Маржа",
@@ -8493,10 +8490,8 @@
     "Paste the copied JSON below": "Вставьте скопированный JSON ниже",
     "Paste the upstream credential": "Вставьте учётные данные источника",
     "Profit": "Прибыль",
-    "Profit (24h)": "Прибыль (24 ч)",
     "Refresh all": "Обновить все",
     "Refreshed {{succeeded}} of {{total}} upstreams": "Обновлено {{succeeded}} из {{total}} источников",
-    "Revenue (24h)": "Выручка (24 ч)",
     "Revenue is the net quota consumed by these channels in the window.": "Выручка — чистый расход этих каналов за период.",
     "Sample now": "Опросить сейчас",
     "Sampled every {{seconds}}s": "Опрос каждые {{seconds}} с",
@@ -8518,6 +8513,9 @@
     "Waiting for samples": "Ожидание данных",
     "{{count}} requests": "Запросов: {{count}}",
     "{{count}} samples": "Образцов: {{count}}",
-    "{{online}} of {{total}} online": "В сети: {{online}} из {{total}}"
+    "{{online}} of {{total}} online": "В сети: {{online}} из {{total}}",
+    "Last 24 hours": "Последние 24 часа",
+    "{{hours}}h covered": "Охвачено {{hours}} ч",
+    "{{covered}}h of {{hours}}h covered": "Охвачено {{covered}} ч из {{hours}} ч"
   }
 }

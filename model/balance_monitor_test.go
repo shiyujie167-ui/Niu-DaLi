@@ -103,7 +103,7 @@ func TestBalanceMonitorSpendDatabaseMatrix(t *testing.T) {
 				require.NoError(t, InsertBalanceMonitorSnapshot(sample))
 			}
 
-			spend, err := GetBalanceMonitorSpend(site.Id, base)
+			spend, err := GetBalanceMonitorSpend(site.Id, base, samples[len(samples)-1].Ts)
 			require.NoError(t, err)
 			assert.InDelta(t, 10, spend.Spend, 1e-9, "balance drop counts as spend")
 			assert.InDelta(t, 30, spend.TopUp, 1e-9, "balance rise counts as top-up, not cost")
@@ -113,6 +113,13 @@ func TestBalanceMonitorSpendDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, samples[len(samples)-1].Ts, spend.LastTs)
 			assert.Equal(t, []BalanceMonitorRange{{Start: base, End: base + 900}}, spend.Ranges,
 				"adjacent covered intervals merge and the over-limit gap is not a revenue range")
+
+			earlier, err := GetBalanceMonitorSpend(site.Id, base, base+300)
+			require.NoError(t, err)
+			assert.Equal(t, 2, earlier.Samples, "samples after the end of the time range are left out")
+			assert.InDelta(t, 10, earlier.Spend, 1e-9)
+			assert.Zero(t, earlier.TopUp, "the top-up after the end of the time range is not counted")
+			assert.Equal(t, []BalanceMonitorRange{{Start: base, End: base + 300}}, earlier.Ranges)
 
 			require.NoError(t, DeleteBalanceMonitorSiteById(site.Id))
 			var snapshotCount int64

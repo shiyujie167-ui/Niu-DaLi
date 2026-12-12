@@ -8458,7 +8458,6 @@
     "Bound channels updated": "Đã cập nhật kênh liên kết",
     "Channel usage": "Lượng dùng kênh",
     "Copy script": "Sao chép script",
-    "Cost (24h)": "Chi phí (24 giờ)",
     "Credential": "Thông tin đăng nhập",
     "Delete upstream": "Xóa thượng nguồn",
     "Delete {{name}} and all of its balance samples? This cannot be undone.": "Xóa {{name}} và toàn bộ mẫu số dư của nó? Không thể hoàn tác.",
@@ -8472,8 +8471,6 @@
     "Failed to load usage data": "Không tải được dữ liệu sử dụng",
     "Get credential": "Lấy thông tin đăng nhập",
     "How to get the credential": "Cách lấy thông tin đăng nhập",
-    "Last {{covered}}h of {{hours}}h": "{{covered}} giờ khả dụng trong {{hours}} giờ gần nhất",
-    "Last {{hours}}h": "{{hours}} giờ gần nhất",
     "Leave blank to keep the saved credential": "Để trống để giữ thông tin đăng nhập đã lưu",
     "Less than 30 minutes of usable samples": "Chưa đủ 30 phút mẫu khả dụng",
     "Margin": "Biên lợi nhuận",
@@ -8493,10 +8490,8 @@
     "Paste the copied JSON below": "Dán JSON đã sao chép vào bên dưới",
     "Paste the upstream credential": "Dán thông tin đăng nhập thượng nguồn",
     "Profit": "Lợi nhuận",
-    "Profit (24h)": "Lợi nhuận (24 giờ)",
     "Refresh all": "Làm mới tất cả",
     "Refreshed {{succeeded}} of {{total}} upstreams": "Đã làm mới {{succeeded}}/{{total}} thượng nguồn",
-    "Revenue (24h)": "Doanh thu (24 giờ)",
     "Revenue is the net quota consumed by these channels in the window.": "Doanh thu là hạn mức tiêu thụ ròng của các kênh này trong khoảng thời gian.",
     "Sample now": "Lấy mẫu ngay",
     "Sampled every {{seconds}}s": "Lấy mẫu mỗi {{seconds}} giây",
@@ -8518,6 +8513,9 @@
     "Waiting for samples": "Đang chờ mẫu",
     "{{count}} requests": "{{count}} yêu cầu",
     "{{count}} samples": "{{count}} mẫu",
-    "{{online}} of {{total}} online": "{{online}}/{{total}} trực tuyến"
+    "{{online}} of {{total}} online": "{{online}}/{{total}} trực tuyến",
+    "Last 24 hours": "24 giờ qua",
+    "{{hours}}h covered": "Đã tính {{hours}} giờ",
+    "{{covered}}h of {{hours}}h covered": "Đã tính {{covered}} / {{hours}} giờ"
   }
 }

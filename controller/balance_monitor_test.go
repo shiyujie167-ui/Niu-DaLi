@@ -13,6 +13,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -312,12 +313,12 @@ func TestBalanceMonitorFetchSub2API(t *testing.T) {
 }
 
 func TestBalanceMonitorBuildWindowReason(t *testing.T) {
-	previousDB := model.DB
+	previousDB, previousLogDB := model.DB, model.LOG_DB
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.BalanceMonitorSnapshot{}))
-	model.DB = db
-	t.Cleanup(func() { model.DB = previousDB })
+	require.NoError(t, db.AutoMigrate(&model.BalanceMonitorSnapshot{}, &model.Log{}))
+	model.DB, model.LOG_DB = db, db
+	t.Cleanup(func() { model.DB, model.LOG_DB = previousDB, previousLogDB })
 
 	const now = int64(1_800_000_000)
 	// 站点 1：采样一直成功到 3 小时前，之后每 5 分钟一次的采样都失败。
@@ -329,19 +330,49 @@ func TestBalanceMonitorBuildWindowReason(t *testing.T) {
 	site := &model.BalanceMonitorSite{Id: 1}
 
 	tests := []struct {
-		name   string
-		latest *model.BalanceMonitorSnapshot
-		now    int64
-		want   string
+		name       string
+		start, end int64
+		now        int64
+		want       string
 	}{
-		{"failing samples are reported as failing, not as a stopped sampling task", latest, now, "latest_sample_failed"},
-		{"no sample for a long time is reported as a stopped sampling task", latest, now + 3600, "stale_sample"},
+		{"failing samples are reported as failing, not as a stopped sampling task", now - 24*3600, now, now, "latest_sample_failed"},
+		{"no sample for a long time is reported as a stopped sampling task", now - 23*3600, now + 3600, now + 3600, "stale_sample"},
+		{"a past time range with good samples is not blamed on later failures", now - 6*3600, now - 3*3600, now, ""},
+		{"a past time range without samples says so", now - 48*3600, now - 24*3600, now, "not_enough_samples"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			view := balanceMonitorBuildWindow(site, []int{1}, 24, tt.now, tt.latest, false)
-			assert.False(t, view.Available)
+			view := balanceMonitorBuildWindow(site, []int{1}, tt.start, tt.end, tt.now, latest, false)
+			assert.Equal(t, tt.want == "", view.Available)
 			assert.Equal(t, tt.want, view.Reason)
+			assert.Equal(t, float64(tt.end-tt.start)/3600, view.Hours)
+		})
+	}
+}
+
+func TestBalanceMonitorParseRange(t *testing.T) {
+	const now = int64(1_800_000_000)
+	const day = int64(24 * 3600)
+	tests := []struct {
+		name       string
+		query      string
+		start, end int64
+	}{
+		{"no time range means the last 24 hours", "", now - day, now},
+		{"a start alone runs to now", "start_timestamp=1799990000", 1_799_990_000, now},
+		{"an end after now stops at now", "start_timestamp=1799990000&end_timestamp=1800090000", 1_799_990_000, now},
+		{"a past time range is kept", "start_timestamp=1799800000&end_timestamp=1799900000", 1_799_800_000, 1_799_900_000},
+		{"a start after the end falls back to 24 hours before the end", "start_timestamp=1799950000&end_timestamp=1799900000", 1_799_900_000 - day, 1_799_900_000},
+		{"a time range longer than the 30 days of kept samples is cut to 30 days", "start_timestamp=1700000000", now - 30*day, now},
+		{"values that are not numbers are ignored", "start_timestamp=abc&end_timestamp=-5", now - day, now},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/balance-monitor/?"+tt.query, nil)
+			start, end := balanceMonitorParseRange(c, now)
+			assert.Equal(t, tt.start, start)
+			assert.Equal(t, tt.end, end)
 		})
 	}
 }

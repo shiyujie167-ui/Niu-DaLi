@@ -41,7 +41,15 @@ export interface BalanceMonitorChannel {
   revenue_cny: number
 }
 
+/** 毛利统计的时间段，起止都是秒级时间戳；不传的一端由后端补上（默认截至现在的 24 小时）。 */
+export interface BalanceMonitorRangeParams {
+  start_timestamp?: number
+  end_timestamp?: number
+}
+
 export interface BalanceMonitorWindow {
+  start: number
+  end: number
   hours: number
   available: boolean
   reason?: string
@@ -77,7 +85,7 @@ export interface BalanceMonitorSite {
   created_time: number
   updated_time: number
   latest?: BalanceMonitorSnapshot
-  windows: Record<string, BalanceMonitorWindow>
+  window: BalanceMonitorWindow
 }
 
 export interface BalanceMonitorTotals {
@@ -97,6 +105,8 @@ export interface BalanceMonitorState {
   quota_per_unit: number
   sample_interval: number
   updated_at: number
+  start_timestamp: number
+  end_timestamp: number
   totals: BalanceMonitorTotals
   sites: BalanceMonitorSite[]
 }
@@ -104,7 +114,8 @@ export interface BalanceMonitorState {
 export interface BalanceMonitorSiteDetail {
   site: BalanceMonitorSite
   history: BalanceMonitorSnapshot[]
-  hours: number
+  start_timestamp: number
+  end_timestamp: number
   currency: string
   exchange_rate: number
   quota_per_unit: number

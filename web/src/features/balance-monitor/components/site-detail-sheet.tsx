@@ -16,10 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import { VChart } from '@visactor/react-vchart'
 import { RefreshCw } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -46,7 +51,6 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatLocalCurrencyAmount } from '@/lib/currency'
 import { useChartTheme } from '@/lib/use-chart-theme'
@@ -57,34 +61,33 @@ import { getBalanceMonitorSiteDetail, refreshBalanceMonitor } from '../api'
 import {
   balanceMonitorKindLabel,
   balanceMonitorQueryKeys,
+  balanceMonitorRangeParams,
   balanceMonitorWindowReason,
   formatCoveredHours,
   formatPercent,
 } from '../lib'
 import type { BalanceMonitorWindow } from '../types'
-
-const WINDOW_OPTIONS = [
-  { hours: 24, key: '24h', label: '24h' },
-  { hours: 24 * 7, key: '7d', label: '7d' },
-  { hours: 24 * 30, key: '30d', label: '30d' },
-]
+import {
+  BalanceMonitorRangePicker,
+  type BalanceMonitorRange,
+} from './range-picker'
 
 export function SiteDetailSheet(props: {
   siteId: number | null
+  /** 和总览共用的时间段，null 是默认的截至现在的 24 小时 */
+  range: BalanceMonitorRange | null
+  onRangeChange: (range: BalanceMonitorRange | null) => void
   onOpenChange: (open: boolean) => void
 }) {
   const { i18n, t } = useTranslation()
   const client = useQueryClient()
-  const [hours, setHours] = useState(24)
   const id = props.siteId
-
-  useEffect(() => {
-    if (id != null) setHours(24)
-  }, [id])
+  const rangeParams = balanceMonitorRangeParams(props.range)
 
   const query = useQuery({
-    queryKey: balanceMonitorQueryKeys.detail(id ?? 0, hours),
-    queryFn: () => getBalanceMonitorSiteDetail(id as number, hours),
+    queryKey: balanceMonitorQueryKeys.detail(id ?? 0, rangeParams),
+    queryFn: () => getBalanceMonitorSiteDetail(id as number, rangeParams),
+    placeholderData: keepPreviousData,
     enabled: id != null,
   })
 
@@ -96,10 +99,9 @@ export function SiteDetailSheet(props: {
     },
   })
 
-  const site = query.data?.site
-  const windowKey =
-    WINDOW_OPTIONS.find((item) => item.hours === hours)?.key ?? '24h'
-  const window = site?.windows[windowKey]
+  // keepPreviousData 会在换上游时短暂留着上一个上游的数据，只用 id 对得上的那份。
+  const site = query.data?.site.id === id ? query.data?.site : undefined
+  const window = site?.window
 
   return (
     <Sheet open={id != null} onOpenChange={props.onOpenChange}>
@@ -121,35 +123,25 @@ export function SiteDetailSheet(props: {
         </SheetHeader>
 
         <div className='min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4 sm:px-6'>
-          {query.isPending && <LoadingState />}
+          <BalanceMonitorRangePicker
+            range={props.range}
+            onChange={props.onRangeChange}
+          />
+          {(query.isPending || (query.data && !site)) && <LoadingState />}
           {!query.isPending && query.isError && (
             <ErrorState
               description={t('Failed to load upstream details')}
               onRetry={() => void query.refetch()}
             />
           )}
-          {!query.isPending && !query.isError && (
+          {!query.isPending && !query.isError && site && (
             <>
-              <Tabs
-                value={String(hours)}
-                onValueChange={(value) => setHours(Number(value))}
-              >
-                <TabsList>
-                  {WINDOW_OPTIONS.map((item) => (
-                    <TabsTrigger key={item.key} value={String(item.hours)}>
-                      {item.label}
-                    </TabsTrigger>
-                  ))}
-                </TabsList>
-              </Tabs>
-
-              <WindowSummary window={window} hours={hours} />
+              <WindowSummary window={window} />
 
               <section className='space-y-2'>
                 <h3 className='text-sm font-semibold'>{t('Balance trend')}</h3>
                 <BalanceTrendChart
                   history={query.data?.history ?? []}
-                  hours={hours}
                   locale={toIntlLocale(i18n.resolvedLanguage || i18n.language)}
                 />
               </section>
@@ -236,10 +228,7 @@ export function SiteDetailSheet(props: {
   )
 }
 
-function WindowSummary(props: {
-  window?: BalanceMonitorWindow
-  hours: number
-}) {
+function WindowSummary(props: { window?: BalanceMonitorWindow }) {
   const { t } = useTranslation()
   const window = props.window
 
@@ -270,7 +259,7 @@ function WindowSummary(props: {
         <Metric label={t('Margin')} value={formatPercent(window.margin)} />
       </div>
       <div className='text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 text-xs'>
-        <span>{formatCoveredHours(window.covered_hours, props.hours, t)}</span>
+        <span>{formatCoveredHours(window.covered_hours, window.hours, t)}</span>
         <span>{t('{{count}} requests', { count: window.requests })}</span>
         <span>{t('{{count}} samples', { count: window.samples })}</span>
         {window.topup_cny > 0 && (
@@ -308,7 +297,6 @@ function Metric(props: {
 
 function BalanceTrendChart(props: {
   history: { ts: number; ok: boolean; balance: number }[]
-  hours: number
   locale?: string
 }) {
   const { t } = useTranslation()

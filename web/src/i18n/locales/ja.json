@@ -8458,7 +8458,6 @@
     "Bound channels updated": "紐付けチャネルを更新しました",
     "Channel usage": "チャネル使用量",
     "Copy script": "スクリプトをコピー",
-    "Cost (24h)": "コスト（24時間）",
     "Credential": "認証情報",
     "Delete upstream": "アップストリームを削除",
     "Delete {{name}} and all of its balance samples? This cannot be undone.": "{{name}} とそのすべての残高サンプルを削除しますか？この操作は元に戻せません。",
@@ -8472,8 +8471,6 @@
     "Failed to load usage data": "使用量データの読み込みに失敗しました",
     "Get credential": "認証情報を取得",
     "How to get the credential": "認証情報の取得方法",
-    "Last {{covered}}h of {{hours}}h": "直近 {{hours}} 時間中 {{covered}} 時間",
-    "Last {{hours}}h": "直近 {{hours}} 時間",
     "Leave blank to keep the saved credential": "空欄のままにすると保存済みの認証情報を保持します",
     "Less than 30 minutes of usable samples": "有効なサンプルが30分未満です",
     "Margin": "粗利率",
@@ -8493,10 +8490,8 @@
     "Paste the copied JSON below": "コピーした JSON を下に貼り付けます",
     "Paste the upstream credential": "アップストリームの認証情報を貼り付け",
     "Profit": "利益",
-    "Profit (24h)": "利益（24時間）",
     "Refresh all": "すべて更新",
     "Refreshed {{succeeded}} of {{total}} upstreams": "{{total}} 件中 {{succeeded}} 件のアップストリームを更新しました",
-    "Revenue (24h)": "収益（24時間）",
     "Revenue is the net quota consumed by these channels in the window.": "収益は、この期間にこれらのチャネルが消費した純クォータです。",
     "Sample now": "今すぐサンプリング",
     "Sampled every {{seconds}}s": "{{seconds}} 秒ごとにサンプリング",
@@ -8518,6 +8513,9 @@
     "Waiting for samples": "サンプル待ち",
     "{{count}} requests": "{{count}} リクエスト",
     "{{count}} samples": "{{count}} サンプル",
-    "{{online}} of {{total}} online": "{{total}} 件中 {{online}} 件オンライン"
+    "{{online}} of {{total}} online": "{{total}} 件中 {{online}} 件オンライン",
+    "Last 24 hours": "過去 24 時間",
+    "{{hours}}h covered": "{{hours}} 時間を集計",
+    "{{covered}}h of {{hours}}h covered": "{{hours}} 時間中 {{covered}} 時間を集計"
   }
 }
