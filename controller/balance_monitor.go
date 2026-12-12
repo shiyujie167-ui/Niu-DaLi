@@ -58,24 +58,26 @@ type balanceMonitorWindowView struct {
 }
 
 type balanceMonitorSiteView struct {
-	Id                 int                                  `json:"id"`
-	Name               string                               `json:"name"`
-	BaseUrl            string                               `json:"base_url"`
-	Kind               string                               `json:"kind"`
-	Unit               string                               `json:"unit"`
-	Remark             string                               `json:"remark,omitempty"`
-	Enabled            bool                                 `json:"enabled"`
-	UserId             int                                  `json:"user_id"`
-	HasToken           bool                                 `json:"has_token"`
-	HasCookie          bool                                 `json:"has_cookie"`
-	AlertThreshold     float64                              `json:"alert_threshold"`
-	AlertRepeatMinutes int                                  `json:"alert_repeat_minutes"`
-	Alerting           bool                                 `json:"alerting"`
-	ChannelIds         []int                                `json:"channel_ids"`
-	CreatedTime        int64                                `json:"created_time"`
-	UpdatedTime        int64                                `json:"updated_time"`
-	Latest             *balanceMonitorSnapshotView          `json:"latest,omitempty"`
-	Windows            map[string]*balanceMonitorWindowView `json:"windows"`
+	Id        int    `json:"id"`
+	Name      string `json:"name"`
+	BaseUrl   string `json:"base_url"`
+	Kind      string `json:"kind"`
+	Unit      string `json:"unit"`
+	Remark    string `json:"remark,omitempty"`
+	Enabled   bool   `json:"enabled"`
+	UserId    int    `json:"user_id"`
+	HasToken  bool   `json:"has_token"`
+	HasCookie bool   `json:"has_cookie"`
+	// CredentialExpiresAt 是保存的 Sub2API 登录令牌的过期时间，凭据不是登录令牌时为 0。
+	CredentialExpiresAt int64                                `json:"credential_expires_at"`
+	AlertThreshold      float64                              `json:"alert_threshold"`
+	AlertRepeatMinutes  int                                  `json:"alert_repeat_minutes"`
+	Alerting            bool                                 `json:"alerting"`
+	ChannelIds          []int                                `json:"channel_ids"`
+	CreatedTime         int64                                `json:"created_time"`
+	UpdatedTime         int64                                `json:"updated_time"`
+	Latest              *balanceMonitorSnapshotView          `json:"latest,omitempty"`
+	Windows             map[string]*balanceMonitorWindowView `json:"windows"`
 }
 
 type balanceMonitorStateView struct {
@@ -129,8 +131,9 @@ func balanceMonitorSnapshotToView(snapshot *model.BalanceMonitorSnapshot) *balan
 
 // balanceMonitorBuildWindow 计算一个时间窗口内的收入、上游成本与毛利。
 // 收入来自绑定渠道的净消费（type=2 消费减去 type=6 退款），成本来自
-// 上游余额的下降；两者都只统计真实有采样覆盖的时间段。
-func balanceMonitorBuildWindow(site *model.BalanceMonitorSite, channelIds []int, hours float64, now int64, withChannels bool) *balanceMonitorWindowView {
+// 上游余额的下降；两者都只统计真实有采样覆盖的时间段。latest 是最近一次采样
+// （含失败），用来区分"采样在跑但失败"和"采样任务停了"。
+func balanceMonitorBuildWindow(site *model.BalanceMonitorSite, channelIds []int, hours float64, now int64, latest *model.BalanceMonitorSnapshot, withChannels bool) *balanceMonitorWindowView {
 	view := &balanceMonitorWindowView{Hours: hours}
 	if len(channelIds) == 0 {
 		view.Reason = "no_channels"
@@ -143,12 +146,15 @@ func balanceMonitorBuildWindow(site *model.BalanceMonitorSite, channelIds []int,
 		return view
 	}
 	view.Samples = spend.Samples
-	if spend.Samples < 2 {
-		view.Reason = "not_enough_samples"
-		return view
-	}
-	if now-spend.LastTs > int64(balanceMonitorFreshSeconds) {
-		view.Reason = "stale_sample"
+	if spend.Samples < 2 || now-spend.LastTs > int64(balanceMonitorFreshSeconds) {
+		switch {
+		case latest != nil && !latest.Ok && now-latest.Ts <= int64(balanceMonitorFreshSeconds):
+			view.Reason = "latest_sample_failed"
+		case spend.Samples < 2:
+			view.Reason = "not_enough_samples"
+		default:
+			view.Reason = "stale_sample"
+		}
 		return view
 	}
 	if spend.Covered < balanceMonitorMinCoveredSeconds {
@@ -229,28 +235,29 @@ func balanceMonitorBuildChannels(channelIds []int, quotaByChannel map[int]model.
 
 func balanceMonitorBuildSiteView(site *model.BalanceMonitorSite, latest *model.BalanceMonitorSnapshot, now int64, windowHours []float64) *balanceMonitorSiteView {
 	view := &balanceMonitorSiteView{
-		Id:                 site.Id,
-		Name:               site.Name,
-		BaseUrl:            site.BaseUrl,
-		Kind:               site.Kind,
-		Unit:               site.Unit,
-		Remark:             site.Remark,
-		Enabled:            site.Enabled,
-		UserId:             site.UserId,
-		HasToken:           site.AccessToken != "",
-		HasCookie:          site.Cookie != "",
-		AlertThreshold:     site.AlertThreshold,
-		AlertRepeatMinutes: site.AlertRepeatMinutes,
-		Alerting:           site.AlertedAt > 0,
-		ChannelIds:         site.GetChannelIds(),
-		CreatedTime:        site.CreatedTime,
-		UpdatedTime:        site.UpdatedTime,
-		Latest:             balanceMonitorSnapshotToView(latest),
-		Windows:            make(map[string]*balanceMonitorWindowView, len(windowHours)),
+		Id:                  site.Id,
+		Name:                site.Name,
+		BaseUrl:             site.BaseUrl,
+		Kind:                site.Kind,
+		Unit:                site.Unit,
+		Remark:              site.Remark,
+		Enabled:             site.Enabled,
+		UserId:              site.UserId,
+		HasToken:            site.AccessToken != "",
+		HasCookie:           site.Cookie != "",
+		CredentialExpiresAt: balanceMonitorSessionTokenExpiry(strings.TrimSpace(site.AccessToken)),
+		AlertThreshold:      site.AlertThreshold,
+		AlertRepeatMinutes:  site.AlertRepeatMinutes,
+		Alerting:            site.AlertedAt > 0,
+		ChannelIds:          site.GetChannelIds(),
+		CreatedTime:         site.CreatedTime,
+		UpdatedTime:         site.UpdatedTime,
+		Latest:              balanceMonitorSnapshotToView(latest),
+		Windows:             make(map[string]*balanceMonitorWindowView, len(windowHours)),
 	}
 	for _, hours := range windowHours {
 		key := balanceMonitorWindowKey(hours)
-		view.Windows[key] = balanceMonitorBuildWindow(site, view.ChannelIds, hours, now, false)
+		view.Windows[key] = balanceMonitorBuildWindow(site, view.ChannelIds, hours, now, latest, false)
 	}
 	return view
 }
@@ -351,7 +358,7 @@ func GetBalanceMonitorSiteDetail(c *gin.Context) {
 	view := balanceMonitorBuildSiteView(site, latestMap[site.Id], now, nil)
 	for _, windowHours := range []float64{24, 24 * 7, 24 * 30} {
 		key := balanceMonitorWindowKey(windowHours)
-		view.Windows[key] = balanceMonitorBuildWindow(site, view.ChannelIds, windowHours, now, true)
+		view.Windows[key] = balanceMonitorBuildWindow(site, view.ChannelIds, windowHours, now, latestMap[site.Id], true)
 	}
 	history := make([]*balanceMonitorSnapshotView, 0, len(snapshots))
 	for _, snapshot := range snapshots {
@@ -538,7 +545,8 @@ func CreateBalanceMonitorSite(c *gin.Context) {
 	if req.UserId > 0 {
 		userId = req.UserId
 	}
-	if token == "" && cookie == "" {
+	// Sub2API 可以不填凭据，采样时用绑定渠道的 API Key 查余额。
+	if token == "" && cookie == "" && req.Kind != model.BalanceMonitorKindSub2API {
 		common.ApiErrorMsg(c, "请粘贴上游登录令牌或 Cookie")
 		return
 	}

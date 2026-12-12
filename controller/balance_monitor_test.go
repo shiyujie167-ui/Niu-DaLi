@@ -1,10 +1,14 @@
 package controller
 
 import (
+	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -148,32 +152,195 @@ func TestBalanceMonitorLoginNewAPI(t *testing.T) {
 	}
 }
 
+// sub2apiTestToken 生成一个 Sub2API 登录令牌（JWT）的样子，只有 exp 声明有意义。
+func sub2apiTestToken(exp int64) string {
+	claims := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"user_id":7,"exp":%d}`, exp)))
+	return "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9." + claims + ".signature"
+}
+
 func TestBalanceMonitorFetchSub2API(t *testing.T) {
-	var paths []string
+	previousDB := model.DB
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.Channel{}))
+	model.DB = db
+	t.Cleanup(func() { model.DB = previousDB })
+
+	expired := sub2apiTestToken(time.Now().Add(-time.Hour).Unix())
+	valid := sub2apiTestToken(time.Now().Add(time.Hour).Unix())
+	revoked := sub2apiTestToken(time.Now().Add(2 * time.Hour).Unix())
+	var calls, allCalls []string
+	// 模拟 Sub2API：登录令牌走 /api/v1/auth/me，API Key 走 /v1/usage，响应取自真实上游。
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		paths = append(paths, r.URL.Path)
-		if r.URL.Path == "/v1/usage" && r.Header.Get("Authorization") == "Bearer sk-test" {
-			_, _ = io.WriteString(w, `{"isValid":true,"remaining":12.5,"unit":"USD"}`)
-			return
+		credential := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		calls = append(calls, r.URL.Path+" "+credential)
+		allCalls = append(allCalls, r.URL.Path+" "+credential)
+		switch {
+		case r.URL.Path == "/api/v1/auth/me" && credential == valid:
+			_, _ = io.WriteString(w, `{"code":0,"message":"success","data":{"id":7,"balance":30}}`)
+		case r.URL.Path == "/api/v1/auth/me":
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"code":"TOKEN_REVOKED","message":"Token has been revoked"}`)
+		case r.URL.Path == "/v1/usage" && (credential == "cr_wallet" || credential == "sk-wallet"):
+			_, _ = io.WriteString(w, `{"mode":"unrestricted","isValid":true,"planName":"钱包余额","remaining":12.5,"balance":12.5,"unit":"USD"}`)
+		case r.URL.Path == "/v1/usage" && credential == "sk-limited":
+			_, _ = io.WriteString(w, `{"mode":"quota_limited","isValid":true,"status":"quota_exhausted","quota":{"limit":50,"used":50,"remaining":0,"unit":"USD"},"remaining":0,"unit":"USD"}`)
+		case r.URL.Path == "/v1/usage" && credential == "sk-ip-denied":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"type":"error","error":{"type":"permission_error","message":"Access denied."}}`)
+		case r.URL.Path == "/v1/usage" && credential == "sk-upstream-down":
+			w.WriteHeader(http.StatusBadGateway)
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"code":"INVALID_API_KEY","message":"Invalid API key"}`)
 		}
-		w.WriteHeader(http.StatusUnauthorized)
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 
-	t.Run("api key goes straight to usage", func(t *testing.T) {
-		paths = nil
-		site := &model.BalanceMonitorSite{BaseUrl: server.URL, Kind: model.BalanceMonitorKindSub2API, Unit: "CNY", AccessToken: "sk-test"}
-		result, err := balanceMonitorFetchSub2API(t.Context(), site)
-		require.NoError(t, err)
-		assert.Equal(t, 12.5, result.Balance)
-		assert.Equal(t, []string{"/v1/usage"}, paths)
-	})
+	baseURL := server.URL
+	otherURL := "https://other-upstream.example.com"
+	channels := []*model.Channel{
+		{Id: 10, Name: "limited", Key: "sk-limited", Status: common.ChannelStatusEnabled, BaseURL: &baseURL},
+		{Id: 11, Name: "ip-denied", Key: "sk-ip-denied", Status: common.ChannelStatusEnabled, BaseURL: &baseURL},
+		{Id: 12, Name: "wallet", Key: "sk-wallet\nsk-second", Status: common.ChannelStatusEnabled, BaseURL: &baseURL},
+		{Id: 13, Name: "disabled", Key: "sk-disabled", Status: common.ChannelStatusManuallyDisabled, BaseURL: &baseURL},
+		{Id: 14, Name: "another upstream", Key: "sk-other-upstream", Status: common.ChannelStatusEnabled, BaseURL: &otherURL},
+		{Id: 9, Name: "down", Key: "sk-upstream-down", Status: common.ChannelStatusEnabled, BaseURL: &baseURL},
+	}
+	for _, channel := range channels {
+		require.NoError(t, db.Create(channel).Error)
+	}
+	newSite := func(id int, credential string, channelIds []int) *model.BalanceMonitorSite {
+		site := &model.BalanceMonitorSite{Id: id, BaseUrl: server.URL, Kind: model.BalanceMonitorKindSub2API, Unit: "cny", AccessToken: credential}
+		require.NoError(t, site.SetChannelIds(channelIds))
+		return site
+	}
 
-	t.Run("expired session token asks for an api key", func(t *testing.T) {
-		paths = nil
-		site := &model.BalanceMonitorSite{BaseUrl: server.URL, Kind: model.BalanceMonitorKindSub2API, Unit: "CNY", AccessToken: "eyJexpired.jwt.token"}
-		_, err := balanceMonitorFetchSub2API(t.Context(), site)
-		assert.ErrorIs(t, err, errBalanceMonitorSub2APISessionExpired)
-		assert.Equal(t, []string{"/api/v1/auth/me"}, paths)
-	})
+	tests := []struct {
+		name        string
+		site        *model.BalanceMonitorSite
+		wantBalance float64
+		wantErr     []string
+		wantCalls   []string
+	}{
+		{
+			name:        "an API key with a custom prefix reads the wallet balance from /v1/usage",
+			site:        newSite(1, "cr_wallet", nil),
+			wantBalance: 12.5,
+			wantCalls:   []string{"/v1/usage cr_wallet"},
+		},
+		{
+			name:        "a valid sign-in token reads the balance from /api/v1/auth/me",
+			site:        newSite(2, valid, nil),
+			wantBalance: 30,
+			wantCalls:   []string{"/api/v1/auth/me " + valid},
+		},
+		{
+			name:      "an expired sign-in token with no bound channel says so and is never sent upstream",
+			site:      newSite(3, expired, nil),
+			wantErr:   []string{"登录令牌已过期", "没有可用的绑定渠道 Key", "不限额度、不限 IP 的 API Key"},
+			wantCalls: nil,
+		},
+		{
+			name:      "a sign-in token the upstream rejects before its expiry is reported with the upstream reason",
+			site:      newSite(10, revoked, nil),
+			wantErr:   []string{"登录令牌被上游拒绝（HTTP 401：TOKEN_REVOKED Token has been revoked）"},
+			wantCalls: []string{"/api/v1/auth/me " + revoked},
+		},
+		{
+			name:        "an expired sign-in token falls back to the first bound channel key that returns a wallet balance",
+			site:        newSite(4, expired, []int{14, 13, 12, 11, 10}),
+			wantBalance: 12.5,
+			wantCalls:   []string{"/v1/usage sk-limited", "/v1/usage sk-ip-denied", "/v1/usage sk-wallet"},
+		},
+		{
+			name:        "the channel that worked last time is tried first",
+			site:        newSite(4, expired, []int{14, 13, 12, 11, 10}),
+			wantBalance: 12.5,
+			wantCalls:   []string{"/v1/usage sk-wallet"},
+		},
+		{
+			name:        "a quota-limited key is not read as the account balance and the bound channels are used instead",
+			site:        newSite(5, "sk-limited", []int{12}),
+			wantBalance: 12.5,
+			wantCalls:   []string{"/v1/usage sk-limited", "/v1/usage sk-wallet"},
+		},
+		{
+			name:      "keys the upstream rejects are reported with its own reason, and the site's own key is not sent twice",
+			site:      newSite(6, "sk-ip-denied", []int{11, 10}),
+			wantErr:   []string{"上游拒绝了这个 API Key（HTTP 403：Access denied.）", "渠道 #10：这个 API Key 设了额度或速率上限"},
+			wantCalls: []string{"/v1/usage sk-ip-denied", "/v1/usage sk-limited"},
+		},
+		{
+			name:      "an upstream error is not retried with the channel keys",
+			site:      newSite(7, "sk-upstream-down", []int{12}),
+			wantErr:   []string{"/v1/usage 返回 HTTP 502"},
+			wantCalls: []string{"/v1/usage sk-upstream-down"},
+		},
+		{
+			name:        "a site with no credential uses its bound channel keys",
+			site:        newSite(8, "", []int{12}),
+			wantBalance: 12.5,
+			wantCalls:   []string{"/v1/usage sk-wallet"},
+		},
+		{
+			name:      "an upstream error on a channel key stops trying the other channels",
+			site:      newSite(9, "", []int{9, 12}),
+			wantErr:   []string{"没有填写凭据", "渠道 #9：/v1/usage 返回 HTTP 502"},
+			wantCalls: []string{"/v1/usage sk-upstream-down"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls = nil
+			result, err := balanceMonitorFetchSub2API(t.Context(), tt.site)
+			assert.Equal(t, tt.wantCalls, calls)
+			if len(tt.wantErr) > 0 {
+				require.Error(t, err)
+				for _, want := range tt.wantErr {
+					assert.Contains(t, err.Error(), want)
+				}
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantBalance, result.Balance)
+		})
+	}
+	assert.NotContains(t, strings.Join(allCalls, " "), "sk-other-upstream", "a key of another upstream is never sent")
+	assert.NotContains(t, strings.Join(allCalls, " "), expired, "an expired sign-in token is never sent")
+}
+
+func TestBalanceMonitorBuildWindowReason(t *testing.T) {
+	previousDB := model.DB
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.BalanceMonitorSnapshot{}))
+	model.DB = db
+	t.Cleanup(func() { model.DB = previousDB })
+
+	const now = int64(1_800_000_000)
+	// 站点 1：采样一直成功到 3 小时前，之后每 5 分钟一次的采样都失败。
+	for ts := now - 6*3600; ts <= now; ts += 300 {
+		snapshot := &model.BalanceMonitorSnapshot{SiteId: 1, Ts: ts, Ok: ts <= now-3*3600, Balance: 100}
+		require.NoError(t, model.InsertBalanceMonitorSnapshot(snapshot))
+	}
+	latest := &model.BalanceMonitorSnapshot{SiteId: 1, Ts: now, Ok: false, Error: "上游拒绝了这个 API Key"}
+	site := &model.BalanceMonitorSite{Id: 1}
+
+	tests := []struct {
+		name   string
+		latest *model.BalanceMonitorSnapshot
+		now    int64
+		want   string
+	}{
+		{"failing samples are reported as failing, not as a stopped sampling task", latest, now, "latest_sample_failed"},
+		{"no sample for a long time is reported as a stopped sampling task", latest, now + 3600, "stale_sample"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			view := balanceMonitorBuildWindow(site, []int{1}, 24, tt.now, tt.latest, false)
+			assert.False(t, view.Available)
+			assert.Equal(t, tt.want, view.Reason)
+		})
+	}
 }

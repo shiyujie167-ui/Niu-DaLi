@@ -51,6 +51,12 @@ export function SiteCard(props: {
   const stale =
     latest?.ok === true && Date.now() / 1000 - latest.ts > STALE_AFTER_SECONDS
   const online = latest?.ok === true && !stale
+  // 登录令牌过期后，后端改用绑定渠道的 API Key 查余额；提示管理员余额从哪来。
+  const tokenExpiredButSampling =
+    site.kind === 'sub2api' &&
+    latest?.ok === true &&
+    site.credential_expires_at > 0 &&
+    site.credential_expires_at < Date.now() / 1000
   const profitPositive = (window24?.profit_cny ?? 0) >= 0
   let statusDotClass = 'bg-muted-foreground/30'
   if (online) statusDotClass = 'bg-success'
@@ -107,6 +113,13 @@ export function SiteCard(props: {
             title={latest.error}
           >
             {latest.error || t('Sampling failed')}
+          </p>
+        ) : null}
+        {tokenExpiredButSampling ? (
+          <p className='text-muted-foreground mt-2 text-xs'>
+            {t(
+              'The saved sign-in token expired. The balance is read with the API keys of the bound channels.'
+            )}
           </p>
         ) : null}
       </div>
