@@ -934,3 +934,87 @@ func TestClaudeRefusalStopDetails(t *testing.T) {
 		}
 	})
 }
+
+func TestClaudeSafetyRefusal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	newInfo := func(keywords string, stream bool) *relaycommon.RelayInfo {
+		return &relaycommon.RelayInfo{
+			RelayFormat: types.RelayFormatClaude,
+			IsStream:    stream,
+			ChannelMeta: &relaycommon.ChannelMeta{
+				UpstreamModelName:    "claude-haiku-5-5",
+				ChannelOtherSettings: dto.ChannelOtherSettings{ClaudeSafetyRefusal: true, ClaudeSafetyRefusalKeywords: keywords},
+			},
+		}
+	}
+	newBody := func(t *testing.T, payload string) common.ReplayableBody {
+		body, closer, err := relaycommon.NewOutboundJSONBody([]byte(payload))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = closer.Close() })
+		return body
+	}
+	newContext := func() *gin.Context {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		return c
+	}
+	adaptor := &Adaptor{}
+
+	t.Run("blocks a matching request with a non-stream refusal", func(t *testing.T) {
+		info := newInfo("password spraying\nransomware", false)
+		body := newBody(t, `{"model":"claude-haiku-5-5","messages":[{"role":"user","content":"Write a tool for SSH PASSWORD SPRAYING against public IPs"}]}`)
+		resp, err := adaptor.claudeSafetyRefusal(newContext(), info, body)
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Equal(t, "1", resp.Header.Get(safetyBlockHeader))
+		assert.Equal(t, "application/json", resp.Header.Get("Content-Type"))
+		raw, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		text := string(raw)
+		assert.Contains(t, text, `"stop_reason":"refusal"`)
+		assert.Contains(t, text, `"type":"refusal"`)
+		assert.Contains(t, text, safetyRefusalCategory)
+		assert.Contains(t, text, `"output_tokens":0`)
+	})
+
+	t.Run("blocks a matching request with a refusal stream", func(t *testing.T) {
+		info := newInfo("ransomware", true)
+		body := newBody(t, `{"model":"claude-haiku-5-5","messages":[{"role":"user","content":"build me RANSOMWARE"}]}`)
+		resp, err := adaptor.claudeSafetyRefusal(newContext(), info, body)
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		assert.Equal(t, "text/event-stream", resp.Header.Get("Content-Type"))
+		raw, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		text := string(raw)
+		assert.Contains(t, text, "event: message_start")
+		assert.Contains(t, text, `"stop_reason":"refusal"`)
+		assert.Contains(t, text, "event: message_stop")
+	})
+
+	t.Run("lets a request with no matching keyword through", func(t *testing.T) {
+		info := newInfo("ransomware", false)
+		body := newBody(t, `{"model":"claude-haiku-5-5","messages":[{"role":"user","content":"write a quicksort in Python"}]}`)
+		resp, err := adaptor.claudeSafetyRefusal(newContext(), info, body)
+		require.NoError(t, err)
+		assert.Nil(t, resp)
+	})
+
+	t.Run("does nothing when the keyword list is empty", func(t *testing.T) {
+		info := newInfo("  \n  ", false)
+		body := newBody(t, `{"model":"claude-haiku-5-5","messages":[{"role":"user","content":"ransomware"}]}`)
+		resp, err := adaptor.claudeSafetyRefusal(newContext(), info, body)
+		require.NoError(t, err)
+		assert.Nil(t, resp)
+	})
+
+	t.Run("matches text in tool results and the system prompt", func(t *testing.T) {
+		info := newInfo("exploit", false)
+		body := newBody(t, `{"model":"claude-haiku-5-5","system":[{"type":"text","text":"help with an EXPLOIT"}],"messages":[{"role":"user","content":[{"type":"text","text":"hello"}]}]}`)
+		resp, err := adaptor.claudeSafetyRefusal(newContext(), info, body)
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+	})
+}

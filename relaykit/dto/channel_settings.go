@@ -135,6 +135,8 @@ type ChannelOtherSettings struct {
 	ClaudeSignatureCheck                  bool                  `json:"claude_signature_check,omitempty"`      // Claude 渠道：思考内容被改过或换了模型的请求，是否直接以 400 拒绝（上游放行这些请求时使用）
 	ClaudeComputerFallback                bool                  `json:"claude_computer_fallback,omitempty"`    // Claude 渠道：上游暂时不能用 Computer Use 工具（503）时，是否换成同名的普通工具重发
 	ClaudeRefusalStopDetails              bool                  `json:"claude_refusal_stop_details,omitempty"` // Claude 渠道：拒答（stop_reason=refusal）但上游未返回 stop_details 时，是否补全 stop_details 的 refusal 类型
+	ClaudeSafetyRefusal                   bool                  `json:"claude_safety_refusal,omitempty"`          // Claude 渠道：请求文本命中下方关键词时，是否由网关直接返回 stop_reason=refusal 的拒答（明确标注为网关拦截、不发往上游）
+	ClaudeSafetyRefusalKeywords           string                `json:"claude_safety_refusal_keywords,omitempty"` // Claude 渠道：触发网关拒答的关键词，每行一个、不区分大小写；留空则不拦截
 	WebSearchChannelID                    int                   `json:"web_search_channel_id,omitempty"`       // 上游不能联网搜索时，带 web_search / web_fetch 工具的请求改由这个渠道发送
 	ReasoningRepair                       bool                  `json:"reasoning_repair,omitempty"`            // OpenAI 渠道：上游无法验证 Responses 历史中的加密推理内容时，是否去掉加密推理后重发
 	AllowServiceTier                      bool                  `json:"allow_service_tier,omitempty"`          // 是否允许 service_tier 透传（默认过滤以避免额外计费）

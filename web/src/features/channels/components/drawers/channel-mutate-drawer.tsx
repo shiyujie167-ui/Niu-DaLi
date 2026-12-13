@@ -363,6 +363,8 @@ const SENSITIVE_FORM_FIELDS = [
   'claude_signature_check',
   'claude_computer_fallback',
   'claude_refusal_stop_details',
+  'claude_safety_refusal',
+  'claude_safety_refusal_keywords',
   'claude_json_keep_alive',
   'claude_cache_session',
   'web_search_channel_id',
@@ -2298,6 +2300,13 @@ export function ChannelMutateDrawer({
             'When a refusal response leaves out stop_details, add stop_details of type refusal so the client always receives the refusal detail. A stop_details the upstream already sent is kept. No effect with body passthrough.'
           ),
         ],
+        [
+          'claude_safety_refusal',
+          t('Refuse requests that match the safety keywords'),
+          t(
+            'When a request matches one of the keywords below, the gateway answers with a refusal (stop_reason refusal) instead of sending it upstream. The refusal is labeled as a gateway block in stop_details and the X-Gateway-Safety-Block response header, and is not a refusal from the model or the upstream. No effect with body passthrough.'
+          ),
+        ],
       ] as const
     ).map(([name, label, description]) => (
       <FormField
@@ -2375,6 +2384,34 @@ export function ChannelMutateDrawer({
       )}
     />
   )
+
+  const claudeSafetyRefusalKeywordsFields = currentType === 14 &&
+    formValues.claude_safety_refusal === true && (
+      <FormField
+        control={form.control}
+        name='claude_safety_refusal_keywords'
+        render={({ field }) => (
+          <FormItem className='px-4 py-3'>
+            <FormLabel>{t('Safety refusal keywords')}</FormLabel>
+            <FormControl>
+              <Textarea
+                rows={4}
+                disabled={sensitiveLocked}
+                placeholder={'ransomware\npassword spraying'}
+                {...field}
+                value={field.value ?? ''}
+              />
+            </FormControl>
+            <FormDescription>
+              {t(
+                'One keyword per line, matched without regard to letter case. A request whose text contains any of them is refused by the gateway. Leave empty to refuse nothing.'
+              )}
+            </FormDescription>
+            <FormMessage />
+          </FormItem>
+        )}
+      />
+    )
 
   const claudeJSONKeepAliveFields = currentType === 14 && (
     <FormField
@@ -5408,6 +5445,7 @@ export function ChannelMutateDrawer({
                 {claudeOfficialParamsFields}
                 {claudeUpstreamRejectionsFields}
                 {claudeBehaviorFields}
+                {claudeSafetyRefusalKeywordsFields}
                 {claudeJSONKeepAliveFields}
                 {claudeCacheSessionFields}
                 {webSearchChannelFields}
