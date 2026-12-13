@@ -277,3 +277,33 @@ func TestClaudeSignatureCheck(t *testing.T) {
 		}
 	})
 }
+
+// TestClaudeRequiredFieldsKeepsZeroMaxTokens pins that a channel with
+// claude_required_fields sends an explicit max_tokens of 0, which the official
+// API answers without output, while other channels send the model's default.
+func TestClaudeRequiredFieldsKeepsZeroMaxTokens(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		t.Run(fmt.Sprintf("switch %t", on), func(t *testing.T) {
+			zero := uint(0)
+			request := &dto.ClaudeRequest{Model: "claude-opus-5-5", MaxTokens: &zero, Messages: []dto.ClaudeMessage{{Role: "user", Content: "hi"}}}
+			info := &relaycommon.RelayInfo{
+				OriginModelName: request.Model,
+				ChannelMeta: &relaycommon.ChannelMeta{
+					UpstreamModelName:    request.Model,
+					ChannelOtherSettings: dto.ChannelOtherSettings{ClaudeRequiredFields: on},
+				},
+			}
+
+			out, err := (&Adaptor{}).ConvertClaudeRequest(nil, info, request)
+			require.NoError(t, err)
+			body, err := common.Marshal(out)
+			require.NoError(t, err)
+			var sent struct {
+				MaxTokens *int `json:"max_tokens"`
+			}
+			require.NoError(t, common.Unmarshal(body, &sent))
+			require.NotNil(t, sent.MaxTokens)
+			assert.Equal(t, on, *sent.MaxTokens == 0)
+		})
+	}
+}

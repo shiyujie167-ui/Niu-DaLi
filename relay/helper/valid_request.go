@@ -41,7 +41,7 @@ func GetAndValidateRequest(c *gin.Context, format types.RelayFormat) (request dt
 		}
 	case types.RelayFormatClaude:
 		settings, _ := common.GetContextKeyType[dto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
-		request, err = getClaudeRequest(c, settings.ClaudeUpstreamRejections)
+		request, err = getClaudeRequest(c, settings)
 	case types.RelayFormatOpenAIResponses:
 		request, err = GetAndValidateResponsesRequest(c)
 	case types.RelayFormatOpenAIResponsesCompaction:
@@ -411,13 +411,31 @@ func unmarshalNegativeMaxTokens(c *gin.Context, parseErr error) (*dto.ClaudeRequ
 }
 
 func GetAndValidateClaudeRequest(c *gin.Context) (*dto.ClaudeRequest, error) {
-	return getClaudeRequest(c, false)
+	return getClaudeRequest(c, dto.ChannelOtherSettings{})
 }
 
-// getClaudeRequest reads and validates a Claude request. With upstreamRejects,
-// a negative max_tokens and unknown message roles are left for the upstream to
-// reject, so that the client gets the upstream's own error and request ID.
-func getClaudeRequest(c *gin.Context, upstreamRejects bool) (textRequest *dto.ClaudeRequest, err error) {
+// missingClaudeFieldRejection returns the message with which the Claude API
+// answers a 400 when the request leaves out something it requires, and "" when
+// nothing is missing.
+func missingClaudeFieldRejection(c *gin.Context, request *dto.ClaudeRequest) string {
+	switch {
+	case c.GetHeader("anthropic-version") == "":
+		return "anthropic-version: header is required"
+	case request.MaxTokens == nil:
+		return "max_tokens: Field required"
+	case len(request.Messages) == 0:
+		return "messages: at least one message is required"
+	}
+	return ""
+}
+
+// getClaudeRequest reads and validates a Claude request. A channel with
+// claude_upstream_rejections leaves a negative max_tokens and unknown message
+// roles for the upstream to reject, so that the client gets the upstream's own
+// error and request ID. One with claude_required_fields gets the official
+// rejection for what the relay otherwise fills in.
+func getClaudeRequest(c *gin.Context, settings dto.ChannelOtherSettings) (textRequest *dto.ClaudeRequest, err error) {
+	upstreamRejects := settings.ClaudeUpstreamRejections
 	textRequest = &dto.ClaudeRequest{}
 	err = common.UnmarshalBodyReusableNoCopy(c, textRequest)
 	if err != nil && upstreamRejects {
@@ -425,6 +443,12 @@ func getClaudeRequest(c *gin.Context, upstreamRejects bool) (textRequest *dto.Cl
 	}
 	if err != nil {
 		return nil, err
+	}
+	// A negative max_tokens is read as absent; the upstream rejects that one.
+	if settings.ClaudeRequiredFields && common.GetContextKeyString(c, constant.ContextKeyNegativeMaxTokens) == "" {
+		if message := missingClaudeFieldRejection(c, textRequest); message != "" {
+			return nil, types.WithClaudeError(types.ClaudeError{Type: "invalid_request_error", Message: message}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
 	}
 	if textRequest.Messages == nil || len(textRequest.Messages) == 0 {
 		return nil, errors.New("field messages is required")

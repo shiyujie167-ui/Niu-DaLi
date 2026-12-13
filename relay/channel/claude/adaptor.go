@@ -58,7 +58,8 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 	if message := strictCheckRejection(c, info); message != "" {
 		return nil, invalidRequestError(message)
 	}
-	if request.MaxTokens != nil && *request.MaxTokens == 0 {
+	// The official API takes a max_tokens of 0 and returns no output.
+	if request.MaxTokens != nil && *request.MaxTokens == 0 && !info.ChannelOtherSettings.ClaudeRequiredFields {
 		request.MaxTokens = nil
 	}
 	// Providers of other models also use this adaptor, with id rules of their own.

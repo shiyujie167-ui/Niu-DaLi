@@ -5731,6 +5731,8 @@
     "Repair invalid thinking signatures": "Sửa chữ ký suy nghĩ không hợp lệ",
     "Reject what the official API rejects": "Từ chối những gì API chính thức từ chối",
     "Let the upstream reject invalid requests": "Để thượng nguồn từ chối yêu cầu không hợp lệ",
+    "Reject requests without required fields": "Từ chối yêu cầu thiếu trường bắt buộc",
+    "Answer a request with the official Claude API's 400 when it leaves out max_tokens, messages or the anthropic-version header, and forward a max_tokens of 0, which returns no output. When off, the gateway fills in the default version and replaces a missing or zero max_tokens with the model's default.": "Trả về lỗi 400 của API Claude chính thức khi yêu cầu thiếu max_tokens, messages hoặc tiêu đề anthropic-version, và chuyển tiếp max_tokens bằng 0, vốn không trả về đầu ra. Khi tắt, cổng sẽ thêm phiên bản mặc định và thay max_tokens bị thiếu hoặc bằng 0 bằng giá trị mặc định của mô hình.",
     "Reject outdated Claude Code versions": "Từ chối phiên bản Claude Code quá cũ",
     "Bind sessions to their system prompt": "Gắn phiên với lời nhắc hệ thống",
     "Reject altered thinking blocks": "Từ chối khối suy nghĩ đã bị sửa",

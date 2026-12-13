@@ -129,6 +129,7 @@ type ChannelOtherSettings struct {
 	ClaudeCacheSession                    bool                  `json:"claude_cache_session,omitempty"`        // Claude 渠道：请求使用提示词缓存但没有会话 ID 时，是否在 metadata.user_id 中补上
 	ClaudeOfficialParams                  bool                  `json:"claude_official_params,omitempty"`      // Claude 渠道：请求带有官方 API 对该模型会拒绝的思考或采样参数时，是否像官方一样直接以 400 拒绝（上游放行这些参数时使用）
 	ClaudeUpstreamRejections              bool                  `json:"claude_upstream_rejections,omitempty"`  // Claude 渠道：max_tokens 为负或消息角色无效的请求是否交给上游拒绝，并在报错的响应头中返回上游的 AWS 请求编号
+	ClaudeRequiredFields                  bool                  `json:"claude_required_fields,omitempty"`      // Claude 渠道：缺少 max_tokens、messages 或 anthropic-version 的请求是否像官方一样以 400 拒绝，max_tokens 为 0 时是否原样转发（默认由网关补默认值）
 	ClaudeClientVersionCheck              bool                  `json:"claude_client_version_check,omitempty"` // Claude 渠道：Claude Code 版本过低、不支持所请求的模型时，是否直接以 400 提示升级
 	ClaudeSystemBinding                   bool                  `json:"claude_system_binding,omitempty"`       // Claude 渠道：同一会话中途更改系统提示词的请求，是否直接以 400 拒绝
 	ClaudeSignatureCheck                  bool                  `json:"claude_signature_check,omitempty"`      // Claude 渠道：思考内容被改过或换了模型的请求，是否直接以 400 拒绝（上游放行这些请求时使用）

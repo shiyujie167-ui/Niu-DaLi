@@ -5731,6 +5731,8 @@
     "Repair invalid thinking signatures": "Исправлять недействительные подписи размышлений",
     "Reject what the official API rejects": "Отклонять то, что отклоняет официальный API",
     "Let the upstream reject invalid requests": "Отклонение недопустимых запросов вышестоящим сервисом",
+    "Reject requests without required fields": "Отклонять запросы без обязательных полей",
+    "Answer a request with the official Claude API's 400 when it leaves out max_tokens, messages or the anthropic-version header, and forward a max_tokens of 0, which returns no output. When off, the gateway fills in the default version and replaces a missing or zero max_tokens with the model's default.": "Отвечать ошибкой 400 официального Claude API на запрос без max_tokens, messages или заголовка anthropic-version и передавать max_tokens, равный 0, который не даёт вывода. Если выключено, шлюз подставляет версию по умолчанию и заменяет отсутствующий или нулевой max_tokens значением модели по умолчанию.",
     "Reject outdated Claude Code versions": "Отклонять устаревшие версии Claude Code",
     "Bind sessions to their system prompt": "Закреплять системный промпт за сеансом",
     "Reject altered thinking blocks": "Отклонять изменённые блоки размышлений",

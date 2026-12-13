@@ -5731,6 +5731,8 @@
     "Repair invalid thinking signatures": "Repair invalid thinking signatures",
     "Reject what the official API rejects": "Reject what the official API rejects",
     "Let the upstream reject invalid requests": "Let the upstream reject invalid requests",
+    "Reject requests without required fields": "Reject requests without required fields",
+    "Answer a request with the official Claude API's 400 when it leaves out max_tokens, messages or the anthropic-version header, and forward a max_tokens of 0, which returns no output. When off, the gateway fills in the default version and replaces a missing or zero max_tokens with the model's default.": "Answer a request with the official Claude API's 400 when it leaves out max_tokens, messages or the anthropic-version header, and forward a max_tokens of 0, which returns no output. When off, the gateway fills in the default version and replaces a missing or zero max_tokens with the model's default.",
     "Reject outdated Claude Code versions": "Reject outdated Claude Code versions",
     "Bind sessions to their system prompt": "Bind sessions to their system prompt",
     "Reject altered thinking blocks": "Reject altered thinking blocks",
