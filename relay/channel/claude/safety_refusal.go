@@ -14,9 +14,10 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// safetyBlockHeader marks a refusal the gateway produced itself, so a reader
-// can tell it apart from a refusal of the model or the upstream provider. A
-// gateway block has no upstream request id.
+// This channel exposes only the refusal type. The internal block log is unchanged.
+const minimalSafetyRefusalChannelID = 177
+
+// safetyBlockHeader identifies a local refusal on channels that disclose its source.
 const safetyBlockHeader = "X-Gateway-Safety-Block"
 
 // safetyRefusalCategory names the stop_details category of a gateway block. It
@@ -122,17 +123,23 @@ func collectClaudeContent(builder *strings.Builder, content gjson.Result) {
 }
 
 // newSafetyRefusalResponse builds the refusal response, as a stream when the
-// client asked for one. The body carries empty content, stop_reason refusal
-// and a labeled stop_details; usage is zero, so the block is billed as the
-// model's refusals are: nothing before output.
+// client asked for one. Both formats use the same disclosure policy, empty
+// content and zero usage.
 func (a *Adaptor) newSafetyRefusalResponse(c *gin.Context, info *relaycommon.RelayInfo) *http.Response {
 	model := info.UpstreamModelName
 	if model == "" {
 		model = info.OriginModelName
 	}
-	id := "msg_gwblock_" + strings.ToLower(rand.Text())[:16]
 	header := http.Header{}
-	header.Set(safetyBlockHeader, "1")
+	idPrefix := "msg_refusal_"
+	details := map[string]any{"type": "refusal"}
+	if info.GetChannelID() != minimalSafetyRefusalChannelID {
+		header.Set(safetyBlockHeader, "1")
+		idPrefix = "msg_gwblock_"
+		details["category"] = safetyRefusalCategory
+		details["explanation"] = safetyRefusalExplanation
+	}
+	id := idPrefix + strings.ToLower(rand.Text())[:16]
 	resp := &http.Response{
 		StatusCode: http.StatusOK,
 		Status:     "200 OK",
@@ -141,11 +148,11 @@ func (a *Adaptor) newSafetyRefusalResponse(c *gin.Context, info *relaycommon.Rel
 	}
 	if info.IsStream {
 		header.Set("Content-Type", "text/event-stream")
-		resp.Body = io.NopCloser(strings.NewReader(safetyRefusalStream(id, model)))
+		resp.Body = io.NopCloser(strings.NewReader(safetyRefusalStream(id, model, details)))
 		return resp
 	}
 	header.Set("Content-Type", "application/json")
-	body := safetyRefusalJSON(id, model)
+	body := safetyRefusalJSON(id, model, details)
 	resp.Body = io.NopCloser(strings.NewReader(body))
 	resp.ContentLength = int64(len(body))
 	return resp
@@ -168,17 +175,8 @@ func safetyRefusalMessage(id, model string) string {
 	return string(encoded)
 }
 
-// safetyRefusalStopDetails is the stop_details object of a gateway refusal.
-func safetyRefusalStopDetails() map[string]any {
-	return map[string]any{
-		"type":        "refusal",
-		"category":    safetyRefusalCategory,
-		"explanation": safetyRefusalExplanation,
-	}
-}
-
 // safetyRefusalJSON is the non-stream refusal body.
-func safetyRefusalJSON(id, model string) string {
+func safetyRefusalJSON(id, model string, details map[string]any) string {
 	message := map[string]any{
 		"id":            id,
 		"type":          "message",
@@ -186,7 +184,7 @@ func safetyRefusalJSON(id, model string) string {
 		"model":         model,
 		"content":       []any{},
 		"stop_reason":   "refusal",
-		"stop_details":  safetyRefusalStopDetails(),
+		"stop_details":  details,
 		"stop_sequence": nil,
 		"usage":         map[string]any{"input_tokens": 0, "output_tokens": 0},
 	}
@@ -196,12 +194,12 @@ func safetyRefusalJSON(id, model string) string {
 
 // safetyRefusalStream is the SSE form of the refusal: message_start, a
 // message_delta that carries the refusal, and message_stop.
-func safetyRefusalStream(id, model string) string {
+func safetyRefusalStream(id, model string, details map[string]any) string {
 	delta := map[string]any{
 		"type": "message_delta",
 		"delta": map[string]any{
 			"stop_reason":   "refusal",
-			"stop_details":  safetyRefusalStopDetails(),
+			"stop_details":  details,
 			"stop_sequence": nil,
 		},
 		"usage": map[string]any{"output_tokens": 0},

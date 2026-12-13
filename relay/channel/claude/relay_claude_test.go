@@ -976,6 +976,7 @@ func TestClaudeSafetyRefusal(t *testing.T) {
 		assert.Contains(t, text, `"stop_reason":"refusal"`)
 		assert.Contains(t, text, `"type":"refusal"`)
 		assert.Contains(t, text, safetyRefusalCategory)
+		assert.Contains(t, text, safetyRefusalExplanation)
 		assert.Contains(t, text, `"output_tokens":0`)
 	})
 
@@ -985,14 +986,54 @@ func TestClaudeSafetyRefusal(t *testing.T) {
 		resp, err := adaptor.claudeSafetyRefusal(newContext(), info, body)
 		require.NoError(t, err)
 		require.NotNil(t, resp)
+		assert.Equal(t, "1", resp.Header.Get(safetyBlockHeader))
 		assert.Equal(t, "text/event-stream", resp.Header.Get("Content-Type"))
 		raw, err := io.ReadAll(resp.Body)
 		require.NoError(t, err)
 		text := string(raw)
 		assert.Contains(t, text, "event: message_start")
 		assert.Contains(t, text, `"stop_reason":"refusal"`)
+		assert.Contains(t, text, safetyRefusalCategory)
 		assert.Contains(t, text, "event: message_stop")
 	})
+
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("channel 177 returns only refusal details (stream=%t)", stream), func(t *testing.T) {
+			if stream {
+				oldTimeout := constant.StreamingTimeout
+				constant.StreamingTimeout = 30
+				t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+			}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info := newInfo("blocked-keyword", stream)
+			info.ChannelId = 177
+			info.DisablePing = true
+			info.ChannelOtherSettings.ClaudeRefusalStopDetails = true
+			body := newBody(t, `{"messages":[{"role":"user","content":"blocked-keyword"}]}`)
+			reply, err := adaptor.DoRequest(c, info, body)
+			require.NoError(t, err)
+			resp, ok := reply.(*http.Response)
+			require.True(t, ok)
+			assert.NotContains(t, resp.Header, safetyBlockHeader)
+
+			_, apiErr := adaptor.DoResponse(c, resp, info)
+			require.Nil(t, apiErr)
+			assert.Equal(t, http.StatusOK, w.Code)
+			assert.NotContains(t, w.Header(), safetyBlockHeader)
+			text := w.Body.String()
+			assert.Contains(t, text, `"stop_reason":"refusal"`)
+			assert.Contains(t, text, `"stop_details":{"type":"refusal"}`)
+			assert.Contains(t, text, `"output_tokens":0`)
+			assert.NotContains(t, strings.ToLower(text), "gateway")
+			assert.NotContains(t, text, "gwblock")
+			if stream {
+				assert.Contains(t, text, "event: message_delta")
+				assert.Contains(t, text, "event: message_stop")
+			}
+		})
+	}
 
 	t.Run("lets a request with no matching keyword through", func(t *testing.T) {
 		info := newInfo("ransomware", false)
