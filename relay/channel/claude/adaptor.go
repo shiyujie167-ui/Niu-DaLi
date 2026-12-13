@@ -249,6 +249,13 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 		}()
 	}
 	passThrough := model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled
+	if info.ChannelOtherSettings.ClaudeSafetyRefusal && !passThrough {
+		if refusal, err := a.claudeSafetyRefusal(c, info, requestBody); err != nil {
+			return nil, err
+		} else if refusal != nil {
+			return refusal, nil
+		}
+	}
 	repair := (info.ChannelOtherSettings.ClaudeRequestRepair || info.ChannelOtherSettings.ClaudeSignatureRepair) && !passThrough
 	var upload *uploadTrace
 	if repair {

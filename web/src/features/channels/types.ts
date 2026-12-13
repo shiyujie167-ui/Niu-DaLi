@@ -150,6 +150,8 @@ export interface ChannelOtherSettings {
   claude_signature_check?: boolean
   claude_computer_fallback?: boolean
   claude_refusal_stop_details?: boolean
+  claude_safety_refusal?: boolean
+  claude_safety_refusal_keywords?: string
   claude_json_keep_alive?: boolean
   claude_cache_session?: boolean
   web_search_channel_id?: number

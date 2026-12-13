@@ -366,6 +366,8 @@ export const channelFormSchema = z
     claude_signature_check: z.boolean().optional(), // Anthropic: reject thinking blocks that were altered or sent to another model
     claude_computer_fallback: z.boolean().optional(), // Anthropic: replace the computer use tool when the upstream cannot serve it
     claude_refusal_stop_details: z.boolean().optional(), // Anthropic: add stop_details of type refusal when the upstream omits it
+    claude_safety_refusal: z.boolean().optional(), // Anthropic: refuse a request whose text matches a safety keyword, as a gateway block
+    claude_safety_refusal_keywords: z.string().optional(), // Anthropic: the keywords, one per line, that trigger the gateway safety refusal
     claude_json_keep_alive: z.boolean().optional(), // Anthropic: send whitespace while a non-streaming response is not ready
     claude_cache_session: z.boolean().optional(), // Anthropic: add a session ID to requests that use prompt caching
     web_search_channel_id: z.number().int().min(0).optional(), // Anthropic: the channel that sends requests with web search or web fetch tools
@@ -600,6 +602,8 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   claude_signature_check: false,
   claude_computer_fallback: false,
   claude_refusal_stop_details: false,
+  claude_safety_refusal: false,
+  claude_safety_refusal_keywords: '',
   claude_json_keep_alive: false,
   claude_cache_session: false,
   web_search_channel_id: 0,
@@ -699,6 +703,8 @@ export function transformChannelToFormDefaults(
   let claudeSignatureCheck = false
   let claudeComputerFallback = false
   let claudeRefusalStopDetails = false
+  let claudeSafetyRefusal = false
+  let claudeSafetyRefusalKeywords = ''
   let claudeJSONKeepAlive = false
   let claudeCacheSession = false
   let webSearchChannelId = 0
@@ -739,6 +745,10 @@ export function transformChannelToFormDefaults(
       claudeSignatureCheck = parsed.claude_signature_check === true
       claudeComputerFallback = parsed.claude_computer_fallback === true
       claudeRefusalStopDetails = parsed.claude_refusal_stop_details === true
+      claudeSafetyRefusal = parsed.claude_safety_refusal === true
+      if (typeof parsed.claude_safety_refusal_keywords === 'string') {
+        claudeSafetyRefusalKeywords = parsed.claude_safety_refusal_keywords
+      }
       claudeJSONKeepAlive = parsed.claude_json_keep_alive === true
       claudeCacheSession = parsed.claude_cache_session === true
       if (
@@ -829,6 +839,8 @@ export function transformChannelToFormDefaults(
     claude_signature_check: claudeSignatureCheck,
     claude_computer_fallback: claudeComputerFallback,
     claude_refusal_stop_details: claudeRefusalStopDetails,
+    claude_safety_refusal: claudeSafetyRefusal,
+    claude_safety_refusal_keywords: claudeSafetyRefusalKeywords,
     claude_json_keep_alive: claudeJSONKeepAlive,
     claude_cache_session: claudeCacheSession,
     web_search_channel_id: webSearchChannelId,
@@ -1015,6 +1027,9 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
       formData.claude_computer_fallback === true
     settingsObj.claude_refusal_stop_details =
       formData.claude_refusal_stop_details === true
+    settingsObj.claude_safety_refusal = formData.claude_safety_refusal === true
+    settingsObj.claude_safety_refusal_keywords =
+      formData.claude_safety_refusal_keywords?.trim() ? formData.claude_safety_refusal_keywords : ''
     settingsObj.claude_json_keep_alive =
       formData.claude_json_keep_alive === true
     settingsObj.claude_cache_session = formData.claude_cache_session === true
@@ -1034,6 +1049,8 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     delete settingsObj.claude_signature_check
     delete settingsObj.claude_computer_fallback
     delete settingsObj.claude_refusal_stop_details
+    delete settingsObj.claude_safety_refusal
+    delete settingsObj.claude_safety_refusal_keywords
     delete settingsObj.claude_json_keep_alive
     delete settingsObj.claude_cache_session
     delete settingsObj.web_search_channel_id
