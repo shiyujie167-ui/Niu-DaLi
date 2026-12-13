@@ -5731,6 +5731,8 @@
     "Repair invalid thinking signatures": "修复无效的思考签名",
     "Reject what the official API rejects": "按官方规则拒绝参数",
     "Let the upstream reject invalid requests": "由上游拒绝无效请求",
+    "Reject requests without required fields": "拒绝缺少必填项的请求",
+    "Answer a request with the official Claude API's 400 when it leaves out max_tokens, messages or the anthropic-version header, and forward a max_tokens of 0, which returns no output. When off, the gateway fills in the default version and replaces a missing or zero max_tokens with the model's default.": "请求缺少 max_tokens、messages 或 anthropic-version 请求头时，像官方 Claude API 一样返回 400；max_tokens 为 0 时原样转发，不产生输出。关闭时由网关补上默认版本，并把缺失或为 0 的 max_tokens 换成模型默认值。",
     "Reject outdated Claude Code versions": "拒绝过旧的 Claude Code 版本",
     "Bind sessions to their system prompt": "会话绑定系统提示词",
     "Reject altered thinking blocks": "拒绝被改过的思考内容",

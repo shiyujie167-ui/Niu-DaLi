@@ -5731,6 +5731,8 @@
     "Repair invalid thinking signatures": "無効な思考署名を修正",
     "Reject what the official API rejects": "公式 API が拒否するパラメーターを拒否",
     "Let the upstream reject invalid requests": "無効なリクエストの拒否をアップストリームに任せる",
+    "Reject requests without required fields": "必須項目のないリクエストを拒否",
+    "Answer a request with the official Claude API's 400 when it leaves out max_tokens, messages or the anthropic-version header, and forward a max_tokens of 0, which returns no output. When off, the gateway fills in the default version and replaces a missing or zero max_tokens with the model's default.": "max_tokens、messages、または anthropic-version ヘッダーがないリクエストに、公式 Claude API と同じ 400 を返します。max_tokens が 0 の場合はそのまま転送し、出力は返りません。オフの場合、ゲートウェイが既定のバージョンを補い、max_tokens が未指定または 0 のときはモデルの既定値に置き換えます。",
     "Reject outdated Claude Code versions": "古い Claude Code のバージョンを拒否",
     "Bind sessions to their system prompt": "セッションをシステムプロンプトに固定",
     "Reject altered thinking blocks": "改変された思考ブロックを拒否",

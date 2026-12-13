@@ -151,3 +151,52 @@ func TestClaudeUpstreamRejectionsKeepOtherChecks(t *testing.T) {
 		require.Error(t, err, "token counting")
 	}
 }
+
+// TestClaudeRequiredFields covers a channel with claude_required_fields: what
+// the relay otherwise fills in gets the official API's 400 instead, and the
+// client sees the official error type. Token counting has no max_tokens, so it
+// never applies there.
+func TestClaudeRequiredFields(t *testing.T) {
+	const complete = `{"model":"claude-opus-5-5","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`
+	const noMaxTokens = `{"model":"claude-opus-5-5","messages":[{"role":"user","content":"hi"}]}`
+	newContext := func(t *testing.T, body, version string, settings dto.ChannelOtherSettings) *gin.Context {
+		c := newClaudeValidationContext(t, body)
+		if version != "" {
+			c.Request.Header.Set("anthropic-version", version)
+		}
+		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, settings)
+		return c
+	}
+	on := dto.ChannelOtherSettings{ClaudeRequiredFields: true}
+
+	for _, tc := range []struct {
+		name      string
+		body      string
+		version   string
+		settings  dto.ChannelOtherSettings
+		rejection string
+	}{
+		{"complete", complete, "2023-06-01", on, ""},
+		{"max_tokens 0", strings.Replace(complete, "16", "0", 1), "2023-06-01", on, ""},
+		{"no max_tokens", noMaxTokens, "2023-06-01", on, "max_tokens: Field required"},
+		{"no version", complete, "", on, "anthropic-version: header is required"},
+		{"no messages", `{"model":"claude-opus-5-5","max_tokens":16,"messages":[]}`, "2023-06-01", on, "messages: at least one message is required"},
+		{"negative max_tokens left to the upstream", strings.Replace(complete, "16", "-1", 1), "2023-06-01", dto.ChannelOtherSettings{ClaudeRequiredFields: true, ClaudeUpstreamRejections: true}, ""},
+		{"switch off", noMaxTokens, "", dto.ChannelOtherSettings{}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := GetAndValidateRequest(newContext(t, tc.body, tc.version, tc.settings), types.RelayFormatClaude)
+			if tc.rejection == "" {
+				require.NoError(t, err)
+				return
+			}
+			var apiErr *types.NewAPIError
+			require.ErrorAs(t, err, &apiErr)
+			require.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+			require.Equal(t, types.ClaudeError{Type: "invalid_request_error", Message: tc.rejection}, apiErr.ToClaudeError())
+		})
+	}
+
+	_, err := GetAndValidateClaudeRequest(newContext(t, noMaxTokens, "", on))
+	require.NoError(t, err, "token counting")
+}

@@ -357,6 +357,7 @@ const SENSITIVE_FORM_FIELDS = [
   'claude_signature_repair',
   'claude_official_params',
   'claude_upstream_rejections',
+  'claude_required_fields',
   'claude_client_version_check',
   'claude_system_binding',
   'claude_signature_check',
@@ -2255,6 +2256,13 @@ export function ChannelMutateDrawer({
     currentType === 14 &&
     (
       [
+        [
+          'claude_required_fields',
+          t('Reject requests without required fields'),
+          t(
+            "Answer a request with the official Claude API's 400 when it leaves out max_tokens, messages or the anthropic-version header, and forward a max_tokens of 0, which returns no output. When off, the gateway fills in the default version and replaces a missing or zero max_tokens with the model's default."
+          ),
+        ],
         [
           'claude_client_version_check',
           t('Reject outdated Claude Code versions'),

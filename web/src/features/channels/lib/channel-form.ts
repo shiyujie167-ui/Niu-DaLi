@@ -361,6 +361,7 @@ export const channelFormSchema = z
     claude_signature_repair: z.boolean().optional(), // Anthropic: drop the thinking of a request rejected for its signature and send it again
     claude_official_params: z.boolean().optional(), // Anthropic: answer thinking and sampling the official API rejects with its 400
     claude_upstream_rejections: z.boolean().optional(), // Anthropic: leave invalid requests to the upstream and show its AWS request ID with errors
+    claude_required_fields: z.boolean().optional(), // Anthropic: reject requests that leave out required fields, keep a max_tokens of 0
     claude_client_version_check: z.boolean().optional(), // Anthropic: reject Claude Code releases too old for the model
     claude_system_binding: z.boolean().optional(), // Anthropic: reject a system prompt that changes within a session
     claude_signature_check: z.boolean().optional(), // Anthropic: reject thinking blocks that were altered or sent to another model
@@ -595,6 +596,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   claude_signature_repair: false,
   claude_official_params: false,
   claude_upstream_rejections: false,
+  claude_required_fields: false,
   claude_client_version_check: false,
   claude_system_binding: false,
   claude_signature_check: false,
@@ -694,6 +696,7 @@ export function transformChannelToFormDefaults(
   let claudeSignatureRepair = false
   let claudeOfficialParams = false
   let claudeUpstreamRejections = false
+  let claudeRequiredFields = false
   let claudeClientVersionCheck = false
   let claudeSystemBinding = false
   let claudeSignatureCheck = false
@@ -734,6 +737,7 @@ export function transformChannelToFormDefaults(
       claudeSignatureRepair = parsed.claude_signature_repair === true
       claudeOfficialParams = parsed.claude_official_params === true
       claudeUpstreamRejections = parsed.claude_upstream_rejections === true
+      claudeRequiredFields = parsed.claude_required_fields === true
       claudeClientVersionCheck = parsed.claude_client_version_check === true
       claudeSystemBinding = parsed.claude_system_binding === true
       claudeSignatureCheck = parsed.claude_signature_check === true
@@ -824,6 +828,7 @@ export function transformChannelToFormDefaults(
     claude_signature_repair: claudeSignatureRepair,
     claude_official_params: claudeOfficialParams,
     claude_upstream_rejections: claudeUpstreamRejections,
+    claude_required_fields: claudeRequiredFields,
     claude_client_version_check: claudeClientVersionCheck,
     claude_system_binding: claudeSystemBinding,
     claude_signature_check: claudeSignatureCheck,
@@ -1006,6 +1011,8 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
       formData.claude_official_params === true
     settingsObj.claude_upstream_rejections =
       formData.claude_upstream_rejections === true
+    settingsObj.claude_required_fields =
+      formData.claude_required_fields === true
     settingsObj.claude_client_version_check =
       formData.claude_client_version_check === true
     settingsObj.claude_system_binding = formData.claude_system_binding === true
@@ -1029,6 +1036,7 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     delete settingsObj.claude_signature_repair
     delete settingsObj.claude_official_params
     delete settingsObj.claude_upstream_rejections
+    delete settingsObj.claude_required_fields
     delete settingsObj.claude_client_version_check
     delete settingsObj.claude_system_binding
     delete settingsObj.claude_signature_check
