@@ -1,7 +1,9 @@
 package service
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -230,9 +233,11 @@ func TestWebSearchChannelSendsSearchesToTheNamedChannel(t *testing.T) {
 	createChannel(3104, common.ChannelStatusManuallyDisabled, modelName, "")
 	createChannel(3105, common.ChannelStatusEnabled, modelName, `{"web_search_channel_id":3106}`)
 	createChannel(3106, common.ChannelStatusEnabled, "claude-opus-5-5", "")
+	createChannel(130, common.ChannelStatusEnabled, modelName, `{"web_search_channel_id":3102}`)
 	model.InitChannelCache()
 
 	const search = `{"model":"claude-haiku-5-5","tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[{"role":"user","content":"hi"}]}`
+	const fetch = `{"tools":[{"type":"web_fetch_20250910","name":"web_fetch"}]}`
 	tests := []struct {
 		name     string
 		selected int
@@ -240,22 +245,55 @@ func TestWebSearchChannelSendsSearchesToTheNamedChannel(t *testing.T) {
 		want     int
 	}{
 		{"Claude web search", 3101, search, 3102},
-		{"Claude web fetch", 3101, `{"tools":[{"type":"web_fetch_20250910","name":"web_fetch"}]}`, 3102},
+		{"Claude web fetch", 3101, fetch, 3102},
 		{"chat completions web search", 3101, `{"web_search_options":{},"messages":[]}`, 3102},
 		{"tool named after search but not a search tool", 3101, `{"tools":[{"name":"web_search","input_schema":{}}],"messages":[{"role":"user","content":"web_search"}]}`, 3101},
 		{"request without tools", 3101, `{"messages":[{"role":"user","content":"hi"}]}`, 3101},
 		{"channel without a web search channel", 3102, search, 3102},
 		{"disabled web search channel", 3103, search, 3103},
 		{"web search channel without the model", 3105, search, 3105},
+		{"Bedrock-only search ignores a configured target", 130, search, 130},
+		{"Bedrock-only fetch ignores a configured target", 130, fetch, 130},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 			ctx.Request = httptest.NewRequest("POST", "/v1/messages", strings.NewReader(tt.body))
+			defer common.CleanupBodyStorage(ctx)
 			selected, err := model.CacheGetChannel(tt.selected)
 			require.NoError(t, err)
 
 			assert.Equal(t, tt.want, WebSearchChannel(ctx, selected, modelName).Id)
+		})
+	}
+}
+
+func TestWebSearchChannelBedrockOnlyRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		channel int
+		body    string
+		retry   bool
+	}{
+		{"streaming search", 130, `{"stream":true,"tools":[{"type":"web_search_20260209","name":"web_search"}]}`, false},
+		{"fetch after a custom tool", 130, `{"tools":[{"name":"lookup"},{"type":"web_fetch_20250910","name":"web_fetch"}]}`, false},
+		{"chat search", 130, `{"web_search_options":{}}`, false},
+		{"JSON escaped tool type", 130, `{"tools":[{"type":"web\u005fsearch"}]}`, false},
+		{"ordinary request", 130, `{"web_search_options":null,"messages":[{"role":"user","content":"web_search"}]}`, true},
+		{"client tool", 130, `{"tools":[{"name":"web_search","input_schema":{"type":"object"}}]}`, true},
+		{"other channel", 3102, `{"tools":[{"type":"web_search_20250305","name":"web_search"}]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(tc.body))
+			defer common.CleanupBodyStorage(ctx)
+			channel := WebSearchChannel(ctx, &model.Channel{Id: tc.channel}, "claude-sonnet-5")
+			require.Equal(t, tc.channel, channel.Id)
+			common.SetContextKey(ctx, constant.ContextKeyChannelId, channel.Id)
+			// A plain 400 already stops by default. Exercise a response the
+			// normal retry policy would otherwise send to a different channel.
+			upstreamErr := types.NewOpenAIError(errors.New("upstream busy"), types.ErrorCodeBadResponseStatusCode, http.StatusTooManyRequests)
+			assert.Equal(t, tc.retry, ShouldRetryRelayError(ctx, upstreamErr, 1))
 		})
 	}
 }
