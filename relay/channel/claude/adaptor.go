@@ -64,10 +64,14 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 	}
 	// Providers of other models also use this adaptor, with id rules of their own.
 	if strings.HasPrefix(request.Model, "claude-") {
-		repairClaudeSystem(c, request)
-		repairClaudeToolUseIDs(request)
+		// System blocks and tool IDs are part of the signed prefix. Do not
+		// silently normalize them when the caller asks for binding checks.
+		if info.GetChannelID() != aggregatedClaudeChannelID || !usesThinkingBinding(c, request) {
+			repairClaudeSystem(c, request)
+			repairClaudeToolUseIDs(request)
+		}
 		if info.ChannelOtherSettings.ClaudeCacheSession {
-			addCacheSession(request, info.UserId)
+			addCacheSession(c, request, info)
 		}
 	}
 	if err := relayconvert.ApplyClaudeThinkingModel(request, info); err != nil {
@@ -116,7 +120,7 @@ func strictCheckRejection(c *gin.Context, info *relaycommon.RelayInfo) string {
 		}
 	}
 	if settings.ClaudeSignatureCheck {
-		return signatureRejection(c, info.UpstreamModelName, request)
+		return signatureRejection(c, info, request)
 	}
 	return ""
 }
@@ -238,6 +242,46 @@ func (b *keepAliveBody) Close() error {
 	return b.ReadCloser.Close()
 }
 
+const (
+	selectedReplyKey    constant.ContextKey = "claude_selected_reply"
+	gatewaySafetySource                     = "gateway_safety"
+	upstreamHTTPSource                      = "upstream_http"
+)
+
+// Bind the audit source to the actual selected reply. A header or message ID
+// can come from an intermediary and is not evidence of a model's decision.
+type selectedReply struct {
+	response *http.Response
+	source   string
+}
+
+func selectClaudeReply(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, source string) *http.Response {
+	if info.GetChannelID() != aggregatedClaudeChannelID || c == nil || resp == nil || resp.StatusCode != http.StatusOK {
+		return resp
+	}
+	common.SetContextKey(c, selectedReplyKey, selectedReply{response: resp, source: source})
+	if source == gatewaySafetySource {
+		// This attempt did not contact a provider. Do not attribute an
+		// earlier attempt's identifiers to the local reply.
+		c.Set(common.UpstreamRequestIdKey, "")
+		common.SetContextKey(c, constant.ContextKeyPublicAwsRequestId, "")
+		common.SetContextKey(c, constant.ContextKeyUpstreamRequestOrigin, "")
+	}
+	return resp
+}
+
+func claudeReplySource(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) string {
+	if info.GetChannelID() != aggregatedClaudeChannelID || c == nil {
+		return ""
+	}
+	selected, ok := common.GetContextKeyType[selectedReply](c, selectedReplyKey)
+	common.SetContextKey(c, selectedReplyKey, nil)
+	if !ok || resp == nil || selected.response != resp {
+		return "unknown"
+	}
+	return selected.source
+}
+
 func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (response any, err error) {
 	if !info.IsStream && info.ChannelOtherSettings.ClaudeJSONKeepAlive {
 		stop := helper.StartJSONKeepAlive(c, info.StartTime)
@@ -254,7 +298,7 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 		if refusal, err := a.claudeSafetyRefusal(c, info, requestBody); err != nil {
 			return nil, err
 		} else if refusal != nil {
-			return refusal, nil
+			return selectClaudeReply(c, info, refusal, gatewaySafetySource), nil
 		}
 	}
 	repair := (info.ChannelOtherSettings.ClaudeRequestRepair || info.ChannelOtherSettings.ClaudeSignatureRepair) && !passThrough
@@ -287,7 +331,7 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 			return nil, err
 		}
 	}
-	return resp, nil
+	return selectClaudeReply(c, info, resp, upstreamHTTPSource), nil
 }
 
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {

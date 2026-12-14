@@ -127,6 +127,12 @@ func (a *Adaptor) repairRejectedRequest(c *gin.Context, info *relaycommon.RelayI
 			}
 		}
 		matched := repairs[index]
+		// Binding controls put the caller in charge of prefix mismatches.
+		// Never turn an upstream rejection into success by editing history.
+		// An unchanged resend after a read error does not edit the prefix.
+		if matched.repair != nil && info.GetChannelID() == aggregatedClaudeChannelID && protectsThinkingPrefix(c, resp, body) {
+			return resp, nil
+		}
 		if matched.repair == nil {
 			logger.LogWarn(c, common.LogText("Claude upstream could not read the request body: %s", upload.describe(resp)))
 			if unreadResends == maxUnreadResends {

@@ -380,6 +380,79 @@ func TestSetupRequestHeaderForwardsEveryAnthropicBetaValue(t *testing.T) {
 	assert.Equal(t, []string{"fast-mode-2026-02-01,thinking-binding-controls-2026-08-01"}, header.Values("anthropic-beta"))
 }
 
+func TestClaudeBindingPreservesSignedHistoryOnWire(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const model = "claude-opus-5-5"
+	const history = `[{"role":"user","content":"What is 2+2?"},{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"fixture-one"},{"type":"redacted_thinking","data":"fixture-two"},{"type":"text","text":"4"}]},{"role":"user","content":"And 3+3?"}]`
+	const beta = "thinking-binding-controls-2026-08-01"
+	for _, mode := range []string{"no beta", "beta only", "error", "drop_block"} {
+		t.Run(mode, func(t *testing.T) {
+			thinking := `{"type":"adaptive"}`
+			if mode == "error" || mode == "drop_block" {
+				thinking = fmt.Sprintf(`{"type":"adaptive","block_binding":{"prefix_mismatch_behavior":%q}}`, mode)
+			}
+			src := fmt.Sprintf(`{"model":%q,"max_tokens":128,"messages":%s,"thinking":%s}`, model, history, thinking)
+			incoming := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(src))
+			incoming.Header.Set("content-type", "application/json")
+			if mode != "no beta" {
+				incoming.Header.Add("anthropic-beta", "other-beta")
+				incoming.Header.Add("anthropic-beta", beta)
+			}
+			type snapshot struct{ body, beta string }
+			observed := make(chan snapshot, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				select {
+				case observed <- snapshot{string(body), r.Header.Get("anthropic-beta")}:
+				default:
+					t.Error("unexpected second upstream request")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"type":"message","content":[],"input_transformations":[],"usage":{"input_tokens":7,"output_tokens":0}}`)
+			}))
+			t.Cleanup(server.Close)
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = incoming
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			settings := dto.ChannelOtherSettings{ClaudeSignatureCheck: true, ClaudeRequestRepair: true, ClaudeSignatureRepair: true, ClaudeCacheSession: true}
+			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, settings)
+			original, err := helper.GetAndValidateRequest(c, types.RelayFormatClaude)
+			require.NoError(t, err)
+			info := &relaycommon.RelayInfo{OriginModelName: model, Request: original, RelayFormat: types.RelayFormatClaude,
+				ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 177, UpstreamModelName: model, ChannelOtherSettings: settings, ChannelBaseUrl: server.URL}}
+			req, err := common.DeepCopy(original.(*dto.ClaudeRequest))
+			require.NoError(t, err)
+			adaptor := &Adaptor{}
+			out, err := adaptor.ConvertClaudeRequest(c, info, req)
+			require.NoError(t, err)
+			raw, err := common.Marshal(out)
+			require.NoError(t, err)
+			raw, err = relaycommon.RemoveDisabledFields(raw, settings, false)
+			require.NoError(t, err)
+			reader, closer, err := relaycommon.NewOutboundJSONBody(raw)
+			require.NoError(t, err)
+			defer closer.Close()
+			reply, err := adaptor.DoRequest(c, info, reader)
+			require.NoError(t, err)
+			_, apiErr := adaptor.DoResponse(c, reply.(*http.Response), info)
+			require.Nil(t, apiErr)
+			require.Len(t, observed, 1)
+			seen := <-observed
+			assert.JSONEq(t, history, gjson.Get(seen.body, "messages").Raw)
+			assert.JSONEq(t, thinking, gjson.Get(seen.body, "thinking").Raw)
+			if mode == "no beta" {
+				assert.Empty(t, seen.beta)
+			} else {
+				assert.Equal(t, "other-beta,"+beta, seen.beta)
+			}
+			assert.Equal(t, "[]", gjson.Get(rec.Body.String(), "input_transformations").Raw)
+			assert.Equal(t, int64(7), gjson.Get(rec.Body.String(), "usage.input_tokens").Int())
+		})
+	}
+}
+
 func geminiToClaudeInfo() *relaycommon.RelayInfo {
 	return &relaycommon.RelayInfo{
 		OriginModelName: "claude-3-7-sonnet",
@@ -566,18 +639,28 @@ func TestConvertClaudeRequestAddsCacheSession(t *testing.T) {
 	cachedSystem := `"system":[` + block(long) + cacheControl + `]`
 	ask := func(content string) string { return `"messages":[{"role":"user","content":` + content + `}]` }
 	userID := func(id string) string { return fmt.Sprintf(`"metadata":{"user_id":%q}`, id) }
-	sentUserID := func(t *testing.T, off bool, model string, gatewayUserID int, fields ...string) string {
+	convert := func(t *testing.T, c *gin.Context, off bool, model string, gatewayUserID int, fields ...string) *dto.ClaudeRequest {
+		t.Helper()
 		var client dto.ClaudeRequest
 		require.NoError(t, common.UnmarshalJsonStr(`{"model":"`+model+`","max_tokens":64,`+strings.Join(fields, ",")+`}`, &client))
 		request, err := common.DeepCopy(&client)
 		require.NoError(t, err)
-		info := &relaycommon.RelayInfo{UserId: gatewayUserID, Request: &client, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: model}}
+		info := &relaycommon.RelayInfo{UserId: gatewayUserID, Request: &client, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 177, UpstreamModelName: model}}
 		info.ChannelOtherSettings.ClaudeCacheSession = !off
 
-		out, err := (&Adaptor{}).ConvertClaudeRequest(nil, info, request)
+		out, err := (&Adaptor{}).ConvertClaudeRequest(c, info, request)
 		require.NoError(t, err)
+		converted := out.(*dto.ClaudeRequest)
+		assert.Equal(t, client.System, converted.System)
+		assert.Equal(t, client.Messages, converted.Messages)
+		assert.Equal(t, client.Tools, converted.Tools)
+		return converted
+	}
+	sentUserID := func(t *testing.T, off bool, model string, gatewayUserID int, fields ...string) string {
+		t.Helper()
+		out := convert(t, nil, off, model, gatewayUserID, fields...)
 		var metadata dto.ClaudeMetadata
-		if raw := out.(*dto.ClaudeRequest).Metadata; raw != nil {
+		if raw := out.Metadata; raw != nil {
 			require.NoError(t, common.Unmarshal(raw, &metadata))
 		}
 		return metadata.UserId
@@ -591,6 +674,8 @@ func TestConvertClaudeRequestAddsCacheSession(t *testing.T) {
 		"a later turn":                       {cachedSystem, `"messages":[{"role":"user","content":"What is this?"},{"role":"assistant","content":"A"},{"role":"user","content":"Why?"}]`},
 		"other text after the cached prompt": {`"system":[` + block(long) + cacheControl + `,` + block("Today is Monday.") + `}]`, ask(`"What is this?"`)},
 		"a breakpoint that moves on":         {cachedSystem, ask(`[` + block(long) + `},` + block("And that?") + cacheControl + `]`)},
+		"a second cached system block":       {`"system":[` + block(long) + cacheControl + `,` + block("Appendix "+long) + cacheControl + `]`},
+		"a second cached document":           {cachedSystem, ask(`[` + block("Document "+long) + cacheControl + `,` + question + `]`)},
 	}
 	for name, fields := range same {
 		t.Run(name+" keeps the session", func(t *testing.T) {
@@ -603,6 +688,68 @@ func TestConvertClaudeRequestAddsCacheSession(t *testing.T) {
 		first := sentUserID(t, false, model, 1, ask(`[`+document+`,`+question+`]`))
 		assert.NotEmpty(t, first)
 		assert.Equal(t, first, sentUserID(t, false, model, 1, ask(`[`+document+`,`+block("And that?")+`}]`)))
+	})
+
+	t.Run("a short first breakpoint does not hide a reusable one", func(t *testing.T) {
+		prompt := `"system":[` + block("Short.") + cacheControl + `,` + block(long) + cacheControl + `]`
+		first := sentUserID(t, false, model, 1, prompt)
+		require.NotEmpty(t, first)
+		assert.NotEqual(t, want, first)
+		assert.Equal(t, first, sentUserID(t, false, model, 1, prompt, ask(`[`+block(long)+cacheControl+`,`+question+`]`)))
+	})
+
+	t.Run("other channels still route by the last reusable breakpoint", func(t *testing.T) {
+		legacyID := func(last string) string {
+			var req dto.ClaudeRequest
+			require.NoError(t, common.UnmarshalJsonStr(`{"model":"`+model+`","system":[`+block(long)+cacheControl+`,`+block(last)+cacheControl+`]}`, &req))
+			info := &relaycommon.RelayInfo{UserId: 1, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 178}}
+			info.ChannelOtherSettings.ClaudeCacheSession = true
+			c := &gin.Context{Request: httptest.NewRequest(http.MethodPost, "/v1/messages", nil)}
+			c.Request.Header.Set("X-Session-Id", "same-session")
+			_, err := (&Adaptor{}).ConvertClaudeRequest(c, info, &req)
+			require.NoError(t, err)
+			return gjson.GetBytes(req.Metadata, "user_id").String()
+		}
+		one := legacyID("one")
+		require.NotEmpty(t, one)
+		assert.NotEqual(t, one, legacyID("two"))
+	})
+
+	t.Run("a cached document includes its system instructions and ignores later breakpoints", func(t *testing.T) {
+		document := block(long) + cacheControl
+		initial := ask("[" + document + "," + question + "]")
+		base := sentUserID(t, false, model, 1, `"system":"summary"`, initial)
+		require.NotEmpty(t, base)
+		assert.NotEqual(t, base, sentUserID(t, false, model, 1, `"system":"translate"`, initial))
+		for i := range 10 {
+			turn := ask("[" + document + "," + block(fmt.Sprintf("part-%d", i)) + cacheControl + "," + question + "]")
+			assert.Equal(t, base, sentUserID(t, false, model, 1, `"system":"summary"`, turn))
+		}
+		later := `"messages":[{"role":"user","content":[` + document + `]}, {"role":"assistant","content":"noted"},{"role":"user","content":"question"}]`
+		assert.Equal(t, base, sentUserID(t, false, model, 1, `"system":"summary"`, later))
+	})
+
+	t.Run("explicit sessions take precedence and stay scoped", func(t *testing.T) {
+		const metadata = `"metadata":{"session_id":"private-session","extra":42}`
+		other := `"system":[` + block("Other. "+long) + cacheControl + `]`
+		explicit := sentUserID(t, false, model, 1, cachedSystem, metadata)
+		require.Contains(t, explicit, "session_id")
+		assert.NotContains(t, explicit, "private-session")
+		assert.NotEqual(t, want, explicit)
+		assert.NotEqual(t, explicit, sentUserID(t, false, model, 2, cachedSystem, metadata))
+		assert.NotEqual(t, explicit, sentUserID(t, false, "claude-sonnet-5-5", 1, cachedSystem, metadata))
+		assert.NotEqual(t, explicit, sentUserID(t, false, model, 1, cachedSystem, `"metadata":{"session_id":"other"}`))
+
+		c := &gin.Context{Request: httptest.NewRequest(http.MethodPost, "/v1/messages", nil)}
+		c.Request.Header.Set("X-Claude-Code-Session-Id", "private-session")
+		out := convert(t, c, false, model, 1, other, `"metadata":{"session_id":"different","extra":42}`)
+		assert.JSONEq(t, fmt.Sprintf(`{"session_id":"different","extra":42,"user_id":%q}`, explicit), string(out.Metadata))
+		out = convert(t, c, false, model, 1, cachedSystem, userID("user_1_account__session_2"))
+		assert.JSONEq(t, `{"user_id":"user_1_account__session_2"}`, string(out.Metadata))
+		out = convert(t, c, true, model, 1, cachedSystem, metadata)
+		assert.JSONEq(t, `{"session_id":"private-session","extra":42}`, string(out.Metadata))
+		out = convert(t, c, false, model, 1, ask(`"No cache"`))
+		assert.Empty(t, out.Metadata)
 	})
 
 	t.Run("sessions are not shared", func(t *testing.T) {
@@ -669,11 +816,12 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 		// claude_signature_repair on. streamed sends each rejection the way
 		// some upstreams do: 200, a ping, and the rejection as the text of an
 		// api_error event.
-		off        bool
-		signatures bool
-		streamed   bool
-		rejections []string
-		body       string
+		off         bool
+		signatures  bool
+		streamed    bool
+		bindingBeta bool
+		rejections  []string
+		body        string
 		// want is the body sent last; empty when the rejection stands, after
 		// resends more attempts.
 		want    string
@@ -790,6 +938,25 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 			body:       messages(user, `{"role":"assistant","content":[{"type":"thinking","thinking":"x","signature":"s"}]}`, user),
 		},
 		{
+			name:        "binding beta keeps the original signature rejection without a destructive retry",
+			signatures:  true,
+			bindingBeta: true,
+			rejections:  []string{signature + ". The block is bound to a different conversation."},
+			body:        messages(user, `{"role":"assistant","content":[{"type":"thinking","thinking":"x","signature":"s"},`+call+`]}`, resultTurn),
+		},
+		{
+			name:       "binding field protects redacted history even without a header",
+			signatures: true,
+			rejections: []string{redacted},
+			body:       `{"thinking":{"type":"adaptive","block_binding":{"prefix_mismatch_behavior":"error"}},"messages":[{"role":"assistant","content":[{"type":"redacted_thinking","data":"d"},{"type":"text","text":"ok"}]}]}`,
+		},
+		{
+			name:        "binding beta keeps the original modified-block rejection",
+			bindingBeta: true,
+			rejections:  []string{edited},
+			body:        messages(user, `{"role":"assistant","content":[{"type":"thinking","thinking":"x","signature":"s"},`+call+`]}`, resultTurn),
+		},
+		{
 			name:       "a channel can drop the thinking of an invalid signature",
 			off:        true,
 			signatures: true,
@@ -899,6 +1066,11 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: server.URL, UpstreamModelName: "claude-opus-5-5"}}
 			info.ChannelOtherSettings.ClaudeRequestRepair = !tt.off
 			info.ChannelOtherSettings.ClaudeSignatureRepair = tt.signatures
+			info.ChannelId = 177
+			if tt.bindingBeta {
+				c.Request.Header.Add("anthropic-beta", "first-beta")
+				c.Request.Header.Add("anthropic-beta", "second-beta, thinking-binding-controls-2026-08-01")
+			}
 			body, closer, err := relaycommon.NewOutboundJSONBody([]byte(tt.body))
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = closer.Close() })
@@ -1109,6 +1281,7 @@ func TestDoRequestFallsBackToACustomComputerTool(t *testing.T) {
 		name        string
 		off         bool
 		passThrough bool
+		binding     bool
 		failures    []failure
 		tools       string
 		// fallback says that the request goes out again with the custom tool,
@@ -1120,6 +1293,7 @@ func TestDoRequestFallsBackToACustomComputerTool(t *testing.T) {
 		{name: "the upstream cannot serve its own tool", failures: []failure{{503, unavailable}}, tools: bash + "," + native, fallback: true, answered: true},
 		{name: "zoom stays on", failures: []failure{{503, unavailable}}, tools: bash + "," + withZoom, fallback: true, answered: true, zoom: true},
 		{name: "a conversation that began with the custom tool keeps it", failures: []failure{{400, foreign}}, tools: bash + "," + native, fallback: true, answered: true},
+		{name: "binding rejection never retries with changed tools", binding: true, failures: []failure{{400, foreign}}, tools: bash + "," + native},
 		{name: "the first failure stands when the custom tool fails too", failures: []failure{{503, unavailable}, {400, foreign}}, tools: bash + "," + native, fallback: true},
 		{name: "a rejected tool is left to the client", failures: []failure{{400, noBeta}}, tools: bash + "," + native},
 		{name: "a request without the tool is not sent again", failures: []failure{{503, unavailable}}, tools: bash},
@@ -1155,7 +1329,11 @@ func TestDoRequestFallsBackToACustomComputerTool(t *testing.T) {
 			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: server.URL, UpstreamModelName: "claude-opus-5-5"}}
 			info.ChannelOtherSettings.ClaudeComputerFallback = !tt.off
 			info.ChannelOtherSettings.ClaudeUpstreamRejections = true
+			info.ChannelId = 177
 			info.ChannelSetting.PassThroughBodyEnabled = tt.passThrough
+			if tt.binding {
+				c.Request.Header.Set("anthropic-beta", "thinking-binding-controls-2026-08-01")
+			}
 			body, closer, err := relaycommon.NewOutboundJSONBody([]byte(request(tt.tools)))
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = closer.Close() })

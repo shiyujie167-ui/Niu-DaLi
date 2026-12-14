@@ -76,6 +76,10 @@ func mergeEventMembers(message, prefix string, members gjson.Result) (string, er
 	var err error
 	members.ForEach(func(key, value gjson.Result) bool {
 		path := prefix + key.String()
+		if path == "input_transformations" && value.IsArray() && value.Get("#").Int() == 0 &&
+			gjson.Get(message, "input_transformations.#").Int() > 0 {
+			return true
+		}
 		if value.Type != gjson.Null || !gjson.Get(message, path).Exists() {
 			message, err = sjson.SetRaw(message, path, value.Raw)
 		}
@@ -125,6 +129,18 @@ func bufferClaudeStream(resp *http.Response) error {
 			FormatClaudeResponseInfo(&response, nil, state)
 			if eventType == "message_start" {
 				message = event.Get("message").Raw
+			}
+			// Keep real transformation reports even when the wrapper emits
+			// them at event level. An empty list must not erase earlier entries.
+			if changes := event.Get("input_transformations"); changes.IsArray() {
+				prev := gjson.Get(message, "input_transformations")
+				if !prev.Exists() || (prev.Get("#").Int() == 0 && changes.Get("#").Int() != 0) {
+					if message, err = sjson.SetRaw(message, "input_transformations", changes.Raw); err != nil {
+						return err
+					}
+				}
+			}
+			if eventType == "message_start" {
 				continue
 			}
 			// Same usage the streaming path reports and bills.

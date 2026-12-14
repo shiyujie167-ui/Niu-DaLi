@@ -213,6 +213,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		relayInfo.StreamStatus = nil
 		relayInfo.PerformanceBusinessRejection = false
+		// A group switch can reset the retry counter, but still starts a new attempt.
+		if relayInfo.LastError != nil {
+			common.SetContextKey(c, constant.ContextKeyAdminRejectReason, "")
+		}
 		relayInfo.PerformanceOutputTokens = 0
 		relayInfo.RetryIndex = retryParam.GetRetry()
 		channel, channelErr := getChannel(c, relayInfo, retryParam)

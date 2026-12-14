@@ -14,9 +14,6 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// This channel exposes only the refusal type. The internal block log is unchanged.
-const minimalSafetyRefusalChannelID = 177
-
 // safetyBlockHeader identifies a local refusal on channels that disclose its source.
 const safetyBlockHeader = "X-Gateway-Safety-Block"
 
@@ -133,7 +130,7 @@ func (a *Adaptor) newSafetyRefusalResponse(c *gin.Context, info *relaycommon.Rel
 	header := http.Header{}
 	idPrefix := "msg_refusal_"
 	details := map[string]any{"type": "refusal"}
-	if info.GetChannelID() != minimalSafetyRefusalChannelID {
+	if info.GetChannelID() != aggregatedClaudeChannelID {
 		header.Set(safetyBlockHeader, "1")
 		idPrefix = "msg_gwblock_"
 		details["category"] = safetyRefusalCategory

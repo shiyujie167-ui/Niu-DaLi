@@ -1,5 +1,8 @@
 package claude
 
+// This installation uses a Claude-compatible aggregator on channel 177.
+const aggregatedClaudeChannelID = 177
+
 var ModelList = []string{
 	"claude-3-sonnet-20240229",
 	"claude-3-opus-20240229",
