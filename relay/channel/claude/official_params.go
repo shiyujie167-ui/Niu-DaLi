@@ -1,10 +1,14 @@
 package claude
 
 import (
+	"encoding/json"
 	"fmt"
+	"strconv"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
+
+	"github.com/tidwall/gjson"
 )
 
 // The Claude API's messages for thinking types a model does not have.
@@ -15,10 +19,29 @@ const (
 
 // officialParamRejection returns the message with which the Claude API
 // answers a 400 when the request sets thinking or sampling the model does not
-// accept, and "" when it accepts them. Some upstreams take these requests
-// anyway, and tools that compare a channel with the official API count that
-// against the channel. Models the gateway does not know accept everything.
+// accept, or a computer use tool without a valid screen size, and "" when it
+// accepts them. Some upstreams take these requests anyway, and tools that
+// compare a channel with the official API count that against the channel. Models
+// the gateway does not know accept everything.
 func officialParamRejection(model string, request *dto.ClaudeRequest) string {
+	if tools, ok := request.Tools.(json.RawMessage); ok && reasoning.IsKnownClaudeModel(model) {
+		for i, tool := range gjson.ParseBytes(tools).Array() {
+			toolType := tool.Get("type").String()
+			if toolType != computerToolType && toolType != "computer_20250124" {
+				continue
+			}
+			for _, field := range []string{"display_width_px", "display_height_px"} {
+				size := tool.Get(field)
+				if size.Type == gjson.Null {
+					return fmt.Sprintf("tools.%d.%s.%s: Field required", i, toolType, field)
+				}
+				// The API also rejects 1024.0 and "1024", so the JSON text is read.
+				if pixels, err := strconv.ParseUint(size.Raw, 10, 64); err != nil || pixels == 0 {
+					return fmt.Sprintf("tools.%d.%s.%s: Input should be a positive integer greater than 0", i, toolType, field)
+				}
+			}
+		}
+	}
 	if request.Thinking != nil {
 		switch request.Thinking.Type {
 		case "enabled":
