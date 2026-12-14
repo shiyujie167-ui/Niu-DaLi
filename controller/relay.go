@@ -216,6 +216,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		// A group switch can reset the retry counter, but still starts a new attempt.
 		if relayInfo.LastError != nil {
 			common.SetContextKey(c, constant.ContextKeyAdminRejectReason, "")
+			common.SetContextKey(c, constant.ContextKeyClaudeBindingAction, "")
 		}
 		relayInfo.PerformanceOutputTokens = 0
 		relayInfo.RetryIndex = retryParam.GetRetry()

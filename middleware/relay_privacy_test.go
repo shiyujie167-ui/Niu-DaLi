@@ -261,6 +261,60 @@ func TestRelayPrivacyAcrossProtocols(t *testing.T) {
 	}
 }
 
+func TestRelayPrivacyClaudeBindingHeader(t *testing.T) {
+	const header = "X-New-Api-Thinking-Binding"
+	for _, tc := range []struct{ name, action, want string }{
+		{"absent", "", ""},
+		{"unrecognized", "enable_beta; extra=private", ""},
+		{"JSON", "reject", "gateway; action=reject"},
+		{"SSE", "enable_beta", "gateway; action=enable_beta"},
+		{"JSON keep-alive", "enable_beta", "gateway; action=enable_beta"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := privacyRouter(func(c *gin.Context) {
+				if tc.action != "" {
+					common.SetContextKey(c, constant.ContextKeyClaudeBindingAction, tc.action)
+				}
+				c.Header(header, "upstream")
+				c.Writer.Header()[strings.ToLower(header)] = []string{"duplicate"}
+				c.Header("X-Provider", "private")
+				switch tc.name {
+				case "SSE":
+					c.Header("Content-Type", "text/event-stream")
+					c.Writer.Flush()
+					_, err := c.Writer.WriteString("data: {\"type\":\"message_stop\"}\n\n")
+					require.NoError(t, err)
+					return
+				case "JSON keep-alive":
+					keepAlive, ok := c.Writer.(interface{ WriteJSONKeepAlive() error })
+					require.True(t, ok)
+					require.NoError(t, keepAlive.WriteJSONKeepAlive())
+				default:
+					// A JSON flush prepares the headers but does not commit them.
+					c.Header("Content-Type", "application/json")
+					c.Writer.Flush()
+					c.Header(header, "late upstream")
+				}
+				c.Data(http.StatusOK, "application/json", []byte(`{"type":"message"}`))
+			}, func(c *gin.Context) {
+				c.Header(header, "stale")
+			})
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/test", nil))
+			result := recorder.Result()
+			defer result.Body.Close()
+			require.Equal(t, http.StatusOK, result.StatusCode)
+			if tc.want == "" {
+				assert.Empty(t, result.Header.Values(header))
+			} else {
+				assert.Equal(t, []string{tc.want}, result.Header.Values(header))
+			}
+			assert.NotContains(t, result.Header, strings.ToLower(header))
+			assert.Empty(t, result.Header.Get("X-Provider"))
+		})
+	}
+}
+
 func TestKimiCacheUsageThroughRelayPrivacy(t *testing.T) {
 	service.InitHttpClient()
 	previousTimeout := constant.StreamingTimeout

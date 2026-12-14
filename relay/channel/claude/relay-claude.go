@@ -450,7 +450,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	// The upstream's model name replaces info.UpstreamModelName during the stream.
 	var thinking *thinkingRecorder
 	if info.ChannelOtherSettings.ClaudeSignatureCheck {
-		thinking = &thinkingRecorder{model: info.UpstreamModelName, info: info, blocks: make(map[int64]*bufferedContentBlock)}
+		thinking = &thinkingRecorder{model: info.UpstreamModelName, info: info, beta: bindingHeader(resp.Request), blocks: make(map[int64]*bufferedContentBlock)}
 	}
 	var err *types.NewAPIError
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
@@ -608,7 +608,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		countClaudeContentBlockTools(info, block)
 		if block.Type == "thinking" && info.ChannelOtherSettings.ClaudeSignatureCheck {
 			if binding == nil {
-				binding = issuedPrefix(info)
+				binding = issuedPrefix(info, httpResp != nil && bindingHeader(httpResp.Request))
 			}
 			recordIssuedThinking(c, info.UpstreamModelName, block.Signature, lo.FromPtr(block.Thinking), binding)
 		}

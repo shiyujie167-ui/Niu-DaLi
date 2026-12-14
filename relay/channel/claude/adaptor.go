@@ -40,6 +40,9 @@ func (a *Adaptor) ConvertGeminiRequest(c *gin.Context, info *relaycommon.RelayIn
 }
 
 func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ClaudeRequest) (any, error) {
+	if info.HasChannelMeta() {
+		info.AutoClaudeBinding = false
+	}
 	// The client's own settings are checked, before the gateway clears or
 	// overrides any. A model name with a reasoning modifier is not an official
 	// one, and the modifier replaces the client's thinking.
@@ -66,7 +69,8 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 	if strings.HasPrefix(request.Model, "claude-") {
 		// System blocks and tool IDs are part of the signed prefix. Do not
 		// silently normalize them when the caller asks for binding checks.
-		if info.GetChannelID() != aggregatedClaudeChannelID || !usesThinkingBinding(c, request) {
+		boundReplay := info.AutoClaudeBinding && len(request.Messages) > 1
+		if info.GetChannelID() != aggregatedClaudeChannelID || (!usesThinkingBinding(c, request) && !boundReplay) {
 			repairClaudeSystem(c, request)
 			repairClaudeToolUseIDs(request)
 		}
@@ -187,6 +191,14 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *rel
 	}
 	req.Set("anthropic-version", anthropicVersion)
 	CommonClaudeHeadersOperation(c, req, info)
+	if info.GetChannelID() == aggregatedClaudeChannelID && info.AutoClaudeBinding &&
+		len(info.RequestPluginSteps) == 0 && len(info.RequestPluginHeaders) == 0 &&
+		len(relaycommon.GetEffectiveHeaderOverride(info)) == 0 &&
+		!bindingHeader(&http.Request{Header: *req}) {
+		values := append(req.Values("anthropic-beta"), thinkingBindingBeta)
+		req.Set("anthropic-beta", strings.Join(values, ","))
+		common.SetContextKey(c, constant.ContextKeyClaudeBindingAction, "enable_beta")
+	}
 	return nil
 }
 

@@ -74,6 +74,8 @@ type ChannelMeta struct {
 	UpstreamModelName    string
 	IsModelMapped        bool
 	SupportStreamOptions bool // 是否支持流式选项
+	// Per-attempt decision only. Never persist this as a channel setting.
+	AutoClaudeBinding bool `json:"-"`
 }
 
 type TokenCountMeta struct {
