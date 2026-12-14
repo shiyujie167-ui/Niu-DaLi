@@ -428,14 +428,48 @@ func AppendUsedChannel(c *gin.Context, channelID int) {
 	c.Set("use_channel", append(c.GetStringSlice("use_channel"), fmt.Sprintf("%d", channelID)))
 }
 
+// Hosted web tools on this channel must stay with the same upstream, even
+// when a search target is configured or the provider returns a retryable error.
+const bedrockOnlyChannelID = 130
+
+func isHostedWebTool(toolType string) bool {
+	return strings.HasPrefix(toolType, "web_search") || strings.HasPrefix(toolType, "web_fetch")
+}
+
+// bedrockWebToolsPinned checks only failed attempts on the protected channel.
+// Read the tool declarations, not the prompt or the names of client-side
+// functions. If the body is unavailable, don't risk a cross-channel retry.
+func bedrockWebToolsPinned(c *gin.Context) bool {
+	if common.GetContextKeyInt(c, constant.ContextKeyChannelId) != bedrockOnlyChannelID {
+		return false
+	}
+	if c.Request == nil {
+		return true
+	}
+	storage, err := common.GetBodyStorage(c)
+	if err != nil {
+		return true
+	}
+	fields, err := common.ReadBodyJSONFields(storage, "web_search_options", "tools")
+	if err != nil || fields[0].IsObject() {
+		return true
+	}
+	for _, tool := range fields[1].Array() {
+		if isHostedWebTool(tool.Get("type").String()) {
+			return true
+		}
+	}
+	return false
+}
+
 // WebSearchChannel returns the channel that sends a request using web search or
-// web fetch. A channel whose upstream cannot search, such as Bedrock, names
-// another channel in web_search_channel_id. The request then goes there
+// web fetch. Except for the Bedrock-only channel, an upstream that cannot
+// search can name another channel in web_search_channel_id. The request goes there
 // with that channel's own settings, and the user's group and price stay the
 // same. Other requests, and a target that is disabled or lacks the model, stay
 // on the selected channel.
 func WebSearchChannel(c *gin.Context, channel *model.Channel, modelName string) *model.Channel {
-	if channel == nil {
+	if channel == nil || channel.Id == bedrockOnlyChannelID {
 		return channel
 	}
 	targetID := channel.GetOtherSettings().WebSearchChannelID
@@ -454,8 +488,7 @@ func WebSearchChannel(c *gin.Context, channel *model.Channel, modelName string) 
 	// Responses API web_search, and chat completions asks with web_search_options.
 	searches := gjson.GetBytes(body, "web_search_options").Exists()
 	for _, tool := range gjson.GetBytes(body, "tools").Array() {
-		toolType := tool.Get("type").String()
-		if strings.HasPrefix(toolType, "web_search") || strings.HasPrefix(toolType, "web_fetch") {
+		if isHostedWebTool(tool.Get("type").String()) {
 			searches = true
 			break
 		}

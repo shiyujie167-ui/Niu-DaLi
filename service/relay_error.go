@@ -29,7 +29,7 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 		}
 		return PolicyDecision{Action: "stop", Reason: "strict_session", Source: source}
 	}
-	if GetChannelConstraints(c).SuppressesRetry() {
+	if GetChannelConstraints(c).SuppressesRetry() || bedrockWebToolsPinned(c) {
 		return PolicyDecision{Action: "stop", Reason: "pinned_channel", Source: "channel_constraint"}
 	}
 	if common.GetContextKeyBool(c, constant.ContextKeyStreamStarted) {
