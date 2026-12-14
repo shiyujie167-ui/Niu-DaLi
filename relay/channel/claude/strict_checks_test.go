@@ -20,9 +20,11 @@ import (
 
 // strictRequest is one request to a channel with strict checks.
 type strictRequest struct {
-	settings dto.ChannelOtherSettings
-	model    string
-	headers  map[string]string
+	settings  dto.ChannelOtherSettings
+	channelID int
+	userID    int
+	model     string
+	headers   map[string]string
 	// body holds the fields after "model".
 	body string
 	// reply is the upstream's reply, JSON or an event stream. Empty leaves
@@ -43,12 +45,12 @@ func (r strictRequest) send(t *testing.T) string {
 	request, err := common.DeepCopy(&client)
 	require.NoError(t, err)
 	info := &relaycommon.RelayInfo{
-		UserId:          1,
+		UserId:          max(1, r.userID),
 		OriginModelName: r.model,
 		Request:         &client,
 		RelayFormat:     types.RelayFormatClaude,
 		IsStream:        strings.HasPrefix(r.reply, "event:"),
-		ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: r.model, ChannelOtherSettings: r.settings},
+		ChannelMeta:     &relaycommon.ChannelMeta{ChannelId: r.channelID, UpstreamModelName: r.model, ChannelOtherSettings: r.settings},
 	}
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
@@ -232,13 +234,52 @@ func TestClaudeSignatureCheck(t *testing.T) {
 			}
 			reply = events.String()
 		}
-		require.Empty(t, strictRequest{settings: checked, model: model, body: `"messages":[{"role":"user","content":"2+2?"}]`, reply: reply}.send(t))
+		require.Empty(t, strictRequest{channelID: 177, settings: checked, model: model, body: `"messages":[{"role":"user","content":"2+2?"}]`, reply: reply}.send(t))
 	}
 	replay := func(t *testing.T, settings dto.ChannelOtherSettings, model, text, signature string) string {
 		return strictRequest{settings: settings, model: model, body: fmt.Sprintf(`"messages":[{"role":"user","content":"2+2?"},{"role":"assistant","content":[{"type":"thinking","thinking":%q,"signature":%q},{"type":"text","text":"4"}]},{"role":"user","content":"And 3+3?"}]`, text, signature)}.send(t)
 	}
 
 	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("prefix binding on channel 177 stream=%t", stream), func(t *testing.T) {
+			signed := signature(t)
+			issue(t, stream, "Two and two.", signed)
+			const beta = "other-beta, thinking-binding-controls-2026-08-01"
+			const binding = `"thinking":{"type":"adaptive","block_binding":{"prefix_mismatch_behavior":"error"}},`
+			replayBody := fmt.Sprintf(`"messages":[{"role":"user","content":"2+2?"},{"role":"assistant","content":[{"type":"thinking","thinking":"Two and two.","signature":%q}]},{"role":"user","content":"new suffix"}]`, signed)
+			changed := strings.Replace(replayBody, "2+2?", "3+2?", 1)
+			send := func(id int, header, body string) string {
+				return strictRequest{settings: checked, channelID: id, model: model, headers: map[string]string{"anthropic-beta": header}, body: body}.send(t)
+			}
+			assert.Empty(t, send(177, beta, binding+replayBody))
+			cached := strings.Replace(replayBody, `"2+2?"`, `[{"type":"text","text":"2+2?","cache_control":{"type":"ephemeral"}}]`, 1)
+			assert.Empty(t, send(177, beta, binding+cached))
+			const marker = `"system":[{"type":"text","text":"x-anthropic-billing-header: cch=2"}],`
+			assert.Empty(t, send(177, beta, binding+marker+replayBody))
+			assert.Contains(t, send(177, beta, binding+marker+changed), "prefix_binding_mismatch")
+			for _, prefix := range []string{changed, `"system":"changed",` + replayBody, `"tools":[{"name":"add","input_schema":{"type":"object"}}],` + replayBody} {
+				assert.Contains(t, send(177, beta, binding+prefix), "prefix_binding_mismatch")
+			}
+			assert.Empty(t, send(177, beta, strings.Replace(binding, "error", "drop_block", 1)+changed), "the provider handles an explicit drop")
+			assert.Empty(t, send(178, beta, binding+changed))
+			assert.Empty(t, send(177, "other-beta", changed))
+			assert.Empty(t, send(177, beta, binding+strings.Replace(changed, signed, strings.Repeat("z", 256), 1)), "no local signature record")
+			// A replayed provider response can carry the same signature for
+			// a different gateway user. Neither binding should replace the other.
+			other := strictRequest{settings: checked, channelID: 177, userID: 2, model: model,
+				body:  `"messages":[{"role":"user","content":"3+2?"}]`,
+				reply: fmt.Sprintf(`{"type":"message","content":[{"type":"thinking","signature":%q,"thinking":"Two and two."}],"stop_reason":"end_turn"}`, signed)}
+			require.Empty(t, other.send(t))
+			assert.Contains(t, send(177, beta, binding+changed), "prefix_binding_mismatch")
+			assert.Empty(t, send(177, beta, binding+replayBody))
+			other.reply = ""
+			other.headers = map[string]string{"anthropic-beta": beta}
+			other.body = binding + replayBody
+			assert.Contains(t, other.send(t), "prefix_binding_mismatch")
+			other.body = binding + changed
+			assert.Empty(t, other.send(t))
+		})
+
 		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
 			signed := signature(t)
 			issue(t, stream, "Two and two.", signed)

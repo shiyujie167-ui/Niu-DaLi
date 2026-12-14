@@ -119,6 +119,10 @@ func (a *Adaptor) fallBackToCustomComputerTool(c *gin.Context, info *relaycommon
 	if err != nil {
 		return nil, err
 	}
+	// Replacing a tool changes the prefix of every signed block.
+	if info.GetChannelID() == aggregatedClaudeChannelID && protectsThinkingPrefix(c, resp, body) {
+		return resp, nil
+	}
 	body, err = withCustomComputerTool(body)
 	if err != nil || body == nil {
 		return resp, nil

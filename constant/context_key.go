@@ -86,7 +86,7 @@ const (
 	// ContextKeyPublicAwsRequestId holds the AWS request ID of the last upstream response, when the channel shows it to clients.
 	ContextKeyPublicAwsRequestId ContextKey = "public_aws_request_id"
 
-	// ContextKeyAdminRejectReason stores an admin-only reject/block reason extracted from upstream responses.
+	// ContextKeyAdminRejectReason stores the current attempt's admin-only local or upstream rejection reason.
 	// It is not returned to end users, but can be persisted into consume/error logs for debugging.
 	ContextKeyAdminRejectReason ContextKey = "admin_reject_reason"
 

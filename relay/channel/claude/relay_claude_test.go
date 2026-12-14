@@ -193,6 +193,28 @@ func TestNonStreamClientGetsJSONFromStreamingUpstream(t *testing.T) {
 	constant.StreamingTimeout = 30
 	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
 
+	const change = `"input_transformations":[{"type":"thinking_dropped","path":"messages.1.content.0","reason":"prefix_binding_mismatch"}]`
+	for _, tc := range []struct{ name, first, last string }{
+		{"start report", change, `"input_transformations":[]`},
+		{"empty nested delta", change, `"input_transformations":[]`},
+		{"final report", `"input_transformations":[]`, change},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := "data: " + `{"type":"message_start","message":{"id":"test","type":"message","content":[]},` + tc.first + "}\n\n" +
+				"data: " + `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1},` + tc.last + "}\n\n" +
+				"data: {\"type\":\"message_stop\"}\n\n"
+			if tc.name == "empty nested delta" {
+				events = strings.Replace(events, `"delta":{`, `"delta":{"input_transformations":[],`, 1)
+			}
+			resp := &http.Response{Header: http.Header{}, Body: io.NopCloser(strings.NewReader(events))}
+			require.NoError(t, bufferClaudeStream(resp))
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			assert.Contains(t, string(body), change)
+		})
+	}
+
 	const start = `data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"cache_read_input_tokens":70,"cache_creation_input_tokens":30,"output_tokens":1,"service_tier":"standard"}}}
 
 data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}
@@ -713,25 +735,54 @@ func TestOpenAIChatRequestToClaudeMessages_ClaudeOpus48ThinkingUsesAdaptiveHighE
 
 func TestClaudeResponsePassesInputTransformationsThrough(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	const transformations = `"input_transformations":[{"type":"thinking_dropped","path":"messages.1.content.0","reason":"prefix_binding_mismatch"}]`
+	const fields = `"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5",` +
+		`"content":[{"type":"text","text":"hi"},{"type":"tool_use","id":"toolu_1","name":"get","input":{"metadata":{"id":9007199254740993}}}],` +
+		`"stop_reason":"tool_use",` + transformations + `,"usage":{"input_tokens":5,"output_tokens":1},"extra":false`
+	const metadata = `"metadata":{"route":"internal","project_id":"private"}`
+	const message = "{" + fields + "}"
+	const routed = "{" + metadata + "," + fields + `,"metad\u0061ta":{"log_id":"private"}}`
+	const refusal = `"content":[],"stop_reason":"refusal","stop_details":{"type":"refusal"},"usage":{"input_tokens":0,"output_tokens":0}`
+	const failure = `{"detail":"overloaded",` + metadata + "}"
+	const errorObject = `{"error":{"message":"overloaded"},` + metadata + "}"
+
+	for _, tc := range []struct {
+		name      string
+		channelID int
+		status    int
+		body      string
+		want      string
+	}{
+		{"no routing metadata", 177, http.StatusOK, message, message},
+		{"only top-level metadata removed", 177, http.StatusOK, routed, message},
+		{"refusal without type", 177, http.StatusOK, "{" + metadata + "," + refusal + "}", "{" + refusal + "}"},
+		{"other channel", 178, http.StatusOK, routed, routed},
+		{"HTTP failure", 177, http.StatusServiceUnavailable, failure, failure},
+		{"error without type", 177, http.StatusOK, errorObject, errorObject},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info := &relaycommon.RelayInfo{
+				RelayFormat: types.RelayFormatClaude,
+				ChannelMeta: &relaycommon.ChannelMeta{ChannelId: tc.channelID, UpstreamModelName: "claude-opus-5-5"},
+			}
+			require.Nil(t, HandleClaudeResponseData(c, info, &ClaudeResponseInfo{}, &http.Response{StatusCode: tc.status}, []byte(tc.body)))
+			assert.Equal(t, tc.status, w.Code)
+			assert.Equal(t, tc.want, w.Body.String())
+		})
+	}
+
 	info := &relaycommon.RelayInfo{
 		RelayFormat: types.RelayFormatClaude,
-		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-opus-5-5"},
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 177, UpstreamModelName: "claude-opus-5-5"},
 	}
-	transformations := `"input_transformations":[{"type":"thinking_dropped","path":"messages.1.content.0","reason":"prefix_binding_mismatch"}]`
-
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
-	body := `{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"hi"}],` +
-		`"stop_reason":"end_turn",` + transformations + `,"usage":{"input_tokens":5,"output_tokens":1}}`
-	require.Nil(t, HandleClaudeResponseData(c, info, &ClaudeResponseInfo{Usage: &dto.Usage{}}, nil, []byte(body)))
-	assert.Equal(t, body, w.Body.String())
-
-	w = httptest.NewRecorder()
-	c, _ = gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
-	event := `{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],` +
-		transformations + `,"usage":{"input_tokens":5,"output_tokens":1}}}`
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	event := `{"type":"message_start",` + metadata + `,"message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],` +
+		metadata + "," + transformations + `,"usage":{"input_tokens":5,"output_tokens":1}}}`
 	require.Nil(t, HandleStreamResponseData(c, info, &ClaudeResponseInfo{Usage: &dto.Usage{}}, event))
 	assert.Contains(t, w.Body.String(), "data: "+event+"\n")
 }
@@ -1011,6 +1062,10 @@ func TestClaudeSafetyRefusal(t *testing.T) {
 			info.ChannelId = 177
 			info.DisablePing = true
 			info.ChannelOtherSettings.ClaudeRefusalStopDetails = true
+			// A previous attempt in this request reached another provider.
+			c.Set(common.UpstreamRequestIdKey, "previous-attempt")
+			common.SetContextKey(c, constant.ContextKeyPublicAwsRequestId, "previous-aws-id")
+			common.SetContextKey(c, constant.ContextKeyUpstreamRequestOrigin, "https://previous.invalid")
 			body := newBody(t, `{"messages":[{"role":"user","content":"blocked-keyword"}]}`)
 			reply, err := adaptor.DoRequest(c, info, body)
 			require.NoError(t, err)
@@ -1020,6 +1075,12 @@ func TestClaudeSafetyRefusal(t *testing.T) {
 
 			_, apiErr := adaptor.DoResponse(c, resp, info)
 			require.Nil(t, apiErr)
+			assert.Equal(t, "claude_stop_reason=refusal; source=gateway_safety", common.GetContextKeyString(c, constant.ContextKeyAdminRejectReason))
+			assert.Empty(t, c.GetString(common.UpstreamRequestIdKey))
+			assert.Empty(t, common.GetContextKeyString(c, constant.ContextKeyPublicAwsRequestId))
+			assert.Empty(t, common.GetContextKeyString(c, constant.ContextKeyUpstreamRequestOrigin))
+			assert.Nil(t, info.ResponseModel, "a local reply is not an upstream model declaration")
+			assert.True(t, info.PerformanceBusinessRejection)
 			assert.Equal(t, http.StatusOK, w.Code)
 			assert.NotContains(t, w.Header(), safetyBlockHeader)
 			text := w.Body.String()
@@ -1028,12 +1089,88 @@ func TestClaudeSafetyRefusal(t *testing.T) {
 			assert.Contains(t, text, `"output_tokens":0`)
 			assert.NotContains(t, strings.ToLower(text), "gateway")
 			assert.NotContains(t, text, "gwblock")
+			assert.NotContains(t, text, "blocked-keyword")
 			if stream {
 				assert.Contains(t, text, "event: message_delta")
 				assert.Contains(t, text, "event: message_stop")
 			}
 		})
 	}
+
+	t.Run("channel 177 audits the selected HTTP response, not its headers or ID", func(t *testing.T) {
+		const payload = `{"id":"msg_refusal_fixture","type":"message","model":"test-model","role":"assistant","content":[],"stop_reason":"refusal","usage":{"input_tokens":0,"output_tokens":0}}`
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set(safetyBlockHeader, "1")
+			w.Header().Set("X-Amzn-Requestid", "test-request")
+			_, _ = io.WriteString(w, payload)
+		}))
+		t.Cleanup(server.Close)
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		info := newInfo("blocked-keyword", false)
+		info.ChannelId = 177
+		info.ChannelBaseUrl = server.URL
+		reply, err := adaptor.DoRequest(c, info, newBody(t, `{"messages":[{"role":"user","content":"hello"}]}`))
+		require.NoError(t, err)
+		_, apiErr := adaptor.DoResponse(c, reply.(*http.Response), info)
+		require.Nil(t, apiErr)
+		assert.Equal(t, "claude_stop_reason=refusal; source=upstream_http", common.GetContextKeyString(c, constant.ContextKeyAdminRejectReason))
+		assert.Equal(t, "test-request", c.GetString(common.UpstreamRequestIdKey))
+		require.NotNil(t, info.ResponseModel)
+		assert.Equal(t, "test-model", info.ResponseModel.ReturnedModel)
+		assert.JSONEq(t, payload, w.Body.String(), "audit data must not appear in the client response")
+	})
+
+	t.Run("channel 177 records a details-only stream from HTTP without rewriting the stop reason", func(t *testing.T) {
+		oldTimeout := constant.StreamingTimeout
+		constant.StreamingTimeout = 30
+		t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, `event: message_start
+data: {"type":"message_start","message":{"id":"fixture","model":"test-model","usage":{"input_tokens":1,"output_tokens":0}}}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":null,"stop_details":{"type":"refusal"}},"usage":{"output_tokens":0}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+`)
+		}))
+		t.Cleanup(server.Close)
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		info := newInfo("blocked-keyword", true)
+		info.ChannelId = 177
+		info.DisablePing = true
+		info.ChannelBaseUrl = server.URL
+		reply, err := adaptor.DoRequest(c, info, newBody(t, `{"messages":[{"role":"user","content":"hello"}]}`))
+		require.NoError(t, err)
+		_, apiErr := adaptor.DoResponse(c, reply.(*http.Response), info)
+		require.Nil(t, apiErr)
+		assert.Equal(t, "claude_stop_details.type=refusal; source=upstream_http", common.GetContextKeyString(c, constant.ContextKeyAdminRejectReason))
+		assert.Contains(t, w.Body.String(), `"stop_reason":null`)
+		assert.NotContains(t, w.Body.String(), "upstream_http")
+		assert.False(t, info.PerformanceBusinessRejection)
+	})
+
+	t.Run("untracked replacement cannot inherit a local origin", func(t *testing.T) {
+		c := newContext()
+		info := newInfo("blocked-keyword", false)
+		info.ChannelId = 177
+		local, err := adaptor.DoRequest(c, info, newBody(t, `{"messages":[{"role":"user","content":"blocked-keyword"}]}`))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = local.(*http.Response).Body.Close() })
+		reply := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(
+			`{"type":"message","content":[],"stop_details":{"type":"refusal"}}`))}
+		_, apiErr := adaptor.DoResponse(c, reply, info)
+		require.Nil(t, apiErr)
+		assert.Equal(t, "claude_stop_details.type=refusal; source=unknown", common.GetContextKeyString(c, constant.ContextKeyAdminRejectReason))
+	})
 
 	t.Run("lets a request with no matching keyword through", func(t *testing.T) {
 		info := newInfo("ransomware", false)

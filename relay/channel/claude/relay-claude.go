@@ -29,13 +29,39 @@ func stopReasonClaude2OpenAI(reason string) string {
 	return relayconvert.StopReasonClaudeToOpenAI(reason)
 }
 
-func maybeMarkClaudeRefusal(c *gin.Context, info *relaycommon.RelayInfo, stopReason string) {
+// Inspect the refusal signal before any optional stop_details completion.
+// Details-only refusals are audit evidence, not a change to performance accounting.
+func maybeMarkClaudeRefusal(c *gin.Context, info *relaycommon.RelayInfo, stopReason, detailsType, source string) {
 	if c == nil {
 		return
 	}
+	reason := "claude_stop_reason=refusal"
 	if strings.EqualFold(stopReason, "refusal") {
 		info.PerformanceBusinessRejection = true
-		common.SetContextKey(c, constant.ContextKeyAdminRejectReason, "claude_stop_reason=refusal")
+	} else if source != "" && detailsType == "refusal" {
+		reason = "claude_stop_details.type=refusal"
+	} else {
+		return
+	}
+	if source != "" {
+		reason += "; source=" + source
+	}
+	common.SetContextKey(c, constant.ContextKeyAdminRejectReason, reason)
+}
+
+func observeClaudeStreamStop(c *gin.Context, info *relaycommon.RelayInfo, response *dto.ClaudeResponse, data, source string) {
+	if response.StopReason != "" {
+		maybeMarkClaudeRefusal(c, info, response.StopReason, "", source)
+	}
+	var reason, detailsType string
+	if response.Delta != nil && response.Delta.StopReason != nil {
+		reason = *response.Delta.StopReason
+	}
+	if source != "" && response.Type == "message_delta" {
+		detailsType = gjson.Get(data, "delta.stop_details.type").String()
+	}
+	if reason != "" || detailsType != "" {
+		maybeMarkClaudeRefusal(c, info, reason, detailsType, source)
 	}
 }
 
@@ -114,6 +140,10 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 }
 
 func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string) *types.NewAPIError {
+	return handleStreamResponseData(c, info, claudeInfo, data, "")
+}
+
+func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data, source string) *types.NewAPIError {
 	var claudeResponse dto.ClaudeResponse
 	err := common.UnmarshalJsonStr(data, &claudeResponse)
 	if err != nil {
@@ -123,15 +153,10 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
-	if claudeResponse.Type == "message_start" && claudeResponse.Message != nil {
+	if source != gatewaySafetySource && claudeResponse.Type == "message_start" && claudeResponse.Message != nil {
 		info.ObserveResponseModel(claudeResponse.Message.Model)
 	}
-	if claudeResponse.StopReason != "" {
-		maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason)
-	}
-	if claudeResponse.Delta != nil && claudeResponse.Delta.StopReason != nil {
-		maybeMarkClaudeRefusal(c, info, *claudeResponse.Delta.StopReason)
-	}
+	observeClaudeStreamStop(c, info, &claudeResponse, data, source)
 	if claudeResponse.Type == "message_stop" {
 		info.StreamStatus.MarkCompleted()
 	}
@@ -411,6 +436,7 @@ func fillKimiMessagesCacheBreakdown(data, usagePath string, cache5m, cache1h uin
 }
 
 func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*dto.Usage, *types.NewAPIError) {
+	source := claudeReplySource(c, info, resp)
 	claudeInfo := &ClaudeResponseInfo{
 		ResponseId:   helper.GetResponseID(c),
 		Created:      common.GetTimestamp(),
@@ -424,7 +450,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	// The upstream's model name replaces info.UpstreamModelName during the stream.
 	var thinking *thinkingRecorder
 	if info.ChannelOtherSettings.ClaudeSignatureCheck {
-		thinking = &thinkingRecorder{model: info.UpstreamModelName, blocks: make(map[int64]*bufferedContentBlock)}
+		thinking = &thinkingRecorder{model: info.UpstreamModelName, info: info, blocks: make(map[int64]*bufferedContentBlock)}
 	}
 	var err *types.NewAPIError
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
@@ -445,7 +471,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 				data = fillKimiMessagesCacheBreakdown(data, "usage", cache5m, cache1h)
 			}
 		}
-		err = HandleStreamResponseData(c, info, claudeInfo, data)
+		err = handleStreamResponseData(c, info, claudeInfo, data, source)
 		if err != nil {
 			sr.Stop(err)
 			return
@@ -467,6 +493,30 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	return claudeInfo.Usage, nil
 }
 
+// The aggregator adds private routing IDs to the message envelope. Copy raw
+// members so duplicate metadata keys are all removed without re-encoding tool
+// inputs, large numbers or fields unknown to the Claude DTO.
+func stripClaudeMessageMetadata(data string) string {
+	if !gjson.Get(data, "metadata").Exists() {
+		return data
+	}
+	var body strings.Builder
+	body.Grow(len(data))
+	body.WriteByte('{')
+	gjson.Parse(data).ForEach(func(key, value gjson.Result) bool {
+		if key.Str == "metadata" {
+			return true
+		}
+		if body.Len() > 1 {
+			body.WriteByte(',')
+		}
+		body.WriteString(data[key.Index : value.Index+len(value.Raw)])
+		return true
+	})
+	body.WriteByte('}')
+	return body.String()
+}
+
 func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, httpResp *http.Response, data []byte) *types.NewAPIError {
 	var claudeResponse dto.ClaudeResponse
 	err := common.Unmarshal(data, &claudeResponse)
@@ -476,8 +526,15 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
-	info.ObserveResponseModel(claudeResponse.Model)
-	maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason)
+	source := claudeReplySource(c, info, httpResp)
+	if source != gatewaySafetySource {
+		info.ObserveResponseModel(claudeResponse.Model)
+	}
+	var detailsType string
+	if source != "" {
+		detailsType = gjson.GetBytes(data, "stop_details.type").String()
+	}
+	maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason, detailsType, source)
 	if claudeInfo.Usage == nil {
 		claudeInfo.Usage = &dto.Usage{}
 	}
@@ -522,7 +579,12 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			return types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
 	case types.RelayFormatClaude:
-		responseData = []byte(fillClaudeRefusalStopDetails(info, string(data), "stop_reason", "stop_details"))
+		body := fillClaudeRefusalStopDetails(info, string(data), "stop_reason", "stop_details")
+		if info.GetChannelID() == aggregatedClaudeChannelID && !info.IsStream && (httpResp == nil || httpResp.StatusCode == http.StatusOK) &&
+			claudeResponse.Error == nil && (claudeResponse.Type == "message" || claudeResponse.Type == "") {
+			body = stripClaudeMessageMetadata(body)
+		}
+		responseData = []byte(body)
 	case types.RelayFormatGemini:
 		{
 			convertResult, convertErr := service.ConvertResponse(c, info, types.RelayFormatGemini, &claudeResponse)
@@ -540,11 +602,15 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 	}
 
+	var binding *thinkingBinding
 	for i := range claudeResponse.Content {
 		block := &claudeResponse.Content[i]
 		countClaudeContentBlockTools(info, block)
 		if block.Type == "thinking" && info.ChannelOtherSettings.ClaudeSignatureCheck {
-			recordIssuedThinking(c, info.UpstreamModelName, block.Signature, lo.FromPtr(block.Thinking))
+			if binding == nil {
+				binding = issuedPrefix(info)
+			}
+			recordIssuedThinking(c, info.UpstreamModelName, block.Signature, lo.FromPtr(block.Thinking), binding)
 		}
 	}
 	if claudeResponse.Usage != nil {
