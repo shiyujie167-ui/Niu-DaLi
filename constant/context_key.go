@@ -86,6 +86,10 @@ const (
 	// ContextKeyPublicAwsRequestId holds the AWS request ID of the last upstream response, when the channel shows it to clients.
 	ContextKeyPublicAwsRequestId ContextKey = "public_aws_request_id"
 
+	// ContextKeyClaudeBindingAction records the gateway's own decision, not an upstream transformation report.
+	ContextKeyClaudeBindingAction ContextKey = "claude_binding_action"
+	ClaudeBindingHeader                      = "X-New-Api-Thinking-Binding"
+
 	// ContextKeyAdminRejectReason stores the current attempt's admin-only local or upstream rejection reason.
 	// It is not returned to end users, but can be persisted into consume/error logs for debugging.
 	ContextKeyAdminRejectReason ContextKey = "admin_reject_reason"

@@ -380,6 +380,135 @@ func TestSetupRequestHeaderForwardsEveryAnthropicBetaValue(t *testing.T) {
 	assert.Equal(t, []string{"fast-mode-2026-02-01,thinking-binding-controls-2026-08-01"}, header.Values("anthropic-beta"))
 }
 
+func TestClaude177IssuesBindingCompatibleHistory(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const model = "claude-opus-5-5"
+	const beta = "thinking-binding-controls-2026-08-01"
+	const adaptive = `{"type":"adaptive"}`
+	const prefix = `{"role":"user","content":"first"}`
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			signature := strings.Repeat(common.GenerateHMAC(t.Name()), 5)
+			block := fmt.Sprintf(`{"type":"thinking","thinking":"","signature":%q}`, signature)
+			history := prefix + `,{"role":"assistant","content":[` + block + `,{"type":"text","text":"hello"}]},{"role":"user","content":"next"}`
+			const other = "another-beta"
+			makeTurn := func(id, user int, messages, thinking, header string) (*gin.Context, *relaycommon.RelayInfo, *dto.ClaudeRequest) {
+				t.Helper()
+				var original dto.ClaudeRequest
+				require.NoError(t, common.UnmarshalJsonStr(fmt.Sprintf(`{"model":%q,"thinking":%s,"max_tokens":128,"messages":[%s],"stream":%t}`, model, thinking, messages, stream), &original))
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				c.Request.Header.Set("anthropic-beta", header)
+				info := &relaycommon.RelayInfo{
+					UserId: user, OriginModelName: model, Request: &original, RelayFormat: types.RelayFormatClaude, IsStream: stream, DisablePing: true,
+					ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeAnthropic, ChannelId: id, UpstreamModelName: model, ChannelOtherSettings: dto.ChannelOtherSettings{ClaudeSignatureCheck: true}},
+				}
+				copy, err := common.DeepCopy(&original)
+				require.NoError(t, err)
+				return c, info, copy
+			}
+			a := &Adaptor{}
+			c, info, req := makeTurn(177, 1, prefix, adaptive, other)
+			require.NoError(t, common.UnmarshalJsonStr(`{"operations":[{"mode":"set","path":"stream","value":true,"conditions":[{"path":"thinking.type","mode":"regex","value":"."}]}]}`, &info.ParamOverride))
+			require.NoError(t, helper.ModelMappedHelper(c, info, req))
+			require.NoError(t, helper.ApplyReasoningModelSuffix(c, info, req))
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, other+","+beta, r.Header.Get("anthropic-beta"))
+				if stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprint(w, "data: "+`{"type":"message_start","message":{"model":"claude-opus-5-5","content":[],"usage":{"input_tokens":3,"output_tokens":0}}}`+"\n\n")
+					fmt.Fprint(w, "data: "+`{"type":"content_block_start","index":0,"content_block":`+block+"}\n\n")
+					fmt.Fprint(w, "data: "+`{"type":"content_block_stop","index":0}`+"\n\ndata: "+`{"type":"message_stop"}`+"\n\n")
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"type":"message","model":"claude-opus-5-5","content":[`+block+`],"usage":{"input_tokens":3,"output_tokens":1}}`)
+			}))
+			t.Cleanup(server.Close)
+			info.ChannelBaseUrl = server.URL
+			out, err := a.ConvertClaudeRequest(c, info, req)
+			require.NoError(t, err)
+			raw, err := common.Marshal(out)
+			require.NoError(t, err)
+			reply, err := a.DoRequest(c, info, strings.NewReader(string(raw)))
+			require.NoError(t, err)
+			_, apiErr := a.DoResponse(c, reply.(*http.Response), info)
+			require.Nil(t, apiErr)
+			assert.Equal(t, other, c.GetHeader("anthropic-beta"))
+			assert.Equal(t, "enable_beta", common.GetContextKeyString(c, constant.ContextKeyClaudeBindingAction))
+
+			const drop = `{"type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}}`
+			changed := strings.Replace(history, "first", "changed", 1)
+			for _, tc := range []struct {
+				name                                               string
+				id, user                                           int
+				messages, thinking, header, wantHeader, wantAction string
+			}{
+				{"same history", 177, 1, history, adaptive, other, other + "," + beta, "enable_beta"},
+				{"explicit beta", 177, 1, history, adaptive, beta, beta, ""},
+				{"drop delegated", 177, 1, changed, drop, beta, beta, ""},
+				{"other channel", 178, 1, prefix, adaptive, other, other, ""},
+				{"existing unsigned conversation", 177, 1, prefix + `,{"role":"assistant","content":"hello"},{"role":"user","content":"next"}`, adaptive, other, other, ""},
+				{"short signature", 177, 1, strings.Replace(history, signature, "short", 1), adaptive, other, other, ""},
+				{"redacted history", 177, 1, strings.Replace(history, block, `{"type":"redacted_thinking","data":"opaque"}`, 1), adaptive, other, other, ""},
+				{"other user", 177, 2, history, adaptive, other, other, ""},
+				{"unknown signature", 177, 1, strings.Replace(history, signature, strings.Repeat("U", 300), 1), adaptive, other, other, ""},
+				{"client control without beta", 177, 1, history, drop, other, other, ""},
+				{"plain request", 177, 1, prefix, "null", other, other, ""},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					ctx, turn, input := makeTurn(tc.id, tc.user, tc.messages, tc.thinking, tc.header)
+					out, err := a.ConvertClaudeRequest(ctx, turn, input)
+					require.NoError(t, err)
+					assert.Equal(t, turn.Request.(*dto.ClaudeRequest).Messages, out.(*dto.ClaudeRequest).Messages)
+					assert.Equal(t, turn.Request.(*dto.ClaudeRequest).Thinking, out.(*dto.ClaudeRequest).Thinking)
+					h := http.Header{}
+					require.NoError(t, a.SetupRequestHeader(ctx, &h, turn))
+					assert.Equal(t, tc.wantHeader, h.Get("anthropic-beta"))
+					assert.Equal(t, tc.header, ctx.GetHeader("anthropic-beta"))
+					assert.Equal(t, tc.wantAction, common.GetContextKeyString(ctx, constant.ContextKeyClaudeBindingAction))
+				})
+			}
+			ctx, turn, input := makeTurn(177, 1, changed, adaptive, other)
+			_, err = a.ConvertClaudeRequest(ctx, turn, input)
+			require.ErrorContains(t, err, "gateway_prefix_binding_mismatch")
+			assert.Equal(t, "reject", common.GetContextKeyString(ctx, constant.ContextKeyClaudeBindingAction))
+			for _, mode := range []string{"deferred tool", "prefix override", "model modifier", "pass through", "repair"} {
+				t.Run(mode, func(t *testing.T) {
+					ctx, turn, _ := makeTurn(177, 1, prefix, adaptive, other)
+					original := turn.Request.(*dto.ClaudeRequest)
+					switch mode {
+					case "deferred tool":
+						original.Tools = []any{map[string]any{"name": "a", "defer_loading": true}}
+					case "prefix override":
+						turn.ParamOverride = map[string]any{"messages": []any{}}
+					case "model modifier":
+						turn.OriginModelName = model + "-high"
+						turn.UpstreamModelName = turn.OriginModelName
+						original.Model = turn.OriginModelName
+					case "pass through":
+						turn.ChannelSetting.PassThroughBodyEnabled = true
+					case "repair":
+						turn.ChannelOtherSettings.ClaudeSignatureRepair = true
+					}
+					input, err := common.DeepCopy(original)
+					require.NoError(t, err)
+					require.NoError(t, helper.ModelMappedHelper(ctx, turn, input))
+					require.NoError(t, helper.ApplyReasoningModelSuffix(ctx, turn, input))
+					_, err = a.ConvertClaudeRequest(ctx, turn, input)
+					require.NoError(t, err)
+					h := http.Header{}
+					require.NoError(t, a.SetupRequestHeader(ctx, &h, turn))
+					assert.Equal(t, other, h.Get("anthropic-beta"))
+				})
+			}
+		})
+	}
+}
+
 func TestClaudeBindingPreservesSignedHistoryOnWire(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const model = "claude-opus-5-5"

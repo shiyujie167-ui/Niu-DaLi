@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/pkg/cachex"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -94,22 +95,31 @@ func signatureRejection(c *gin.Context, info *relaycommon.RelayInfo, request *dt
 	}
 	var replayed []replayedBlock
 	var keys []string
-	// Only enforce the caller's explicit error policy here. The provider
-	// handles its model-specific default, drop_block and unknown signatures.
+	// The provider still owns explicitly requested drop_block and the
+	// client's beta default. Keep the route's pre-existing strict behavior
+	// when *we* supply the beta, not when the client has chosen a policy.
 	var scope string
-	if c != nil && bindingHeader(c.Request) && request.Thinking != nil &&
-		gjson.GetBytes(request.Thinking.BlockBinding, "prefix_mismatch_behavior").String() == "error" {
+	auto := canStartBinding(c, info, request)
+	explicitError := c != nil && bindingHeader(c.Request) && request.Thinking != nil &&
+		gjson.GetBytes(request.Thinking.BlockBinding, "prefix_mismatch_behavior").String() == "error"
+	if auto || explicitError {
 		scope = bindingScope(info)
 	}
 	for i, message := range request.Messages {
 		blocks, _ := message.Content.([]any)
 		for j, item := range blocks {
 			block, _ := item.(map[string]any)
+			if block["type"] == "redacted_thinking" || block["type"] == "compaction" {
+				auto = false
+			}
 			if block["type"] != "thinking" {
 				continue
 			}
 			signature, _ := block["signature"].(string)
 			text, _ := block["thinking"].(string)
+			if message.Role != "assistant" || len(signature) < minCheckedSignature {
+				auto = false
+			}
 			if ends := signatureEnds(signature); ends != nil {
 				replayed = append(replayed, replayedBlock{i, j, signature, text, ends})
 				keys = append(keys, ends...)
@@ -125,9 +135,27 @@ func signatureRejection(c *gin.Context, info *relaycommon.RelayInfo, request *dt
 		logger.LogWarn(c, common.LogText("failed to read issued Claude thinking blocks: %v", err))
 		return ""
 	}
+	// Do not mix routes for legacy, mixed or foreign signatures. A match
+	// on only the start or end of a signature is never sufficient.
+	if auto && len(replayed) == 0 {
+		// No signature to identify the route of an existing conversation.
+		auto = len(request.Messages) == 1 && request.Messages[0].Role == "user"
+	}
+	if auto {
+		for _, block := range replayed {
+			b := known[bindingKey(scope, block.signature)].Binding
+			if b == nil || b.Scope != scope || !b.Beta {
+				auto = false
+				break
+			}
+		}
+	}
 	var prefixes []string
-	if len(known) > 0 && scope != "" {
+	if len(known) > 0 && scope != "" && (auto || explicitError) {
 		prefixes = thinkingPrefixes(request)
+		if len(prefixes) == 0 {
+			auto = false
+		}
 	}
 	for _, block := range replayed {
 		sent := newIssuedThinking(model, block.signature, block.text)
@@ -155,6 +183,7 @@ func signatureRejection(c *gin.Context, info *relaycommon.RelayInfo, request *dt
 				reason = fmt.Sprintf("the block was made by %s and cannot be sent to %s.", issued.Model, model)
 			case len(prefixes) > block.message && issued.Binding != nil && issued.Binding.Scope == scope &&
 				issued.Binding.Prefix != prefixes[block.message]:
+				common.SetContextKey(c, constant.ContextKeyClaudeBindingAction, "reject")
 				return fmt.Sprintf("[gateway_prefix_binding_mismatch] at messages.%d.content.%d: the conversation prefix differs from the one recorded for this thinking block.", block.message, block.block)
 			default:
 				continue
@@ -163,6 +192,7 @@ func signatureRejection(c *gin.Context, info *relaycommon.RelayInfo, request *dt
 				block.message, block.message, block.block, reason)
 		}
 	}
+	info.AutoClaudeBinding = auto
 	return ""
 }
 
@@ -170,6 +200,7 @@ func signatureRejection(c *gin.Context, info *relaycommon.RelayInfo, request *dt
 type thinkingRecorder struct {
 	model   string
 	info    *relaycommon.RelayInfo
+	beta    bool
 	binding *thinkingBinding
 	blocks  map[int64]*bufferedContentBlock
 }
@@ -191,7 +222,7 @@ func (r *thinkingRecorder) observe(c *gin.Context, data string) {
 			delete(r.blocks, index)
 			start := gjson.Parse(block.start)
 			if r.binding == nil {
-				r.binding = issuedPrefix(r.info)
+				r.binding = issuedPrefix(r.info, r.beta)
 			}
 			recordIssuedThinking(c, r.model, start.Get("signature").String()+block.signature.String(), start.Get("thinking").String()+block.thinking.String(), r.binding)
 		}

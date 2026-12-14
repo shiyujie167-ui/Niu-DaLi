@@ -61,9 +61,26 @@ func (w *relayPrivacyWriter) redactErrors() bool { return !w.errorPassthrough() 
 func (w *relayPrivacyWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w *relayPrivacyWriter) prepare() {
-	if w.mode != "" {
+	if w.mode == "" {
+		w.prepareHeaders()
+	}
+	if w.ResponseWriter.Written() {
 		return
 	}
+	// JSON and partial SSE writes may have been buffered. Until headers
+	// commit, never trust a marker set before or after the initial filter.
+	for name := range w.Header() {
+		if strings.EqualFold(name, constant.ClaudeBindingHeader) {
+			delete(w.Header(), name)
+		}
+	}
+	switch action := common.GetContextKeyString(w.ctx, constant.ContextKeyClaudeBindingAction); action {
+	case "enable_beta", "reject":
+		w.Header().Set(constant.ClaudeBindingHeader, "gateway; action="+action)
+	}
+}
+
+func (w *relayPrivacyWriter) prepareHeaders() {
 	contentType := strings.ToLower(w.Header().Get("Content-Type"))
 	switch {
 	case w.Status() >= 400 && !strings.Contains(contentType, "json"):

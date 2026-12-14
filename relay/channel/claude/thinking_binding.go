@@ -8,14 +8,56 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
 
 const thinkingBindingBeta = "thinking-binding-controls-2026-08-01"
+
+// On this route an Opus 5.5 block issued without the binding beta is not
+// reliably readable with it. Request compatible signatures from the first
+// adaptive turn. Never change a client-supplied binding mode.
+func canStartBinding(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ClaudeRequest) bool {
+	if c == nil || c.Request == nil || info.GetChannelID() != aggregatedClaudeChannelID ||
+		info.ChannelType != constant.ChannelTypeAnthropic || info.RelayFormat != types.RelayFormatClaude ||
+		info.OriginModelName != "claude-opus-5-5" || info.UpstreamModelName != info.OriginModelName ||
+		info.IsModelMapped || info.ReasoningConversion != nil || request.Model != info.UpstreamModelName {
+		return false
+	}
+	if request.Thinking == nil || request.Thinking.Type != "adaptive" || usesThinkingBinding(c, request) ||
+		!info.ChannelOtherSettings.ClaudeSignatureCheck || info.ChannelSetting.PassThroughBodyEnabled ||
+		info.ChannelOtherSettings.ClaudeRequestRepair || info.ChannelOtherSettings.ClaudeSignatureRepair ||
+		model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.SystemPrompt != "" ||
+		len(info.HeadersOverride) != 0 || len(info.RequestPluginHeaders) != 0 || len(info.RequestPluginSteps) != 0 ||
+		len(request.ContextManagement) != 0 || len(request.McpServers) != 0 {
+		return false
+	}
+	// Only a stream flag override (used by this channel) leaves binding inputs intact.
+	if len(info.ParamOverride) != 0 {
+		ops, ok := info.ParamOverride["operations"].([]any)
+		if len(info.ParamOverride) != 1 || !ok {
+			return false
+		}
+		for _, op := range ops {
+			set, _ := op.(map[string]any)
+			if set["mode"] != "set" || set["path"] != "stream" {
+				return false
+			}
+		}
+	}
+	for _, item := range request.GetTools() {
+		if tool, ok := item.(map[string]any); ok && (tool["defer_loading"] == true ||
+			(info.ChannelOtherSettings.ClaudeComputerFallback && tool["type"] == computerToolType)) {
+			return false
+		}
+	}
+	return true
+}
 
 func bindingHeader(req *http.Request) bool {
 	if req == nil {
@@ -48,6 +90,8 @@ func protectsThinkingPrefix(c *gin.Context, resp *http.Response, body []byte) bo
 type thinkingBinding struct {
 	Scope  string `json:"scope"`
 	Prefix string `json:"prefix"`
+	// Absent on old records: do not switch unverified history to another route.
+	Beta bool `json:"beta,omitempty"`
 }
 
 func bindingScope(info *relaycommon.RelayInfo) string {
@@ -125,7 +169,7 @@ func thinkingPrefixes(request *dto.ClaudeRequest) []string {
 	return hashes
 }
 
-func issuedPrefix(info *relaycommon.RelayInfo) *thinkingBinding {
+func issuedPrefix(info *relaycommon.RelayInfo, beta bool) *thinkingBinding {
 	scope := bindingScope(info)
 	request, ok := info.Request.(*dto.ClaudeRequest)
 	if scope == "" || !ok || request == nil || len(request.Messages) == 0 {
@@ -135,5 +179,5 @@ func issuedPrefix(info *relaycommon.RelayInfo) *thinkingBinding {
 	if len(hashes) == 0 {
 		return nil
 	}
-	return &thinkingBinding{Scope: scope, Prefix: hashes[len(hashes)-1]}
+	return &thinkingBinding{Scope: scope, Prefix: hashes[len(hashes)-1], Beta: beta}
 }
