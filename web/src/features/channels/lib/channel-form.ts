@@ -359,7 +359,7 @@ export const channelFormSchema = z
     claude_beta_query: z.boolean().optional(), // Anthropic: beta query passthrough
     claude_request_repair: z.boolean().optional(), // Anthropic: fix a request rejected with a 400 and send it again
     claude_signature_repair: z.boolean().optional(), // Anthropic: drop the thinking of a request rejected for its signature and send it again
-    claude_official_params: z.boolean().optional(), // Anthropic: answer thinking and sampling the official API rejects with its 400
+    claude_official_params: z.boolean().optional(), // Anthropic: answer thinking, sampling and computer use screen sizes the official API rejects with its 400
     claude_upstream_rejections: z.boolean().optional(), // Anthropic: leave invalid requests to the upstream and show its AWS request ID with errors
     claude_required_fields: z.boolean().optional(), // Anthropic: reject requests that leave out required fields, keep a max_tokens of 0
     claude_client_version_check: z.boolean().optional(), // Anthropic: reject Claude Code releases too old for the model

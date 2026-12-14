@@ -2210,7 +2210,7 @@ export function ChannelMutateDrawer({
             <FormLabel>{t('Reject what the official API rejects')}</FormLabel>
             <FormDescription>
               {t(
-                'When a request sets thinking or sampling parameters that the official Claude API rejects for the model, such as a thinking budget on Claude Opus 5.5, answer with the same 400 instead of sending it upstream. For upstreams that accept these requests, so tools that compare a channel with the official API see the same behavior. When off, such requests are only logged. No effect with body passthrough.'
+                'When a request sets parameters that the official Claude API rejects, such as a thinking budget on Claude Opus 5.5 or a computer use screen width of 0, answer with the same 400 instead of sending it upstream. For upstreams that accept these requests, so tools that compare a channel with the official API see the same behavior. When off, such requests are only logged. No effect with body passthrough.'
               )}
             </FormDescription>
           </div>

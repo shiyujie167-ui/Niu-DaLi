@@ -116,14 +116,20 @@ func TestConvertClaudeRequestDropsSamplingTheProviderRemoved(t *testing.T) {
 }
 
 // TestConvertClaudeRequestRejectsWhatTheOfficialAPIRejects covers
-// claude_official_params: with it on, a request whose thinking or sampling the
-// model does not accept gets the Claude API's own 400 instead of reaching an
-// upstream that would take it. With it off, the request goes on as before.
+// claude_official_params: with it on, a request whose thinking, sampling or
+// computer use screen size the Claude API does not accept gets the API's own 400
+// instead of reaching an upstream that would take it. With it off, the request
+// goes on as before.
 func TestConvertClaudeRequestRejectsWhatTheOfficialAPIRejects(t *testing.T) {
 	budget := 512
 	low, one, topP, topK := 0.5, 1.0, 0.9, 10
 	withBudget := func(r *dto.ClaudeRequest) { r.Thinking = &dto.Thinking{Type: "enabled", BudgetTokens: &budget} }
 	disabled := func(r *dto.ClaudeRequest) { r.Thinking = &dto.Thinking{Type: "disabled"} }
+	computer := func(toolType, size string) func(*dto.ClaudeRequest) {
+		return func(r *dto.ClaudeRequest) {
+			r.Tools = json.RawMessage(`[{"name":"lookup","input_schema":{"type":"object"}},{"type":"` + toolType + `","name":"computer"` + size + `}]`)
+		}
+	}
 	cases := []struct {
 		name      string
 		model     string
@@ -144,6 +150,16 @@ func TestConvertClaudeRequestRejectsWhatTheOfficialAPIRejects(t *testing.T) {
 		{"default temperature on Opus 5.5", "claude-opus-5-5", func(r *dto.ClaudeRequest) { r.Temperature = &one }, false, ""},
 		{"budget on a model the gateway does not know", "glm-5", withBudget, false, ""},
 		{"budget under a reasoning modifier", "claude-opus-5-5", withBudget, true, ""},
+		{"negative screen width", "claude-fable-5", computer("computer_20251124", `,"display_width_px":-1,"display_height_px":768`), false, "tools.1.computer_20251124.display_width_px: Input should be a positive integer greater than 0"},
+		{"zero screen width", "claude-fable-5-1", computer("computer_20251124", `,"display_width_px":0,"display_height_px":768`), false, "tools.1.computer_20251124.display_width_px: Input should be a positive integer greater than 0"},
+		{"zero screen height on the older tool", "claude-haiku-4-5-20251001", computer("computer_20250124", `,"display_width_px":1024,"display_height_px":0`), false, "tools.1.computer_20250124.display_height_px: Input should be a positive integer greater than 0"},
+		{"fractional screen width", "claude-opus-4-8", computer("computer_20251124", `,"display_width_px":1024.0,"display_height_px":768`), false, "tools.1.computer_20251124.display_width_px: Input should be a positive integer greater than 0"},
+		{"screen width in a string", "claude-opus-4-8", computer("computer_20251124", `,"display_width_px":"1024","display_height_px":768`), false, "tools.1.computer_20251124.display_width_px: Input should be a positive integer greater than 0"},
+		{"no screen width", "claude-opus-4-8", computer("computer_20251124", `,"display_height_px":768`), false, "tools.1.computer_20251124.display_width_px: Field required"},
+		{"null screen height", "claude-opus-4-8", computer("computer_20251124", `,"display_width_px":1024,"display_height_px":null`), false, "tools.1.computer_20251124.display_height_px: Field required"},
+		{"smallest screen", "claude-fable-5", computer("computer_20251124", `,"display_width_px":1,"display_height_px":1`), false, ""},
+		{"computer toolset, which takes no screen size", "claude-opus-5-5", computer("computer_toolset_20260801", ""), false, ""},
+		{"zero screen width on a model the gateway does not know", "glm-5", computer("computer_20251124", `,"display_width_px":0,"display_height_px":768`), false, ""},
 	}
 	for _, tc := range cases {
 		for _, on := range []bool{true, false} {
