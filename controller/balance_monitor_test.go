@@ -92,66 +92,149 @@ func TestBalanceMonitorCheckAlert(t *testing.T) {
 	}
 }
 
+// TestBalanceMonitorLoginNewAPI 覆盖 New API 几代登录和生成访问令牌的接口：
+// rc.22 前用会话 Cookie；rc.22 起登录返回登录令牌；rc.34 起生成令牌要再验证密码；
+// rc.41 起改为按权限创建令牌，旧接口取消。
 func TestBalanceMonitorLoginNewAPI(t *testing.T) {
+	const (
+		legacyLogin  = `{"success":true,"message":"","data":{"id":42,"username":"ops"}}`
+		sessionLogin = `{"success":true,"message":"","data":{"access_token":"session-token","token_type":"Bearer","user":{"id":42,"username":"ops"}}}`
+		proofNeeded  = `{"success":false,"code":"SECURITY_PROOF_REQUIRED","message":"Additional verification required"}`
+		verified     = `{"success":true,"message":"","data":{"proof_token":"proof-1","method":"password","scope":"access_token.generate"}}`
+	)
 	tests := []struct {
-		name      string
-		login     string
-		wantToken string
-		wantUser  int
-		wantErr   string
+		name string
+		// login 是登录接口的响应；scoped 表示上游有按权限创建令牌的接口，
+		// verify 不为空表示生成令牌前要验证身份，值是验证接口的响应。
+		login      string
+		scoped     bool
+		verify     string
+		wantCalls  []string
+		wantVerify string
+		wantErr    string
 	}{
 		{
-			name:      "a signed-in account gets a newly generated access token",
-			login:     `{"success":true,"message":"","data":{"id":42,"username":"ops"}}`,
-			wantToken: "generated-token",
-			wantUser:  42,
+			name:      "a cookie session generates the access token",
+			login:     legacyLogin,
+			wantCalls: []string{"POST /api/user/login", "GET /api/user/token cookie"},
 		},
 		{
-			name:    "a wrong password reports the upstream's message",
-			login:   `{"success":false,"message":"用户名或密码错误，或用户已被封禁"}`,
-			wantErr: "上游登录失败：用户名或密码错误，或用户已被封禁",
+			name:      "a session token generates the access token on an upstream without scoped tokens",
+			login:     sessionLogin,
+			wantCalls: []string{"POST /api/user/login", "POST /api/user/access_tokens bearer", "GET /api/user/token bearer"},
 		},
 		{
-			name:    "an account with two-factor authentication is refused",
-			login:   `{"success":true,"message":"请输入两步验证码","data":{"require_2fa":true}}`,
-			wantErr: "两步验证",
+			name:       "the password is verified again when the upstream asks for it",
+			login:      sessionLogin,
+			verify:     verified,
+			wantCalls:  []string{"POST /api/user/login", "POST /api/user/access_tokens bearer", "GET /api/user/token bearer", "POST /api/verify bearer", "GET /api/user/token bearer proof-1"},
+			wantVerify: `{"method":"password","scope":"access_token.generate","password":"secret-pass"}`,
+		},
+		{
+			name:       "a scoped token that can only read the profile is created when supported",
+			login:      sessionLogin,
+			scoped:     true,
+			verify:     verified,
+			wantCalls:  []string{"POST /api/user/login", "POST /api/user/access_tokens bearer", "POST /api/verify bearer", "POST /api/user/access_tokens bearer proof-1"},
+			wantVerify: `{"method":"password","scope":"access_token.generate","password":"secret-pass","context":{"scopes":["profile:read"],"expires_at":0}}`,
+		},
+		{
+			name:       "a rejected verification reports the upstream's message",
+			login:      sessionLogin,
+			scoped:     true,
+			verify:     `{"success":false,"code":"VERIFICATION_FAILED","message":"Verification failed"}`,
+			wantCalls:  []string{"POST /api/user/login", "POST /api/user/access_tokens bearer", "POST /api/verify bearer"},
+			wantVerify: `{"method":"password","scope":"access_token.generate","password":"secret-pass","context":{"scopes":["profile:read"],"expires_at":0}}`,
+			wantErr:    "Verification failed",
+		},
+		{
+			name:      "a wrong password reports the upstream's message",
+			login:     `{"success":false,"message":"用户名或密码错误，或用户已被封禁"}`,
+			wantCalls: []string{"POST /api/user/login"},
+			wantErr:   "上游登录失败：用户名或密码错误，或用户已被封禁",
+		},
+		{
+			name:      "an account with two-factor authentication is refused",
+			login:     `{"success":true,"message":"请输入两步验证码","data":{"require_2fa":true}}`,
+			wantCalls: []string{"POST /api/user/login"},
+			wantErr:   "两步验证",
+		},
+		{
+			name:      "an account whose sign-in needs another verification is refused",
+			login:     `{"success":true,"message":"","data":{"require_verification":true,"flow_token":"flow-1","methods":[{"method":"passkey","available":true}]}}`,
+			wantCalls: []string{"POST /api/user/login"},
+			wantErr:   "两步验证",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var loginBody, tokenCookie, tokenUser string
+			var calls []string
+			var loginBody, verifyBody, createBody string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/api/user/login":
-					body, _ := io.ReadAll(r.Body)
+				body, _ := io.ReadAll(r.Body)
+				call := r.Method + " " + r.URL.Path
+				if r.Header.Get("Cookie") == "session=s1" {
+					call += " cookie"
+				}
+				if r.Header.Get("Authorization") == "Bearer session-token" {
+					call += " bearer"
+				}
+				proof := r.Header.Get("X-Security-Proof")
+				calls = append(calls, strings.TrimSpace(call+" "+proof))
+				if r.URL.Path != "/api/user/login" {
+					assert.Equal(t, "42", r.Header.Get("New-Api-User"))
+				}
+				needsProof := tt.verify != "" && proof != "proof-1"
+				switch {
+				case r.URL.Path == "/api/user/login":
 					loginBody = string(body)
 					http.SetCookie(w, &http.Cookie{Name: "session", Value: "s1", HttpOnly: true})
 					_, _ = io.WriteString(w, tt.login)
-				case "/api/user/token":
-					tokenCookie = r.Header.Get("Cookie")
-					tokenUser = r.Header.Get("New-Api-User")
+				case r.URL.Path == "/api/verify":
+					verifyBody = string(body)
+					_, _ = io.WriteString(w, tt.verify)
+				case r.URL.Path == "/api/user/access_tokens" && tt.scoped:
+					createBody = string(body)
+					if needsProof {
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = io.WriteString(w, proofNeeded)
+						return
+					}
+					_, _ = io.WriteString(w, `{"success":true,"message":"","data":{"token":"generated-token","item":{"id":5}}}`)
+				case r.URL.Path == "/api/user/token" && !tt.scoped:
+					if needsProof {
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = io.WriteString(w, proofNeeded)
+						return
+					}
 					_, _ = io.WriteString(w, `{"success":true,"message":"","data":"generated-token"}`)
 				default:
-					http.NotFound(w, r)
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = io.WriteString(w, `{"error":{"message":"Invalid URL","type":"invalid_request_error"}}`)
 				}
 			}))
 			t.Cleanup(server.Close)
 
 			token, userId, err := balanceMonitorLoginNewAPI(t.Context(), server.URL, "ops", "secret-pass")
 
+			assert.Equal(t, tt.wantCalls, calls)
 			assert.JSONEq(t, `{"username":"ops","password":"secret-pass"}`, loginBody)
+			if tt.wantVerify != "" {
+				assert.JSONEq(t, tt.wantVerify, verifyBody)
+			}
+			if tt.scoped {
+				assert.JSONEq(t, `{"name":"余额监控","scopes":["profile:read"],"expires_at":0}`, createBody)
+			}
 			if tt.wantErr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.wantErr)
 				assert.NotContains(t, err.Error(), "secret-pass")
-				assert.Empty(t, tokenUser, "no access token is generated after a failed sign-in")
+				assert.Empty(t, token)
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tt.wantToken, token)
-			assert.Equal(t, tt.wantUser, userId)
-			assert.Equal(t, "session=s1", tokenCookie)
-			assert.Equal(t, "42", tokenUser)
+			assert.Equal(t, "generated-token", token)
+			assert.Equal(t, 42, userId)
 		})
 	}
 }

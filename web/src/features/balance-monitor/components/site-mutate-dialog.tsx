@@ -379,7 +379,7 @@ export function SiteMutateDialog(props: {
               </Button>
               <p className='text-muted-foreground'>
                 {t(
-                  'The password is only used for this sign-in and is not saved. The upstream replaces the access token the account generated before.'
+                  'The password is only used to get the credential and is not saved. On older New API upstreams, the access token the account generated before stops working.'
                 )}
               </p>
             </div>

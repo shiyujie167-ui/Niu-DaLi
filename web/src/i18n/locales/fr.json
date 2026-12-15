@@ -37,7 +37,7 @@
     "Signing in...": "Connexion…",
     "Signing secret (optional)": "Secret de signature (facultatif)",
     "Test message sent to Feishu": "Message de test envoyé à Feishu",
-    "The password is only used for this sign-in and is not saved. The upstream replaces the access token the account generated before.": "Le mot de passe sert uniquement à cette connexion et n'est pas enregistré. L'amont remplace le jeton d'accès généré auparavant pour ce compte.",
+    "The password is only used to get the credential and is not saved. On older New API upstreams, the access token the account generated before stops working.": "Le mot de passe sert uniquement à obtenir l'identifiant et n'est pas enregistré. Sur les anciennes versions de New API, le jeton d'accès généré auparavant pour ce compte cesse de fonctionner.",
     "Turn off alert": "Désactiver l'alerte",
     "Upstream password": "Mot de passe amont",
     "Upstream username": "Nom d'utilisateur amont",

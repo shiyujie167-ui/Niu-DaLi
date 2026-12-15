@@ -37,7 +37,7 @@
     "Signing in...": "正在登录…",
     "Signing secret (optional)": "签名密钥（可选）",
     "Test message sent to Feishu": "测试消息已发到飞书",
-    "The password is only used for this sign-in and is not saved. The upstream replaces the access token the account generated before.": "密码只用于这一次登录，不会保存。上游会生成新的访问令牌，这个账号之前生成的访问令牌会失效。",
+    "The password is only used to get the credential and is not saved. On older New API upstreams, the access token the account generated before stops working.": "密码只用于这一次获取凭据，不会保存。如果上游是旧版 New API，这个账号之前生成的访问令牌会失效。",
     "Turn off alert": "关闭报警",
     "Upstream password": "上游密码",
     "Upstream username": "上游账号",
