@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -169,18 +170,17 @@ func balanceMonitorSend(ctx context.Context, site *model.BalanceMonitorSite, met
 	return &balanceMonitorHTTPResponse{Status: resp.StatusCode, Body: respBody, Headers: resp.Header}, nil
 }
 
+// errBalanceMonitorNoTokenEndpoint 表示上游没有所请求的生成访问令牌接口。
+var errBalanceMonitorNoTokenEndpoint = errors.New("上游生成访问令牌的接口无法识别")
+
 // balanceMonitorLoginNewAPI 用账号密码登录 New API / One API 上游，再让上游生成
-// 系统访问令牌，供之后的采样使用。密码只用于这一次登录，不保存，也不写进日志；
-// 登录得到的会话 Cookie 用完即丢。上游生成新令牌后，这个账号之前生成的系统访问
-// 令牌会失效。开启了两步验证或人机验证的账号无法这样登录。
+// 系统访问令牌，供之后的采样使用。密码只用于这一次获取，不保存，也不写进日志；
+// 登录得到的会话用完即丢。开启了两步验证、Passkey 或人机验证的账号无法这样登录。
+//
+// v1.0.0-rc.22 前的上游返回 data.id 和会话 Cookie，之后改为返回 data.user 和登录令牌。
+// v1.0.0-rc.41 起按权限创建令牌，这里只要查看个人资料（含余额）的权限，且永不过期；
+// 更早的上游每个账号只有一个令牌，生成新的之后，之前生成的会失效。
 func balanceMonitorLoginNewAPI(ctx context.Context, baseUrl, username, password string) (string, int, error) {
-	upstreamMessage := func(message string) string {
-		runes := []rune(strings.TrimSpace(message))
-		if len(runes) > 200 {
-			runes = runes[:200]
-		}
-		return string(runes)
-	}
 	credentials, err := common.Marshal(map[string]string{"username": username, "password": password})
 	if err != nil {
 		return "", 0, err
@@ -191,21 +191,34 @@ func balanceMonitorLoginNewAPI(ctx context.Context, baseUrl, username, password 
 		return "", 0, err
 	}
 	var login struct {
-		Success bool   `json:"success"`
-		Message string `json:"message"`
+		Success bool `json:"success"`
 		Data    struct {
-			Id         int  `json:"id"`
-			Require2FA bool `json:"require_2fa"`
+			Id                  int    `json:"id"`
+			Require2FA          bool   `json:"require_2fa"`
+			RequireVerification bool   `json:"require_verification"`
+			AccessToken         string `json:"access_token"`
+			User                struct {
+				Id int `json:"id"`
+			} `json:"user"`
 		} `json:"data"`
 	}
 	if err := common.Unmarshal(resp.Body, &login); err != nil {
 		return "", 0, fmt.Errorf("上游登录接口返回 HTTP %d，不是 New API / One API 的格式", resp.Status)
 	}
 	if !login.Success {
-		return "", 0, fmt.Errorf("上游登录失败：%s", upstreamMessage(login.Message))
+		return "", 0, fmt.Errorf("上游登录失败%s", balanceMonitorUpstreamMessage(resp.Body))
 	}
-	if login.Data.Require2FA {
-		return "", 0, errors.New("上游账号开启了两步验证，无法一键获取，请在上游生成访问令牌后粘贴")
+	if login.Data.Require2FA || login.Data.RequireVerification {
+		return "", 0, errors.New("上游账号开启了两步验证或 Passkey，无法一键获取，请在上游生成访问令牌后粘贴")
+	}
+	if login.Data.User.Id > 0 && login.Data.AccessToken != "" {
+		site.UserId, site.AccessToken = login.Data.User.Id, login.Data.AccessToken
+		grant := map[string]any{"scopes": []string{"profile:read"}, "expires_at": 0}
+		token, err := balanceMonitorGenerateNewAPIToken(ctx, site, password, http.MethodPost, "/api/user/access_tokens", grant)
+		if errors.Is(err, errBalanceMonitorNoTokenEndpoint) {
+			token, err = balanceMonitorGenerateNewAPIToken(ctx, site, password, http.MethodGet, "/api/user/token", nil)
+		}
+		return token, site.UserId, err
 	}
 	if login.Data.Id <= 0 {
 		return "", 0, errors.New("上游登录成功，但没有返回用户 ID")
@@ -218,23 +231,71 @@ func balanceMonitorLoginNewAPI(ctx context.Context, baseUrl, username, password 
 	for _, cookie := range cookies {
 		pairs = append(pairs, cookie.Name+"="+cookie.Value)
 	}
-	site.Cookie = strings.Join(pairs, "; ")
-	resp, err = balanceMonitorSend(ctx, site, http.MethodGet, "/api/user/token", nil, map[string]string{"New-Api-User": strconv.Itoa(login.Data.Id)})
+	site.UserId, site.Cookie = login.Data.Id, strings.Join(pairs, "; ")
+	token, err := balanceMonitorGenerateNewAPIToken(ctx, site, password, http.MethodGet, "/api/user/token", nil)
+	return token, site.UserId, err
+}
+
+// balanceMonitorGenerateNewAPIToken 让已登录的 New API 上游生成系统访问令牌。v1.0.0-rc.34 起
+// 上游会要求先验证身份，这时用登录的密码验证一次再重试。grant 是要授予的权限和过期时间，
+// 验证时也要带上同一份；旧接口没有权限可选，传 nil。
+func balanceMonitorGenerateNewAPIToken(ctx context.Context, site *model.BalanceMonitorSite, password, method, path string, grant map[string]any) (string, error) {
+	verification := map[string]any{"method": "password", "scope": "access_token.generate", "password": password}
+	var body []byte
+	if grant != nil {
+		verification["context"] = grant
+		creation := map[string]any{"name": "余额监控"}
+		maps.Copy(creation, grant)
+		encoded, err := common.Marshal(creation)
+		if err != nil {
+			return "", err
+		}
+		body = encoded
+	}
+	headers := map[string]string{"New-Api-User": strconv.Itoa(site.UserId)}
+	resp, err := balanceMonitorSend(ctx, site, method, path, body, headers)
 	if err != nil {
-		return "", 0, err
+		return "", err
 	}
-	var generated struct {
-		Success bool   `json:"success"`
-		Message string `json:"message"`
-		Data    string `json:"data"`
+	object, err := balanceMonitorDecode(resp.Body)
+	if err == nil && object["code"] == "SECURITY_PROOF_REQUIRED" {
+		encoded, err := common.Marshal(verification)
+		if err != nil {
+			return "", err
+		}
+		verified, err := balanceMonitorSend(ctx, site, http.MethodPost, "/api/verify", encoded, headers)
+		if err != nil {
+			return "", err
+		}
+		var result struct {
+			Data struct {
+				ProofToken string `json:"proof_token"`
+			} `json:"data"`
+		}
+		if common.Unmarshal(verified.Body, &result) != nil || result.Data.ProofToken == "" {
+			return "", fmt.Errorf("上游生成访问令牌前要验证身份，密码验证没有通过（HTTP %d%s）", verified.Status, balanceMonitorUpstreamMessage(verified.Body))
+		}
+		headers["X-Security-Proof"] = result.Data.ProofToken
+		resp, err = balanceMonitorSend(ctx, site, method, path, body, headers)
+		if err != nil {
+			return "", err
+		}
+		object, err = balanceMonitorDecode(resp.Body)
+		if err != nil {
+			return "", err
+		}
 	}
-	if err := common.Unmarshal(resp.Body, &generated); err != nil {
-		return "", 0, fmt.Errorf("上游生成访问令牌的接口返回 HTTP %d，无法识别", resp.Status)
+	if _, known := object["success"]; !known {
+		return "", fmt.Errorf("%w（%s 返回 HTTP %d）", errBalanceMonitorNoTokenEndpoint, path, resp.Status)
 	}
-	if !generated.Success || generated.Data == "" {
-		return "", 0, fmt.Errorf("上游生成访问令牌失败：%s", upstreamMessage(generated.Message))
+	token, _ := object["data"].(string)
+	if created, ok := object["data"].(map[string]any); ok {
+		token, _ = created["token"].(string)
 	}
-	return generated.Data, login.Data.Id, nil
+	if token == "" {
+		return "", fmt.Errorf("上游生成访问令牌失败%s", balanceMonitorUpstreamMessage(resp.Body))
+	}
+	return token, nil
 }
 
 func balanceMonitorDecode(body []byte) (map[string]any, error) {

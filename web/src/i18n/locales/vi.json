@@ -37,7 +37,7 @@
     "Signing in...": "Đang đăng nhập…",
     "Signing secret (optional)": "Khóa ký (tùy chọn)",
     "Test message sent to Feishu": "Đã gửi tin nhắn thử đến Feishu",
-    "The password is only used for this sign-in and is not saved. The upstream replaces the access token the account generated before.": "Mật khẩu chỉ dùng cho lần đăng nhập này và không được lưu. Thượng nguồn sẽ thay thế mã truy cập mà tài khoản đã tạo trước đó.",
+    "The password is only used to get the credential and is not saved. On older New API upstreams, the access token the account generated before stops working.": "Mật khẩu chỉ dùng để lấy thông tin đăng nhập và không được lưu. Nếu thượng nguồn chạy New API bản cũ, mã truy cập mà tài khoản đã tạo trước đó sẽ ngừng hoạt động.",
     "Turn off alert": "Tắt cảnh báo",
     "Upstream password": "Mật khẩu thượng nguồn",
     "Upstream username": "Tên đăng nhập thượng nguồn",

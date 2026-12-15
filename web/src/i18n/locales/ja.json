@@ -37,7 +37,7 @@
     "Signing in...": "ログイン中…",
     "Signing secret (optional)": "署名シークレット（任意）",
     "Test message sent to Feishu": "テストメッセージを Feishu に送信しました",
-    "The password is only used for this sign-in and is not saved. The upstream replaces the access token the account generated before.": "パスワードはこのログインにのみ使用され、保存されません。上流は新しいアクセストークンを発行し、このアカウントで以前発行したアクセストークンは無効になります。",
+    "The password is only used to get the credential and is not saved. On older New API upstreams, the access token the account generated before stops working.": "パスワードは認証情報の取得にのみ使用され、保存されません。上流が旧バージョンの New API の場合、このアカウントで以前発行したアクセストークンは無効になります。",
     "Turn off alert": "アラートを無効にする",
     "Upstream password": "上流のパスワード",
     "Upstream username": "上流のユーザー名",

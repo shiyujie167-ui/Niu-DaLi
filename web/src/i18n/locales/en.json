@@ -37,7 +37,7 @@
     "Signing in...": "Signing in...",
     "Signing secret (optional)": "Signing secret (optional)",
     "Test message sent to Feishu": "Test message sent to Feishu",
-    "The password is only used for this sign-in and is not saved. The upstream replaces the access token the account generated before.": "The password is only used for this sign-in and is not saved. The upstream replaces the access token the account generated before.",
+    "The password is only used to get the credential and is not saved. On older New API upstreams, the access token the account generated before stops working.": "The password is only used to get the credential and is not saved. On older New API upstreams, the access token the account generated before stops working.",
     "Turn off alert": "Turn off alert",
     "Upstream password": "Upstream password",
     "Upstream username": "Upstream username",

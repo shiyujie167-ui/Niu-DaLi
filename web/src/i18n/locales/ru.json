@@ -37,7 +37,7 @@
     "Signing in...": "Вход…",
     "Signing secret (optional)": "Секрет подписи (необязательно)",
     "Test message sent to Feishu": "Тестовое сообщение отправлено в Feishu",
-    "The password is only used for this sign-in and is not saved. The upstream replaces the access token the account generated before.": "Пароль используется только для этого входа и не сохраняется. Вышестоящий сервис заменит ранее созданный токен доступа этого аккаунта.",
+    "The password is only used to get the credential and is not saved. On older New API upstreams, the access token the account generated before stops working.": "Пароль используется только для получения учётных данных и не сохраняется. Если вышестоящий сервис работает на старой версии New API, ранее созданный токен доступа этого аккаунта перестанет действовать.",
     "Turn off alert": "Отключить оповещение",
     "Upstream password": "Пароль вышестоящего сервиса",
     "Upstream username": "Логин вышестоящего сервиса",

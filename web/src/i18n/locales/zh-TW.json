@@ -37,7 +37,7 @@
     "Signing in...": "正在登入…",
     "Signing secret (optional)": "簽名密鑰（選填）",
     "Test message sent to Feishu": "測試訊息已傳送到飛書",
-    "The password is only used for this sign-in and is not saved. The upstream replaces the access token the account generated before.": "密碼只用於這一次登入，不會儲存。上游會產生新的存取權杖，這個帳號之前產生的存取權杖會失效。",
+    "The password is only used to get the credential and is not saved. On older New API upstreams, the access token the account generated before stops working.": "密碼只用於這一次取得憑證，不會儲存。如果上游是舊版 New API，這個帳號之前產生的存取權杖會失效。",
     "Turn off alert": "關閉警報",
     "Upstream password": "上游密碼",
     "Upstream username": "上游帳號",
