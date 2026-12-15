@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -93,6 +94,31 @@ func balanceMonitorToCNY(value float64, unit string) float64 {
 	return value
 }
 
+// balanceMonitorHTTPClient 选择访问上游的客户端。默认用带 SSRF 防护的客户端，它只放行常用端口；
+// 上游地址和某个渠道同主机同端口时，转发本来就在连它，改用转发的客户端，
+// 否则用特殊端口的上游（如 http://1.2.3.4:8889）能转发却查不了余额。
+func balanceMonitorHTTPClient(baseURL string) *http.Client {
+	protected := service.GetSSRFProtectedHTTPClient()
+	if protected == nil {
+		return &http.Client{Timeout: balanceMonitorRequestTime}
+	}
+	if service.ValidateSSRFProtectedFetchURL(baseURL) == nil {
+		return protected
+	}
+	channelBaseURLs, err := model.GetChannelBaseURLs()
+	if err != nil {
+		common.SysError(common.LogText("balance monitor: failed to load channel base URLs: %s", err.Error()))
+		return protected
+	}
+	host := balanceMonitorHost(baseURL)
+	if host != "" && slices.ContainsFunc(channelBaseURLs, func(channelBaseURL string) bool {
+		return balanceMonitorHost(channelBaseURL) == host
+	}) {
+		return service.GetHttpClient()
+	}
+	return protected
+}
+
 func balanceMonitorRequest(ctx context.Context, site *model.BalanceMonitorSite, method, path string, extraHeaders map[string]string) (*balanceMonitorHTTPResponse, error) {
 	return balanceMonitorSend(ctx, site, method, path, nil, extraHeaders)
 }
@@ -131,11 +157,7 @@ func balanceMonitorSend(ctx context.Context, site *model.BalanceMonitorSite, met
 		}
 	}
 
-	client := service.GetSSRFProtectedHTTPClient()
-	if client == nil {
-		client = &http.Client{Timeout: balanceMonitorRequestTime}
-	}
-	resp, err := client.Do(req)
+	resp, err := balanceMonitorHTTPClient(base).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("请求上游失败: %w", err)
 	}

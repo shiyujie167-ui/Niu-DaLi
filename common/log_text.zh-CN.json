@@ -357,6 +357,7 @@
   "balance monitor discovery: failed to load channels: %s": "余额监控自动发现：读取渠道失败：%s",
   "balance monitor discovery: failed to load sites: %s": "余额监控自动发现：读取上游列表失败：%s",
   "balance monitor discovery: failed to notify about site %d: %s": "余额监控自动发现：发送上游 #%d 的飞书通知失败：%s",
+  "balance monitor: failed to load channel base URLs: %s": "余额监控：读取渠道上游地址失败：%s",
   "bad response status code %d with empty error message, body: %s": "上游返回状态码 %d，错误信息为空，响应体: %s",
   "bad response status code %d, body: %s": "上游返回异常状态码 %d，响应体: %s",
   "batch update enabled with interval %ss": "已启用批量更新，每 %s 秒执行一次",
