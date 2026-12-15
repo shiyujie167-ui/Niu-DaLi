@@ -71,7 +71,8 @@ type BalanceMonitorSnapshot struct {
 }
 
 // BalanceMonitorSpend 是窗口内按相邻采样点余额变化估算出的消耗。
-// TopUp 记录余额上升的合计（充值、赠额），不计入成本。
+// TopUp 记录余额上升的合计（充值、赠额），不计入成本。充值那一段同时发生的消耗
+// 已从上升额里抵掉，余额上看不出来，因此 Spend 和 TopUp 都少了这部分。
 type BalanceMonitorSpend struct {
 	Spend   float64 `json:"spend"`
 	TopUp   float64 `json:"topup"`
@@ -83,6 +84,8 @@ type BalanceMonitorSpend struct {
 	// Ranges 是参与计算的时间段（已合并相邻区间，左闭右开）。收入只统计
 	// 这些时间段内的日志，保证收入与成本覆盖同一段时间。
 	Ranges []BalanceMonitorRange `json:"-"`
+	// TopUpRanges 是 Ranges 中余额上升的那些区间，调用方据此补算被充值抵掉的消耗。
+	TopUpRanges []BalanceMonitorRange `json:"-"`
 }
 
 // BalanceMonitorRange 是一个左闭右开的时间段 [Start, End)。
@@ -330,8 +333,9 @@ func GetBalanceMonitorSpend(siteId int, sinceTs, untilTs int64) (*BalanceMonitor
 			delta := prevBal - snap.Balance
 			if delta > 0 {
 				spend.Spend += delta
-			} else {
+			} else if delta < 0 {
 				spend.TopUp -= delta
+				spend.TopUpRanges = append(spend.TopUpRanges, BalanceMonitorRange{Start: prevTs, End: snap.Ts})
 			}
 			spend.Covered += gap
 			if last := len(spend.Ranges) - 1; last >= 0 && spend.Ranges[last].End == prevTs {

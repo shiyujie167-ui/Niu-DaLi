@@ -2,6 +2,7 @@ package controller
 
 import (
 	"errors"
+	"math"
 	"net/url"
 	"sort"
 	"strconv"
@@ -154,7 +155,8 @@ func balanceMonitorParseRange(c *gin.Context, now int64) (start, end int64) {
 
 // balanceMonitorBuildWindow 计算 [start, end] 时间段内的收入、上游成本与毛利。
 // 收入来自绑定渠道的净消费（type=2 消费减去 type=6 退款），成本来自
-// 上游余额的下降；两者都只统计真实有采样覆盖的时间段。latest 是最近一次采样
+// 上游余额的下降；两者都只统计真实有采样覆盖的时间段。充值那一段的余额是上涨的，
+// 看不出同时用掉了多少，按其余时间段的成本与收入之比补算。latest 是最近一次采样
 // （含失败），用来区分"采样在跑但失败"和"采样任务停了"；只有截至现在的时间段
 // 才要求最近的采样够新，查过去的时间段不受之后采样的影响。
 func balanceMonitorBuildWindow(site *model.BalanceMonitorSite, channelIds []int, start, end, now int64, latest *model.BalanceMonitorSnapshot, withChannels bool) *balanceMonitorWindowView {
@@ -206,18 +208,36 @@ func balanceMonitorBuildWindow(site *model.BalanceMonitorSite, channelIds []int,
 		requests += quota.Requests
 	}
 	revenue := float64(netQuota) / quotaPerUnit * rate
-	cost := spend.Spend
+	cost, topUp := spend.Spend, spend.TopUp
+	if len(spend.TopUpRanges) > 0 {
+		topUpQuotaByChannel, err := model.SumBalanceMonitorChannelQuota(channelIds, spend.TopUpRanges)
+		if err != nil {
+			view.Reason = "load_failed"
+			return view
+		}
+		var topUpQuota int64
+		for _, quota := range topUpQuotaByChannel {
+			topUpQuota += quota.Quota
+		}
+		if measuredQuota := netQuota - topUpQuota; topUpQuota > 0 && measuredQuota > 0 {
+			// 补算额不超过实测成本，避免其余时间段收入很少时被成倍放大。
+			hidden := spend.Spend * min(1, float64(topUpQuota)/float64(measuredQuota))
+			cost += hidden
+			topUp += hidden
+		}
+	}
 
 	view.Available = true
 	view.RevenueCny = balanceMonitorRound(revenue)
 	view.CostCny = balanceMonitorRound(cost)
 	view.ProfitCny = balanceMonitorRound(revenue - cost)
-	view.TopUpCny = balanceMonitorRound(spend.TopUp)
+	view.TopUpCny = balanceMonitorRound(topUp)
 	view.Requests = requests
 	view.CoveredHours = balanceMonitorRound(float64(spend.Covered) / 3600)
 	view.Full = view.CoveredHours >= hours*0.9
 	if revenue > 0 {
-		view.Margin = balanceMonitorRound((revenue - cost) / revenue)
+		// 页面按百分比显示一位小数，这里多留两位，否则 19.6% 会显示成 20.0%。
+		view.Margin = math.Round((revenue-cost)/revenue*10000) / 10000
 	}
 
 	if withChannels {
