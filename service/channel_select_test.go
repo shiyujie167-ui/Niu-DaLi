@@ -10,8 +10,10 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -294,6 +296,89 @@ func TestWebSearchChannelBedrockOnlyRetry(t *testing.T) {
 			// normal retry policy would otherwise send to a different channel.
 			upstreamErr := types.NewOpenAIError(errors.New("upstream busy"), types.ErrorCodeBadResponseStatusCode, http.StatusTooManyRequests)
 			assert.Equal(t, tc.retry, ShouldRetryRelayError(ctx, upstreamErr, 1))
+		})
+	}
+}
+
+func TestClaudeComputerToolsetUpstream(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	const haiku, opus = "claude-haiku-5-5", "claude-opus-4-8"
+	const native = `{"type":"computer_toolset_20260801","configs":{"zoom":{"enabled":true}}}`
+	for _, ch := range []model.Channel{
+		{Id: 201, Models: haiku, Type: constant.ChannelTypeSub2API},
+		{Id: 202, Models: opus, Type: constant.ChannelTypeAnthropic},
+		{Id: 203, Models: opus, Type: constant.ChannelTypeAnthropic, Status: common.ChannelStatusManuallyDisabled},
+		{Id: 204, Models: opus, Type: constant.ChannelTypeOpenRouter},
+		{Id: 205, Models: opus, Type: constant.ChannelTypeAnthropic, HeaderOverride: common.GetPointer(`{"*":true}`)},
+		{Id: 206, Models: opus, Type: constant.ChannelTypeAnthropic, BaseURL: common.GetPointer("http://plain.example")},
+	} {
+		ch.Key = fmt.Sprintf("fake-%d", ch.Id)
+		ch.Group = "other"
+		if ch.BaseURL == nil {
+			ch.BaseURL = common.GetPointer(fmt.Sprintf("https://upstream-%d.example", ch.Id))
+		}
+		require.NoError(t, db.Create(&ch).Error)
+		require.NoError(t, db.Create(&model.Ability{Group: ch.Group, Model: ch.Models, ChannelId: ch.Id, Enabled: ch.Status == common.ChannelStatusEnabled}).Error)
+	}
+	model.InitChannelCache()
+	for _, tc := range []struct {
+		name   string
+		source int
+		model  string
+		tool   string
+		target int
+		pinned bool
+		want   int
+	}{
+		{"Haiku", 177, haiku, native, 201, false, 201},
+		{"Opus zoom disabled", 177, opus, `{"type":"computer_toolset_20260801","configs":{"zoom":{"enabled":false}}}`, 202, false, 202},
+		{"other channel", 178, haiku, native, 201, false, 0},
+		{"not configured", 177, haiku, native, 0, false, 0},
+		{"unverified model", 177, "claude-opus-5-5", native, 202, false, 0},
+		{"prompt only", 177, haiku, "", 201, false, 0},
+		{"custom tool", 177, haiku, `{"name":"computer_toolset_20260801","input_schema":{"type":"object"}}`, 201, false, 0},
+		{"legacy computer", 177, opus, `{"type":"computer_20251124"}`, 202, false, 0},
+		{"admin pin", 177, opus, native, 202, true, 0},
+		{"wrong model", 177, haiku, native, 202, false, 0},
+		{"disabled", 177, opus, native, 203, false, 0},
+		{"wrong protocol", 177, opus, native, 204, false, 0},
+		{"header override", 177, opus, native, 205, false, 0},
+		{"insecure endpoint", 177, opus, native, 206, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"computer_toolset_20260801"}],"tools":[%s]}`, tc.model, tc.tool)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+			if tc.pinned {
+				GetChannelConstraints(c).AddPin(dto.ChannelPin{Source: dto.PinSourceToken, ChannelId: tc.source})
+			}
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+				ChannelId: tc.source, ChannelType: constant.ChannelTypeAnthropic, UpstreamModelName: tc.model,
+				ChannelBaseUrl: "https://source.example", ApiKey: "source-test",
+			}, OriginModelName: tc.model, UsingGroup: "source-group", RelayFormat: types.RelayFormatClaude}
+			info.ChannelOtherSettings.ClaudeSignatureCheck = true
+			if tc.target != 0 {
+				info.ChannelOtherSettings.ClaudeComputerToolsetChannels = map[string]int{tc.model: tc.target}
+			}
+			RouteClaudeComputerToolset(c, info, []byte(body))
+			assert.Equal(t, tc.source, info.ChannelId)
+			assert.Equal(t, "source-group", info.UsingGroup)
+			assert.True(t, info.ChannelOtherSettings.ClaudeSignatureCheck)
+			if tc.want == 0 {
+				assert.Equal(t, "https://source.example", info.ChannelBaseUrl)
+				assert.Equal(t, "source-test", info.ApiKey)
+				assert.Empty(t, RequestPolicy(c).Events())
+				return
+			}
+			assert.Equal(t, fmt.Sprintf("https://upstream-%d.example", tc.want), info.ChannelBaseUrl)
+			assert.Equal(t, fmt.Sprintf("fake-%d", tc.want), info.ApiKey)
+			assert.Equal(t, info.ChannelBaseUrl, common.GetContextKeyString(c, constant.ContextKeyChannelBaseUrl))
+			events := RequestPolicy(c).Events()
+			require.Len(t, events, 1)
+			assert.Equal(t, tc.want, events[0].ChannelID)
+			assert.Equal(t, "computer_toolset", events[0].Decision.Reason)
+			busy := types.NewOpenAIError(errors.New("busy"), types.ErrorCodeBadResponseStatusCode, http.StatusServiceUnavailable)
+			assert.False(t, ShouldRetryRelayError(c, busy, 2))
 		})
 	}
 }

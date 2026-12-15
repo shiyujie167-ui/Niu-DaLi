@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -15,6 +16,8 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -507,4 +510,79 @@ func WebSearchChannel(c *gin.Context, channel *model.Channel, modelName string) 
 	}
 	logger.LogInfo(c, common.LogText("web search request sent to channel %d instead of channel %d", target.Id, channel.Id))
 	return target
+}
+
+const computerToolsetUpstreamKey = "claude_computer_toolset_upstream"
+
+// RouteClaudeComputerToolset keeps the selected channel's validation, billing,
+// affinity and response path. Only the transport for this native Messages
+// request changes. Never send a second request to obtain or replace usage.
+func RouteClaudeComputerToolset(c *gin.Context, info *relaycommon.RelayInfo, body []byte) {
+	if info.GetChannelID() != 177 || info.GetChannelType() != constant.ChannelTypeAnthropic ||
+		info.RelayFormat != types.RelayFormatClaude || info.IsChannelTest || info.ChannelIsMultiKey ||
+		c.Request == nil || c.Request.Method != http.MethodPost || c.Request.URL.Path != "/v1/messages" {
+		return
+	}
+	name := info.OriginModelName
+	targetID := info.ChannelOtherSettings.ClaudeComputerToolsetChannels[name]
+	if targetID <= 0 || targetID == info.ChannelId || (name != "claude-haiku-5-5" && name != "claude-opus-4-8") ||
+		info.UpstreamModelName != name || info.IsModelMapped || info.ChannelSetting.Proxy != "" ||
+		info.ChannelSetting.TLSInsecureSkipVerify || info.ChannelSetting.PassThroughBodyEnabled ||
+		len(info.RequestPluginHeaders) != 0 || len(relaycommon.GetEffectiveHeaderOverride(info)) != 0 {
+		return
+	}
+	constraints := GetChannelConstraints(c)
+	if _, pinned := common.GetContextKey(c, constant.ContextKeyChannelPinnedKeyIndex); len(constraints.Pins) != 0 || pinned {
+		return
+	}
+	fields := gjson.GetManyBytes(body, "model", "tools")
+	if fields[0].String() != name || !fields[1].IsArray() {
+		return
+	}
+	found := false
+	for _, tool := range fields[1].Array() {
+		if tool.Get("type").String() == "computer_toolset_20260801" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return
+	}
+
+	// Only a plain, single-key Messages endpoint is eligible. Never carry
+	// overrides or a proxy from one channel into another channel's transport.
+	target, err := model.CacheGetChannel(targetID)
+	if err != nil || target == nil || target.Status != common.ChannelStatusEnabled ||
+		(target.Type != constant.ChannelTypeAnthropic && target.Type != constant.ChannelTypeSub2API) ||
+		target.ChannelInfo.IsMultiKey || !slices.Contains(target.GetModels(), name) ||
+		target.GetModelMapping() != "" || (target.HeaderOverride != nil && *target.HeaderOverride != "") ||
+		(target.ParamOverride != nil && *target.ParamOverride != "") {
+		return
+	}
+	if ok, _ := model.ChannelSatisfiesFilters(target, name, constraints.Filters); !ok {
+		return
+	}
+	var cfg kitdto.ChannelSettings
+	if target.Setting != nil && *target.Setting != "" && common.UnmarshalJsonStr(*target.Setting, &cfg) != nil {
+		return
+	}
+	if cfg.Proxy != "" || cfg.TLSInsecureSkipVerify || cfg.PassThroughBodyEnabled || cfg.SystemPrompt != "" || len(cfg.RequestPlugins) != 0 {
+		return
+	}
+	base := strings.TrimRight(target.GetBaseURL(), "/")
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return
+	}
+	key, _, keyErr := target.GetNextEnabledKey()
+	if keyErr != nil || strings.TrimSpace(key) == "" {
+		return
+	}
+	info.ChannelBaseUrl, info.ApiKey = base, key
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, base)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, key)
+	c.Set(computerToolsetUpstreamKey, targetID)
+	RequestPolicy(c).AddEvent(PolicyEvent{ChannelID: targetID, Group: info.UsingGroup,
+		Decision: PolicyDecision{Action: "route", Reason: "computer_toolset", Source: "channel"}})
 }

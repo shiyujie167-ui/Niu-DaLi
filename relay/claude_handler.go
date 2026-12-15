@@ -141,6 +141,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 		defer closer.Close()
+		service.RouteClaudeComputerToolset(c, info, jsonData)
 		jsonData = nil
 		requestBody = body
 	}
