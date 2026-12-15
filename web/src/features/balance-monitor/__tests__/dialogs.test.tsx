@@ -17,7 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, within } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -38,6 +44,7 @@ const site: BalanceMonitorSite = {
   base_url: 'https://upstream-a.example.com',
   kind: 'newapi',
   unit: 'cny',
+  cny_per_usd: 0,
   enabled: true,
   user_id: 1,
   has_token: true,
@@ -143,6 +150,63 @@ test('editing an upstream shows the type and unit by name, not by stored value',
   const [kindSelect, unitSelect] = within(dialog).getAllByRole('combobox')
   expect(kindSelect).toHaveTextContent('New API')
   expect(unitSelect).toHaveTextContent('CNY')
+})
+
+test('saving a recharge price for a New API upstream sends it, and clearing it goes back to the site rate', async () => {
+  renderMonitor(stateWith([{ ...site, cny_per_usd: 7 }]))
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true, message: '', data: site },
+  })
+  const price = 'Recharge price (CNY per USD)'
+
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+  const input = await screen.findByRole('spinbutton', { name: price })
+  expect(input).toHaveValue(7)
+  expect(input).toHaveAttribute('placeholder', '7.3')
+  await userEvent.clear(input)
+  await userEvent.type(input, '0.5')
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+  expect(put).toHaveBeenLastCalledWith(
+    '/api/balance-monitor/sites/3',
+    expect.objectContaining({ cny_per_usd: 0.5 })
+  )
+
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+  await userEvent.clear(await screen.findByRole('spinbutton', { name: price }))
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+  expect(put).toHaveBeenLastCalledWith(
+    '/api/balance-monitor/sites/3',
+    expect.objectContaining({ cny_per_usd: 0 })
+  )
+})
+
+test('a recharge price above the limit is reported and not saved', async () => {
+  renderMonitor(stateWith([site]))
+  const put = vi.spyOn(api, 'put')
+
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+  const input = await screen.findByRole('spinbutton', {
+    name: 'Recharge price (CNY per USD)',
+  })
+  await userEvent.type(input, '1001')
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+  await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'))
+  expect(put).not.toHaveBeenCalled()
+})
+
+test('a Sub2API upstream asks for the recharge price only when its balance is in USD', async () => {
+  renderMonitor(stateWith([{ ...site, kind: 'sub2api' }]))
+  const price = { name: 'Recharge price (CNY per USD)' }
+
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Edit upstream' })
+  expect(within(dialog).queryByRole('spinbutton', price)).toBeNull()
+  const [, unitSelect] = within(dialog).getAllByRole('combobox')
+  await userEvent.click(unitSelect)
+  await userEvent.click(await screen.findByRole('option', { name: 'USD' }))
+
+  expect(await within(dialog).findByRole('spinbutton', price)).toBeVisible()
 })
 
 test('getting the credential for a New API upstream signs in once and fills in the access token', async () => {

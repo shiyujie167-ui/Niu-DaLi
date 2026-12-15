@@ -46,10 +46,12 @@ func TestBalanceMonitorSpendDatabaseMatrix(t *testing.T) {
 			sqlDB, err := db.DB()
 			require.NoError(t, err)
 			sqlDB.SetMaxOpenConns(1)
-			previousDB, previousLogDB := DB, LOG_DB
+			previousDB, previousLogDB, previousType := DB, LOG_DB, common.MainDatabaseType()
 			DB, LOG_DB = db, db
+			common.SetMainDatabaseType(common.DatabaseType(dialect))
 			t.Cleanup(func() {
 				DB, LOG_DB = previousDB, previousLogDB
+				common.SetMainDatabaseType(previousType)
 				assert.NoError(t, sqlDB.Close())
 			})
 
@@ -120,6 +122,41 @@ func TestBalanceMonitorSpendDatabaseMatrix(t *testing.T) {
 			assert.InDelta(t, 10, earlier.Spend, 1e-9)
 			assert.Zero(t, earlier.TopUp, "the top-up after the end of the time range is not counted")
 			assert.Equal(t, []BalanceMonitorRange{{Start: base, End: base + 300}}, earlier.Ranges)
+
+			other := &BalanceMonitorSite{Name: "other-" + dialect, BaseUrl: "https://other.example.com", Kind: BalanceMonitorKindNewAPI, Unit: "cny"}
+			require.NoError(t, other.Insert())
+			require.NoError(t, InsertBalanceMonitorSnapshot(&BalanceMonitorSnapshot{SiteId: other.Id, Ts: base, Ok: true, Balance: 100}))
+			const siteRate = 7.3
+			for _, step := range []struct {
+				name      string
+				cnyPerUsd float64
+				spend     float64
+			}{
+				{"a recharge price re-prices the samples already taken at the site rate", 3, 10 * 3 / siteRate},
+				{"saving the same price again leaves the samples alone", 3, 10 * 3 / siteRate},
+				{"clearing the price goes back to the site rate", 0, 10},
+			} {
+				reloaded, err = GetBalanceMonitorSiteById(site.Id)
+				require.NoError(t, err)
+				reloaded.CnyPerUsd = step.cnyPerUsd
+				require.NoError(t, reloaded.Update(siteRate))
+				reloaded, err = GetBalanceMonitorSiteById(site.Id)
+				require.NoError(t, err)
+				assert.Equal(t, step.cnyPerUsd, reloaded.CnyPerUsd)
+				// 新采样按新价格入库，和上一条成功采样的余额（20 按站内汇率算）相同，不应多出消耗。
+				latest := &BalanceMonitorSnapshot{SiteId: site.Id, Ts: samples[len(samples)-1].Ts + 300, Ok: true, Balance: 20 * reloaded.CNYFactor(siteRate) / siteRate}
+				require.NoError(t, InsertBalanceMonitorSnapshot(latest))
+				repriced, err := GetBalanceMonitorSpend(site.Id, base, latest.Ts)
+				require.NoError(t, err)
+				assert.InDelta(t, step.spend, repriced.Spend, 1e-6, step.name)
+				assert.InDelta(t, 3*step.spend, repriced.TopUp, 1e-6, step.name)
+				require.NoError(t, db.Delete(latest).Error)
+			}
+			untouched, err := GetBalanceMonitorSnapshots(other.Id, base, base)
+			require.NoError(t, err)
+			require.Len(t, untouched, 1)
+			assert.InDelta(t, 100, untouched[0].Balance, 1e-9, "another upstream keeps its samples")
+			require.NoError(t, db.Unscoped().Delete(other).Error)
 
 			require.NoError(t, DeleteBalanceMonitorSiteById(site.Id))
 			var snapshotCount int64

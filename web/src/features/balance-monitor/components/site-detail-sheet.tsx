@@ -74,7 +74,7 @@ import {
 
 export function SiteDetailSheet(props: {
   siteId: number | null
-  /** 和总览共用的时间段，null 是默认的截至现在的 24 小时 */
+  /** 和总览共用的时间段，null 是默认的今天 0 点到现在 */
   range: BalanceMonitorRange | null
   onRangeChange: (range: BalanceMonitorRange | null) => void
   onOpenChange: (open: boolean) => void

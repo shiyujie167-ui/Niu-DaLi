@@ -71,6 +71,8 @@ export interface BalanceMonitorSite {
   base_url: string
   kind: BalanceMonitorSiteKind
   unit: BalanceMonitorUnit
+  /** 在这个上游充 1 美元余额实际付的人民币，0 表示按站内汇率算 */
+  cny_per_usd: number
   remark?: string
   enabled: boolean
   user_id: number
@@ -135,6 +137,8 @@ export interface BalanceMonitorSitePayload {
   base_url: string
   kind: BalanceMonitorSiteKind
   unit: BalanceMonitorUnit
+  /** 不传时保留已保存的充值价 */
+  cny_per_usd?: number
   access_token?: string
   cookie?: string
   user_id?: number
@@ -190,6 +194,10 @@ export const balanceMonitorSiteFormSchema = z.object({
     }, 'Please enter a valid http(s) URL'),
   kind: z.enum(['sub2api', 'newapi', 'oneapi', 'generic']),
   unit: z.enum(['cny', 'usd']),
+  cny_per_usd: z.string().refine((value) => {
+    const price = Number(value)
+    return Number.isFinite(price) && price >= 0 && price <= 1000
+  }, 'Enter a price between 0 and 1000'),
   credential: z.string(),
   user_id: z.number().int().min(0),
   remark: z.string().max(255),

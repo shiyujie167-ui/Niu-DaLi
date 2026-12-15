@@ -8459,6 +8459,9 @@
     "Balance monitor": "Giám sát số dư",
     "Balance trend": "Xu hướng số dư",
     "Balance unit": "Đơn vị số dư",
+    "Recharge price (CNY per USD)": "Giá nạp (CNY mỗi USD)",
+    "What you actually pay for 1 USD of balance on this upstream. Leave empty to use the site exchange rate.": "Số tiền CNY bạn thực trả cho 1 USD số dư tại thượng nguồn này. Để trống để dùng tỷ giá của trang.",
+    "Enter a price between 0 and 1000": "Nhập giá từ 0 đến 1000",
     "Bind site channels": "Liên kết kênh nội bộ",
     "Bind site channels to calculate revenue": "Liên kết kênh nội bộ để tính doanh thu",
     "Bound channels updated": "Đã cập nhật kênh liên kết",
@@ -8520,7 +8523,6 @@
     "{{count}} requests": "{{count}} yêu cầu",
     "{{count}} samples": "{{count}} mẫu",
     "{{online}} of {{total}} online": "{{online}}/{{total}} trực tuyến",
-    "Last 24 hours": "24 giờ qua",
     "{{hours}}h covered": "Đã tính {{hours}} giờ",
     "{{covered}}h of {{hours}}h covered": "Đã tính {{covered}} / {{hours}} giờ"
   }

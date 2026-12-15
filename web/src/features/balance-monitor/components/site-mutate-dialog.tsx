@@ -69,6 +69,7 @@ const EMPTY_FORM: BalanceMonitorSiteFormValues = {
   base_url: '',
   kind: 'newapi',
   unit: 'cny',
+  cny_per_usd: '',
   credential: '',
   user_id: 0,
   remark: '',
@@ -79,6 +80,7 @@ export function SiteMutateDialog(props: {
   open: boolean
   onOpenChange: (open: boolean) => void
   site: BalanceMonitorSite | null
+  siteRate?: number
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
@@ -90,10 +92,13 @@ export function SiteMutateDialog(props: {
   })
   const baseUrl = form.watch('base_url')
   const kind = form.watch('kind')
+  const unit = form.watch('unit')
   const credential = form.watch('credential')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const supportsLogin = kind === 'newapi' || kind === 'oneapi'
+  // New API 系的余额是美元额度，其他类型只有单位选 USD 时才需要折成人民币。
+  const convertsFromUsd = supportsLogin || unit === 'usd'
   // Sub2API 可以不填凭据：采样时用绑定渠道的 API Key 查余额。
   const credentialRequired = !site && kind !== 'sub2api'
   let credentialPlaceholder =
@@ -115,6 +120,7 @@ export function SiteMutateDialog(props: {
             base_url: site.base_url,
             kind: site.kind,
             unit: site.unit,
+            cny_per_usd: site.cny_per_usd ? String(site.cny_per_usd) : '',
             credential: '',
             user_id: site.user_id,
             remark: site.remark ?? '',
@@ -131,6 +137,7 @@ export function SiteMutateDialog(props: {
         base_url: values.base_url,
         kind: values.kind,
         unit: values.unit,
+        cny_per_usd: Number(values.cny_per_usd),
         access_token: values.credential.trim() || undefined,
         user_id: values.user_id || undefined,
         remark: values.remark,
@@ -319,6 +326,33 @@ export function SiteMutateDialog(props: {
               )}
             />
           </div>
+
+          {convertsFromUsd && (
+            <FormField
+              control={form.control}
+              name='cny_per_usd'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Recharge price (CNY per USD)')}</FormLabel>
+                  <FormControl>
+                    <Input
+                      type='number'
+                      step='any'
+                      inputMode='decimal'
+                      placeholder={props.siteRate ? String(props.siteRate) : ''}
+                      {...field}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t(
+                      'What you actually pay for 1 USD of balance on this upstream. Leave empty to use the site exchange rate.'
+                    )}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          )}
 
           <FormField
             control={form.control}

@@ -698,3 +698,99 @@ func TestBalanceMonitorChannelUpstreamPort(t *testing.T) {
 	assert.Contains(t, err.Error(), "is not allowed", "a port no channel uses stays blocked")
 	assert.Zero(t, requests)
 }
+
+func TestBalanceMonitorSiteRechargePrice(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousDB, previousLogDB := model.DB, model.LOG_DB
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.BalanceMonitorSite{}, &model.BalanceMonitorSnapshot{}, &model.User{}, &model.Log{}, &model.AuditLog{}))
+	model.DB, model.LOG_DB = db, db
+	previousRedisEnabled := common.RedisEnabled
+	common.RedisEnabled = false
+	fetchSetting := system_setting.GetFetchSetting()
+	previousFetchSetting := *fetchSetting
+	fetchSetting.EnableSSRFProtection = false
+	service.InitHttpClient()
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = previousDB, previousLogDB
+		common.RedisEnabled = previousRedisEnabled
+		*fetchSetting = previousFetchSetting
+	})
+
+	// 上游账户里有 2000 美元；onFetch 在查余额期间执行，用来模拟管理员这时改价。
+	var onFetch func()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/status":
+			_, _ = io.WriteString(w, `{"success":true,"data":{"quota_per_unit":500000}}`)
+		case "/api/user/self":
+			if onFetch != nil {
+				onFetch()
+			}
+			_, _ = io.WriteString(w, `{"success":true,"data":{"quota":1000000000}}`)
+		case "/v1/usage":
+			_, _ = io.WriteString(w, `{"balance":2000,"mode":"unrestricted"}`)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	save := func(site *model.BalanceMonitorSite, extra string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(site.Id)}}
+		body := fmt.Sprintf(`{"name":%q,"base_url":%q,"kind":%q,"unit":%q%s}`, site.Name, site.BaseUrl, site.Kind, site.Unit, extra)
+		c.Request = httptest.NewRequest(http.MethodPut, "/api/balance-monitor/sites/1", strings.NewReader(body))
+		UpdateBalanceMonitorSite(c)
+		return recorder
+	}
+	sample := func(id int) float64 {
+		site, err := model.GetBalanceMonitorSiteById(id)
+		require.NoError(t, err)
+		snapshot := balanceMonitorSampleSite(t.Context(), site)
+		require.True(t, snapshot.Ok, snapshot.Error)
+		return snapshot.Balance
+	}
+
+	site := &model.BalanceMonitorSite{Name: "newapi", BaseUrl: upstream.URL, Kind: model.BalanceMonitorKindNewAPI, Unit: "cny", AccessToken: "token", UserId: 1, Enabled: true}
+	require.NoError(t, site.Insert())
+	siteRate := balanceMonitorCNYRate()
+	assert.InDelta(t, 2000*siteRate, sample(site.Id), 0.01, "without a recharge price the site rate applies")
+
+	require.Contains(t, save(site, `,"cny_per_usd":3`).Body.String(), `"cny_per_usd":3`)
+	latest, err := model.GetBalanceMonitorLatestSnapshots([]int{site.Id})
+	require.NoError(t, err)
+	assert.InDelta(t, 6000, latest[site.Id].Balance, 0.01, "the balance on the card is corrected at once")
+	assert.InDelta(t, 6000, sample(site.Id), 0.01)
+
+	save(site, `,"channel_ids":[]`)
+	assert.InDelta(t, 6000, sample(site.Id), 0.01, "binding channels does not reset the recharge price")
+
+	for _, invalid := range []string{"-1", "1001"} {
+		assert.Contains(t, save(site, `,"cny_per_usd":`+invalid).Body.String(), `"success":false`)
+	}
+	assert.InDelta(t, 6000, sample(site.Id), 0.01, "an invalid price is rejected")
+
+	onFetch = func() {
+		onFetch = nil
+		save(site, `,"cny_per_usd":4`)
+	}
+	assert.InDelta(t, 8000, sample(site.Id), 0.01, "a sample in flight during the change is stored at the new price")
+	spend, err := model.GetBalanceMonitorSpend(site.Id, 0, common.GetTimestamp())
+	require.NoError(t, err)
+	assert.Zero(t, spend.Spend, "changing the price is not a cost")
+	assert.Zero(t, spend.TopUp, "changing the price is not a top-up")
+
+	save(site, `,"cny_per_usd":0`)
+	assert.InDelta(t, 2000*siteRate, sample(site.Id), 0.01, "0 goes back to the site rate")
+
+	sub2api := &model.BalanceMonitorSite{Name: "sub2api", BaseUrl: upstream.URL, Kind: model.BalanceMonitorKindSub2API, Unit: "usd", CnyPerUsd: 3, AccessToken: "sk-key", Enabled: true}
+	require.NoError(t, sub2api.Insert())
+	assert.InDelta(t, 6000, sample(sub2api.Id), 0.01, "a USD balance uses the recharge price")
+	sub2api.Unit = "cny"
+	save(sub2api, "")
+	assert.InDelta(t, 2000, sample(sub2api.Id), 0.01, "a CNY balance is not converted")
+}

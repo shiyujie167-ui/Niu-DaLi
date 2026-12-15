@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { getStartOfDay } from '@/lib/time'
+
 import type {
   BalanceMonitorRangeParams,
   BalanceMonitorSiteKind,
@@ -43,14 +45,16 @@ export const balanceMonitorQueryKeys = {
     ] as const,
 }
 
-/** 选中的时间段（null 表示没选）换成接口参数；没选的一端不传，由后端按截至现在的 24 小时补上。 */
+/**
+ * 选中的时间段换成接口参数，null 是默认的今天 0 点到现在。结束时间不传，由后端取当前
+ * 时间，页面一直开着也会跟着走，过了 0 点换到新的一天。
+ */
 export function balanceMonitorRangeParams(
   range: { start?: Date; end?: Date } | null
 ): BalanceMonitorRangeParams {
+  const start = range ? range.start : getStartOfDay()
   return {
-    start_timestamp: range?.start
-      ? Math.floor(range.start.getTime() / 1000)
-      : undefined,
+    start_timestamp: start ? Math.floor(start.getTime() / 1000) : undefined,
     end_timestamp: range?.end
       ? Math.floor(range.end.getTime() / 1000)
       : undefined,

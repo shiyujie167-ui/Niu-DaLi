@@ -8459,6 +8459,9 @@
     "Balance monitor": "残高モニター",
     "Balance trend": "残高の推移",
     "Balance unit": "残高の通貨単位",
+    "Recharge price (CNY per USD)": "チャージ単価（CNY/USD）",
+    "What you actually pay for 1 USD of balance on this upstream. Leave empty to use the site exchange rate.": "このアップストリームで残高 1 USD をチャージする際に実際に支払う人民元の額です。空欄の場合はサイトの為替レートを使用します。",
+    "Enter a price between 0 and 1000": "0 から 1000 までの価格を入力してください",
     "Bind site channels": "サイト内チャネルを紐付け",
     "Bind site channels to calculate revenue": "サイト内チャネルを紐付けると収益を計算できます",
     "Bound channels updated": "紐付けチャネルを更新しました",
@@ -8520,7 +8523,6 @@
     "{{count}} requests": "{{count}} リクエスト",
     "{{count}} samples": "{{count}} サンプル",
     "{{online}} of {{total}} online": "{{total}} 件中 {{online}} 件オンライン",
-    "Last 24 hours": "過去 24 時間",
     "{{hours}}h covered": "{{hours}} 時間を集計",
     "{{covered}}h of {{hours}}h covered": "{{hours}} 時間中 {{covered}} 時間を集計"
   }

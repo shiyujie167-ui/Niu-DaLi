@@ -8459,6 +8459,9 @@
     "Balance monitor": "Мониторинг баланса",
     "Balance trend": "Динамика баланса",
     "Balance unit": "Валюта баланса",
+    "Recharge price (CNY per USD)": "Цена пополнения (CNY за USD)",
+    "What you actually pay for 1 USD of balance on this upstream. Leave empty to use the site exchange rate.": "Сколько вы фактически платите за 1 USD баланса в этом источнике. Оставьте пустым, чтобы использовать курс сайта.",
+    "Enter a price between 0 and 1000": "Введите цену от 0 до 1000",
     "Bind site channels": "Привязать каналы сайта",
     "Bind site channels to calculate revenue": "Привяжите каналы сайта, чтобы рассчитать выручку",
     "Bound channels updated": "Привязанные каналы обновлены",
@@ -8520,7 +8523,6 @@
     "{{count}} requests": "Запросов: {{count}}",
     "{{count}} samples": "Образцов: {{count}}",
     "{{online}} of {{total}} online": "В сети: {{online}} из {{total}}",
-    "Last 24 hours": "Последние 24 часа",
     "{{hours}}h covered": "Охвачено {{hours}} ч",
     "{{covered}}h of {{hours}}h covered": "Охвачено {{covered}} ч из {{hours}} ч"
   }

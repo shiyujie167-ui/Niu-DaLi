@@ -20,31 +20,36 @@ import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 import { CompactDateTimeRangePicker } from '@/features/usage-logs/components/compact-date-time-range-picker'
+import { getEndOfDay, getStartOfDay } from '@/lib/time'
 
 export type BalanceMonitorRange = { start?: Date; end?: Date }
 
-const DAY_MS = 24 * 60 * 60 * 1000
-
 /**
  * 余额监控的时间段选择，用的是使用日志的时间选择器。range 为 null 时是默认的
- * 截至现在的 24 小时（随时间滚动）；选过时间段后旁边出现「最近 24 小时」按钮，点它回到默认。
+ * 今天 0 点到现在（随时间滚动）；选过时间段后旁边出现「今天」按钮，点它回到默认。
  */
 export function BalanceMonitorRangePicker(props: {
   range: BalanceMonitorRange | null
   onChange: (range: BalanceMonitorRange | null) => void
 }) {
   const { t } = useTranslation()
-  const now = Date.now()
+
+  const change = (next: BalanceMonitorRange) => {
+    // 日历里的「今天」选到 23:59:59 为止，和默认是同一天，按默认处理才会一直跟着当前时间。
+    const isToday =
+      next.start?.getTime() === getStartOfDay().getTime() &&
+      next.end?.getTime() === getEndOfDay().getTime()
+    const isEmpty = !next.start && !next.end
+    props.onChange(isToday || isEmpty ? null : next)
+  }
 
   return (
     <div className='flex flex-wrap items-center gap-2'>
       <CompactDateTimeRangePicker
-        start={props.range ? props.range.start : new Date(now - DAY_MS)}
-        end={props.range ? props.range.end : new Date(now)}
+        start={props.range ? props.range.start : getStartOfDay()}
+        end={props.range ? props.range.end : new Date()}
         className='w-full sm:w-auto'
-        onChange={(next) =>
-          props.onChange(next.start || next.end ? next : null)
-        }
+        onChange={change}
       />
       {props.range && (
         <Button
@@ -53,7 +58,7 @@ export function BalanceMonitorRangePicker(props: {
           size='sm'
           onClick={() => props.onChange(null)}
         >
-          {t('Last 24 hours')}
+          {t('Today')}
         </Button>
       )}
     </div>
