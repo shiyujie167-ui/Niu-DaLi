@@ -127,6 +127,7 @@ type ChannelOtherSettings struct {
 	ClaudeSignatureRepair                 bool                  `json:"claude_signature_repair,omitempty"`        // Claude 渠道：上游以 400 拒绝无效的思考签名时，是否去掉历史中的思考内容后重发
 	ClaudeJSONKeepAlive                   bool                  `json:"claude_json_keep_alive,omitempty"`         // Claude 渠道：等待非流式响应时，是否定期发送空白字符，避免客户端超时断开
 	ClaudeCacheSession                    bool                  `json:"claude_cache_session,omitempty"`           // Claude 渠道：请求使用提示词缓存但没有会话 ID 时，是否在 metadata.user_id 中补上
+	ClaudeStreamEventGapMs                int                   `json:"claude_stream_event_gap_ms,omitempty"`     // Claude 渠道：流式响应相邻两个事件之间至少间隔的毫秒数，0 为不限制（上游一次发来一批事件、而客户端每次读取只处理一个事件时使用）
 	ClaudeOfficialParams                  bool                  `json:"claude_official_params,omitempty"`         // Claude 渠道：请求带有官方 API 会拒绝的思考、采样参数或 Computer Use 屏幕宽高时，是否像官方一样直接以 400 拒绝（上游放行这些参数时使用）
 	ClaudeUpstreamRejections              bool                  `json:"claude_upstream_rejections,omitempty"`     // Claude 渠道：max_tokens 为负或消息角色无效的请求是否交给上游拒绝，并在报错的响应头中返回上游的 AWS 请求编号
 	ClaudeRequiredFields                  bool                  `json:"claude_required_fields,omitempty"`         // Claude 渠道：缺少 max_tokens、messages 或 anthropic-version 的请求是否像官方一样以 400 拒绝，max_tokens 为 0 时是否原样转发（默认由网关补默认值）

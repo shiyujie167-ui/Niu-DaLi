@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -452,6 +453,12 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	if info.ChannelOtherSettings.ClaudeSignatureCheck {
 		thinking = &thinkingRecorder{model: info.UpstreamModelName, info: info, beta: bindingHeader(resp.Request), blocks: make(map[int64]*bufferedContentBlock)}
 	}
+	// Capped, so a mistyped setting cannot stall a stream.
+	eventGap := min(time.Duration(info.ChannelOtherSettings.ClaudeStreamEventGapMs)*time.Millisecond, 200*time.Millisecond)
+	if info.RelayFormat != types.RelayFormatClaude {
+		eventGap = 0
+	}
+	var lastEvent time.Time
 	var err *types.NewAPIError
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		eventType := gjson.Get(data, "type").String()
@@ -471,7 +478,16 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 				data = fillKimiMessagesCacheBreakdown(data, "usage", cache5m, cache1h)
 			}
 		}
+		// The upstream sends events in bursts, and a client that handles one
+		// event per network read loses the rest of a burst.
+		if wait := eventGap - time.Since(lastEvent); wait > 0 && !lastEvent.IsZero() {
+			select {
+			case <-time.After(wait):
+			case <-c.Request.Context().Done():
+			}
+		}
 		err = handleStreamResponseData(c, info, claudeInfo, data, source)
+		lastEvent = time.Now()
 		if err != nil {
 			sr.Stop(err)
 			return
