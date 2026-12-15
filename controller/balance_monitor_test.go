@@ -13,6 +13,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -549,4 +551,67 @@ func TestBalanceMonitorDiscover(t *testing.T) {
 	last := sites[len(sites)-1]
 	assert.Len(t, last.GetChannelIds(), 12)
 	assert.Contains(t, last.Remark, "#20、#21、#22、#23、#24、#25、#26、#27、#28、#29 等 12 个", "a long channel list is shortened to fit the remark column")
+}
+
+// 上游用特殊端口（如 http://1.2.3.4:8889）时，端口防护只对渠道自己的上游放行。
+func TestBalanceMonitorChannelUpstreamPort(t *testing.T) {
+	previousDB := model.DB
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.BalanceMonitorSite{}))
+	model.DB = db
+	fetchSetting := system_setting.GetFetchSetting()
+	previousFetchSetting := *fetchSetting
+	// 和线上一样只放行常用端口；测试上游在本机，所以放行内网地址。
+	*fetchSetting = system_setting.FetchSetting{
+		EnableSSRFProtection: true,
+		AllowPrivateIp:       true,
+		AllowedPorts:         []string{"80", "443", "8080", "8443"},
+	}
+	service.InitHttpClient()
+	t.Cleanup(func() {
+		model.DB = previousDB
+		*fetchSetting = previousFetchSetting
+	})
+
+	var requests int
+	newUpstream := func() *httptest.Server {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests++
+			switch r.URL.Path {
+			case "/api/status":
+				_, _ = io.WriteString(w, `{"success":true,"data":{"quota_per_unit":500000}}`)
+			case "/api/user/self":
+				_, _ = io.WriteString(w, `{"success":true,"data":{"quota":5000000}}`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(server.Close)
+		return server
+	}
+	upstream, stranger := newUpstream(), newUpstream()
+	baseURL := upstream.URL + "/v1"
+	channel := &model.Channel{Id: 1, Name: "channel", Key: "sk-channel", Status: common.ChannelStatusEnabled, BaseURL: &baseURL}
+	require.NoError(t, db.Create(channel).Error)
+
+	added, _ := balanceMonitorDiscover(t.Context())
+	require.Equal(t, 1, added, "an upstream on an unusual port is identified and added")
+	sites, err := model.GetBalanceMonitorSites()
+	require.NoError(t, err)
+	require.Len(t, sites, 1)
+	assert.Equal(t, model.BalanceMonitorKindNewAPI, sites[0].Kind)
+
+	// 余额用完时渠道常被自动停用，这时更要能看到余额。
+	require.NoError(t, db.Model(channel).Update("status", common.ChannelStatusAutoDisabled).Error)
+	sites[0].AccessToken, sites[0].UserId = "system-token", 1
+	result, err := balanceMonitorFetch(t.Context(), sites[0])
+	require.NoError(t, err)
+	assert.InDelta(t, 10*balanceMonitorCNYRate(), result.Balance, 0.01)
+
+	requests = 0
+	_, err = balanceMonitorFetch(t.Context(), &model.BalanceMonitorSite{BaseUrl: stranger.URL, Kind: model.BalanceMonitorKindNewAPI, AccessToken: "system-token", UserId: 1})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is not allowed", "a port no channel uses stays blocked")
+	assert.Zero(t, requests)
 }

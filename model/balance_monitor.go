@@ -120,6 +120,14 @@ func GetEnabledChannelsWithBaseURL() ([]*Channel, error) {
 	return channels, err
 }
 
+// GetChannelBaseURLs 返回所有渠道填过的上游地址（去重），包括已停用的渠道：
+// 上游余额用完时渠道常被自动停用，这时余额监控仍要能访问它。
+func GetChannelBaseURLs() ([]string, error) {
+	var baseURLs []string
+	err := DB.Model(&Channel{}).Where("base_url <> ?", "").Distinct().Pluck("base_url", &baseURLs).Error
+	return baseURLs, err
+}
+
 func GetBalanceMonitorSiteById(id int) (*BalanceMonitorSite, error) {
 	var site BalanceMonitorSite
 	if err := DB.First(&site, id).Error; err != nil {
