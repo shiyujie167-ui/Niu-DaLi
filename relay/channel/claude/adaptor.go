@@ -336,6 +336,13 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 			return nil, err
 		}
 	}
+	if !passThrough && info.GetChannelType() == constant.ChannelTypeAnthropic && info.UsingGroup != "" &&
+		info.ChannelOtherSettings.ClaudeSignatureDedupGroup == info.UsingGroup && resp.StatusCode == http.StatusOK {
+		resp, err = selectDistinctReply(c, info, resp)
+		if err != nil {
+			return nil, err
+		}
+	}
 	// A channel param override can turn streaming on for a client that asked
 	// for JSON.
 	if !info.IsStream && resp.StatusCode == http.StatusOK && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
