@@ -29,7 +29,7 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 		}
 		return PolicyDecision{Action: "stop", Reason: "strict_session", Source: source}
 	}
-	if GetChannelConstraints(c).SuppressesRetry() || bedrockWebToolsPinned(c) {
+	if GetChannelConstraints(c).SuppressesRetry() || bedrockWebToolsPinned(c) || c.GetInt(computerToolsetUpstreamKey) != 0 {
 		return PolicyDecision{Action: "stop", Reason: "pinned_channel", Source: "channel_constraint"}
 	}
 	if common.GetContextKeyBool(c, constant.ContextKeyStreamStarted) {
@@ -73,7 +73,8 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	}
 	upstreamURLs := common.UpstreamAddresses(c)
 	logger.LogError(c, common.LogText("channel error (channel #%d, status code: %d): %s", channelError.ChannelId, err.StatusCode, common.LocalLogPreview(err.MaskSensitiveErrorWithStatusCode(upstreamURLs...))))
-	if ShouldDisableChannel(err) && channelError.AutoBan {
+	// A supplemental upstream failure is not evidence that the primary key failed.
+	if c.GetInt(computerToolsetUpstreamKey) == 0 && ShouldDisableChannel(err) && channelError.AutoBan {
 		disable := true
 		// A key of a multi-key channel survives transient balance errors until it
 		// fails with them several times in a row.
