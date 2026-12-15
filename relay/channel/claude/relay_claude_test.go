@@ -154,6 +154,61 @@ func TestClaudeStreamBodyClosesUpstream(t *testing.T) {
 	}
 }
 
+type flushClock struct {
+	*httptest.ResponseRecorder
+	start   time.Time
+	flushes []time.Duration
+}
+
+func (w *flushClock) Flush() {
+	w.flushes = append(w.flushes, time.Since(w.start))
+	w.ResponseRecorder.Flush()
+}
+
+// An upstream that sends a burst of events must not reach the client as one
+// burst on a channel that sets a gap between events.
+func TestClaudeStreamHandlerSpacesEvents(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	const burst = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n" +
+		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n" +
+		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+	for _, tc := range []struct {
+		name  string
+		gapMs int
+		want  []time.Duration
+	}{
+		{name: "no gap by default", want: []time.Duration{0, 0, 0, 0}},
+		{name: "gap between events", gapMs: 20, want: []time.Duration{0, 20 * time.Millisecond, 40 * time.Millisecond, 60 * time.Millisecond}},
+		{name: "gap is capped", gapMs: 60000, want: []time.Duration{0, 200 * time.Millisecond, 400 * time.Millisecond, 600 * time.Millisecond}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				writer := &flushClock{ResponseRecorder: httptest.NewRecorder(), start: time.Now()}
+				c, _ := gin.CreateTestContext(writer)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				info := &relaycommon.RelayInfo{
+					RelayFormat: types.RelayFormatClaude,
+					DisablePing: true,
+					ChannelMeta: &relaycommon.ChannelMeta{
+						UpstreamModelName:    "claude-opus-5-5",
+						ChannelOtherSettings: dto.ChannelOtherSettings{ClaudeStreamEventGapMs: tc.gapMs},
+					},
+				}
+
+				_, apiErr := ClaudeStreamHandler(c, &http.Response{Body: io.NopCloser(strings.NewReader(burst))}, info)
+				require.Nil(t, apiErr)
+				assert.Equal(t, tc.want, writer.flushes)
+				assert.Equal(t, 4, strings.Count(writer.Body.String(), "event: "))
+			})
+		})
+	}
+}
+
 // A retry writes into the same client response, so it is only allowed while the
 // client has not received any event of the failed attempt.
 func TestClaudeStreamErrorRetriesOnlyBeforeFirstEvent(t *testing.T) {
