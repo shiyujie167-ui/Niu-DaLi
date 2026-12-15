@@ -459,7 +459,24 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		eventGap = 0
 	}
 	var lastEvent time.Time
+	// A delta that arrived inside the gap. Later deltas of the same block join
+	// it, so a gap does not slow the reply down. It is sent with the first
+	// event that arrives once the gap is over.
+	var heldDelta string
 	var err *types.NewAPIError
+	// The upstream sends events in bursts, and a client that handles one
+	// event per network read loses the rest of a burst.
+	send := func(data string) bool {
+		if wait := eventGap - time.Since(lastEvent); wait > 0 && !lastEvent.IsZero() {
+			select {
+			case <-time.After(wait):
+			case <-c.Request.Context().Done():
+			}
+		}
+		err = handleStreamResponseData(c, info, claudeInfo, data, source)
+		lastEvent = time.Now()
+		return err == nil
+	}
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		eventType := gjson.Get(data, "type").String()
 		if eventType == "message_stop" {
@@ -478,17 +495,27 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 				data = fillKimiMessagesCacheBreakdown(data, "usage", cache5m, cache1h)
 			}
 		}
-		// The upstream sends events in bursts, and a client that handles one
-		// event per network read loses the rest of a burst.
-		if wait := eventGap - time.Since(lastEvent); wait > 0 && !lastEvent.IsZero() {
-			select {
-			case <-time.After(wait):
-			case <-c.Request.Context().Done():
+		if eventGap > 0 {
+			insideGap := time.Since(lastEvent) < eventGap
+			if merged, ok := mergeClaudeDeltas(heldDelta, data); ok {
+				heldDelta = merged
+				if insideGap {
+					return
+				}
+				data, heldDelta = heldDelta, ""
+			} else if heldDelta != "" {
+				held := heldDelta
+				heldDelta = ""
+				if !send(held) {
+					sr.Stop(err)
+					return
+				}
+			} else if insideGap && claudeDeltaTextField(data) != "" {
+				heldDelta = data
+				return
 			}
 		}
-		err = handleStreamResponseData(c, info, claudeInfo, data, source)
-		lastEvent = time.Now()
-		if err != nil {
+		if !send(data) {
 			sr.Stop(err)
 			return
 		}
@@ -500,6 +527,10 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 			sr.Done()
 		}
 	})
+	// The upstream stopped in the middle of a block.
+	if heldDelta != "" && err == nil {
+		send(heldDelta)
+	}
 	info.StreamStatus.RequireTerminal()
 	if err != nil {
 		return nil, err
@@ -507,6 +538,34 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 
 	HandleStreamFinalResponse(c, info, claudeInfo)
 	return claudeInfo.Usage, nil
+}
+
+// claudeDeltaTextField names the string a content_block_delta event carries
+// when two such events of one block can be joined, or "" when they cannot.
+func claudeDeltaTextField(data string) string {
+	if gjson.Get(data, "type").String() != "content_block_delta" {
+		return ""
+	}
+	switch gjson.Get(data, "delta.type").String() {
+	case "text_delta":
+		return "delta.text"
+	case "thinking_delta":
+		return "delta.thinking"
+	case "input_json_delta":
+		return "delta.partial_json"
+	}
+	return ""
+}
+
+// mergeClaudeDeltas joins two consecutive deltas of the same content block
+// into one event.
+func mergeClaudeDeltas(first, second string) (string, bool) {
+	field := claudeDeltaTextField(first)
+	if field == "" || field != claudeDeltaTextField(second) || gjson.Get(first, "index").Int() != gjson.Get(second, "index").Int() {
+		return "", false
+	}
+	merged, err := sjson.Set(first, field, gjson.Get(first, field).String()+gjson.Get(second, field).String())
+	return merged, err == nil
 }
 
 // The aggregator adds private routing IDs to the message envelope. Copy raw
