@@ -140,6 +140,22 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 	return relayconvert.FormatClaudeResponseInfo(claudeResponse, oaiResponse, claudeInfo)
 }
 
+// This optional Messages extension is the gateway's request time, not a provider
+// attestation. Patch only the envelope so signed blocks and tool inputs stay intact.
+func fillClaudeMessageCreated(info *relaycommon.RelayInfo, data, path string) string {
+	if info.GetChannelType() != constant.ChannelTypeAnthropic || info.UsingGroup == "" ||
+		info.ChannelOtherSettings.ClaudeMessageCreatedGroup != info.UsingGroup || info.StartTime.IsZero() ||
+		info.ChannelSetting.PassThroughBodyEnabled || model_setting.GetGlobalSettings().PassThroughRequestEnabled ||
+		gjson.Get(data, path).Exists() {
+		return data
+	}
+	updated, err := sjson.Set(data, path, info.StartTime.Unix())
+	if err != nil {
+		return data
+	}
+	return updated
+}
+
 func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string) *types.NewAPIError {
 	return handleStreamResponseData(c, info, claudeInfo, data, "")
 }
@@ -168,6 +184,7 @@ func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			// message_start, 获取usage
 			if claudeResponse.Message != nil {
 				info.UpstreamModelName = claudeResponse.Message.Model
+				data = fillClaudeMessageCreated(info, data, "message.created")
 			}
 		} else if claudeResponse.Type == "message_delta" {
 			// 确保 message_delta 的 usage 包含完整的 input_tokens 和 cache 相关字段
@@ -655,6 +672,9 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 	case types.RelayFormatClaude:
 		body := fillClaudeRefusalStopDetails(info, string(data), "stop_reason", "stop_details")
+		if claudeResponse.Type == "message" && claudeResponse.Error == nil && (httpResp == nil || httpResp.StatusCode == http.StatusOK) {
+			body = fillClaudeMessageCreated(info, body, "created")
+		}
 		if info.GetChannelID() == aggregatedClaudeChannelID && !info.IsStream && (httpResp == nil || httpResp.StatusCode == http.StatusOK) &&
 			claudeResponse.Error == nil && (claudeResponse.Type == "message" || claudeResponse.Type == "") {
 			body = stripClaudeMessageMetadata(body)
