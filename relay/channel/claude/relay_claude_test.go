@@ -22,6 +22,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func commonPointer[T any](value T) *T {
@@ -177,14 +178,22 @@ func TestClaudeStreamHandlerSpacesEvents(t *testing.T) {
 		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n" +
 		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n" +
 		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+	// The same burst with its text split over three deltas of one block.
+	split := strings.Replace(burst, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n",
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"he\"}}\n\n"+
+			"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"l\"}}\n\n"+
+			"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"lo\"}}\n\n", 1)
+	require.NotEqual(t, burst, split)
 	for _, tc := range []struct {
 		name  string
+		body  string
 		gapMs int
 		want  []time.Duration
 	}{
-		{name: "no gap by default", want: []time.Duration{0, 0, 0, 0}},
-		{name: "gap between events", gapMs: 20, want: []time.Duration{0, 20 * time.Millisecond, 40 * time.Millisecond, 60 * time.Millisecond}},
-		{name: "gap is capped", gapMs: 60000, want: []time.Duration{0, 200 * time.Millisecond, 400 * time.Millisecond, 600 * time.Millisecond}},
+		{name: "no gap by default", body: split, want: []time.Duration{0, 0, 0, 0, 0, 0}},
+		{name: "gap between events", body: burst, gapMs: 20, want: []time.Duration{0, 20 * time.Millisecond, 40 * time.Millisecond, 60 * time.Millisecond}},
+		{name: "deltas inside the gap leave as one event", body: split, gapMs: 20, want: []time.Duration{0, 20 * time.Millisecond, 40 * time.Millisecond, 60 * time.Millisecond}},
+		{name: "gap is capped", body: burst, gapMs: 60000, want: []time.Duration{0, 200 * time.Millisecond, 400 * time.Millisecond, 600 * time.Millisecond}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -200,10 +209,14 @@ func TestClaudeStreamHandlerSpacesEvents(t *testing.T) {
 					},
 				}
 
-				_, apiErr := ClaudeStreamHandler(c, &http.Response{Body: io.NopCloser(strings.NewReader(burst))}, info)
+				_, apiErr := ClaudeStreamHandler(c, &http.Response{Body: io.NopCloser(strings.NewReader(tc.body))}, info)
 				require.Nil(t, apiErr)
 				assert.Equal(t, tc.want, writer.flushes)
-				assert.Equal(t, 4, strings.Count(writer.Body.String(), "event: "))
+				var text strings.Builder
+				for line := range strings.SplitSeq(writer.Body.String(), "\n") {
+					text.WriteString(gjson.Get(strings.TrimPrefix(line, "data: "), "delta.text").String())
+				}
+				assert.Equal(t, "hello", text.String())
 			})
 		})
 	}
