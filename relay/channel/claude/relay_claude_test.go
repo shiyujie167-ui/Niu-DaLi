@@ -855,6 +855,91 @@ func TestClaudeResponsePassesInputTransformationsThrough(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "data: "+event+"\n")
 }
 
+func TestClaudeMessageCreatedGroup(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const body = `{"type":"message","role":"assistant","id":"msg_1","model":"claude-opus-5-5","content":[],"extra":9007199254740993,"usage":{"input_tokens":4,"output_tokens":1}}`
+	const delta = `{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"test-signature"}}`
+	t.Run("buffered stream uses the same channel setting", func(t *testing.T) {
+		oldTimeout := constant.StreamingTimeout
+		constant.StreamingTimeout = 30
+		t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+		info := &relaycommon.RelayInfo{
+			RelayFormat: types.RelayFormatClaude,
+			UsingGroup:  "pool",
+			StartTime:   time.Unix(1737000000, 0),
+			ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeAnthropic},
+		}
+		require.NoError(t, common.UnmarshalJsonStr(`{"claude_message_created_group":"pool"}`, &info.ChannelOtherSettings))
+		events := `data: {"type":"message_start","message":` + body + "}\n\n" +
+			`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}` + "\n\n" +
+			`data: {"type":"message_stop"}` + "\n\n"
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(events))}
+		require.NoError(t, bufferClaudeStream(resp))
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		_, apiErr := ClaudeHandler(c, resp, info)
+		require.Nil(t, apiErr)
+		assert.Equal(t, "1737000000", gjson.Get(w.Body.String(), "created").Raw)
+		assert.Equal(t, "9007199254740993", gjson.Get(w.Body.String(), "extra").Raw)
+	})
+
+	for _, tc := range []struct {
+		name, configured, group string
+		existing, passThrough   bool
+		want                    string
+	}{
+		{name: "enabled", configured: "pool", group: "pool", want: "1737000000"},
+		{name: "off by default", group: "pool"},
+		{name: "no group"},
+		{name: "other group", configured: "pool", group: "pool-2"},
+		{name: "pass through", configured: "pool", group: "pool", passThrough: true},
+		{name: "keep provider time", configured: "pool", group: "pool", existing: true, want: "1711111111"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &relaycommon.RelayInfo{
+				RelayFormat: types.RelayFormatClaude,
+				UsingGroup:  tc.group,
+				StartTime:   time.Unix(1737000000, 987654321),
+				ChannelMeta: &relaycommon.ChannelMeta{
+					ChannelType:          constant.ChannelTypeAnthropic,
+					UpstreamModelName:    "claude-opus-5-5",
+					ChannelSetting:       dto.ChannelSettings{PassThroughBodyEnabled: tc.passThrough},
+					ChannelOtherSettings: dto.ChannelOtherSettings{ClaudeMessageCreatedGroup: tc.configured},
+				},
+			}
+			message := body
+			if tc.existing {
+				message = strings.Replace(message, "{", `{"created":1711111111,`, 1)
+			}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			require.Nil(t, HandleClaudeResponseData(c, info, &ClaudeResponseInfo{}, &http.Response{StatusCode: http.StatusOK}, []byte(message)))
+			got := w.Body.String()
+			assert.Equal(t, tc.want, gjson.Get(got, "created").Raw)
+			assert.Equal(t, gjson.Get(message, "usage").Raw, gjson.Get(got, "usage").Raw)
+			assert.Equal(t, "9007199254740993", gjson.Get(got, "extra").Raw)
+			if tc.want == "" || tc.existing {
+				assert.Equal(t, message, got)
+			}
+
+			w = httptest.NewRecorder()
+			c, _ = gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info.IsStream = true
+			state := &ClaudeResponseInfo{Usage: &dto.Usage{}}
+			require.Nil(t, HandleStreamResponseData(c, info, state, `{"type":"message_start","message":`+message+`}`))
+			require.Nil(t, HandleStreamResponseData(c, info, state, delta))
+			require.Nil(t, HandleStreamResponseData(c, info, state, `{"type":"message_stop"}`))
+			assert.Contains(t, w.Body.String(), `data: {"type":"message_start","message":`+got+"}\n")
+			assert.Contains(t, w.Body.String(), "data: "+delta+"\n")
+			assert.Contains(t, w.Body.String(), "data: {\"type\":\"message_stop\"}\n")
+			assert.Equal(t, strings.Count(got, `"created"`), strings.Count(w.Body.String(), `"created"`))
+		})
+	}
+}
+
 func TestClaudeThinkingTokensMapToOpenAIReasoningTokens(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
