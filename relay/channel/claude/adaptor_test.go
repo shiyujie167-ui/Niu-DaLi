@@ -420,7 +420,7 @@ func TestClaude177IssuesBindingCompatibleHistory(t *testing.T) {
 				c.Request.Header.Set("anthropic-beta", header)
 				info := &relaycommon.RelayInfo{
 					UserId: user, OriginModelName: model, Request: &original, RelayFormat: types.RelayFormatClaude, IsStream: stream, DisablePing: true,
-					ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeAnthropic, ChannelId: id, UpstreamModelName: model, ChannelOtherSettings: dto.ChannelOtherSettings{ClaudeSignatureCheck: true}},
+					ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeAnthropic, ChannelId: id, UpstreamModelName: model, ChannelOtherSettings: dto.ChannelOtherSettings{ClaudeSignatureCheck: true, ClaudeAutoBinding: true}},
 				}
 				copy, err := common.DeepCopy(&original)
 				require.NoError(t, err)
@@ -492,11 +492,13 @@ func TestClaude177IssuesBindingCompatibleHistory(t *testing.T) {
 			_, err = a.ConvertClaudeRequest(ctx, turn, input)
 			require.ErrorContains(t, err, "gateway_prefix_binding_mismatch")
 			assert.Equal(t, "reject", common.GetContextKeyString(ctx, constant.ContextKeyClaudeBindingAction))
-			for _, mode := range []string{"deferred tool", "prefix override", "model modifier", "pass through", "repair"} {
+			for _, mode := range []string{"switch off", "deferred tool", "prefix override", "model modifier", "pass through", "repair"} {
 				t.Run(mode, func(t *testing.T) {
 					ctx, turn, _ := makeTurn(177, 1, prefix, adaptive, other)
 					original := turn.Request.(*dto.ClaudeRequest)
 					switch mode {
+					case "switch off":
+						turn.ChannelOtherSettings.ClaudeAutoBinding = false
 					case "deferred tool":
 						original.Tools = []any{map[string]any{"name": "a", "defer_loading": true}}
 					case "prefix override":

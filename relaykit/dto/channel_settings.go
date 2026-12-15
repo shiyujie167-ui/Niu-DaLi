@@ -122,30 +122,31 @@ type ChannelOtherSettings struct {
 	VertexProjectID                       string                `json:"vertex_project_id,omitempty"`  // 仅当 vertex_key_type=api_key 时使用；JSON 模式下从 service account 解析
 	VertexAPIVersion                      string                `json:"vertex_api_version,omitempty"` // Google 模型（Gemini、Imagen）请求路径版本："v1"（默认）或 "v1beta1"
 	OpenRouterEnterprise                  *bool                 `json:"openrouter_enterprise,omitempty"`
-	ClaudeBetaQuery                       bool                  `json:"claude_beta_query,omitempty"`           // Claude 渠道是否强制追加 ?beta=true
-	ClaudeRequestRepair                   bool                  `json:"claude_request_repair,omitempty"`       // Claude 渠道：上游以 400 拒绝格式有误的请求时，是否修正后重发
-	ClaudeSignatureRepair                 bool                  `json:"claude_signature_repair,omitempty"`     // Claude 渠道：上游以 400 拒绝无效的思考签名时，是否去掉历史中的思考内容后重发
-	ClaudeJSONKeepAlive                   bool                  `json:"claude_json_keep_alive,omitempty"`      // Claude 渠道：等待非流式响应时，是否定期发送空白字符，避免客户端超时断开
-	ClaudeCacheSession                    bool                  `json:"claude_cache_session,omitempty"`        // Claude 渠道：请求使用提示词缓存但没有会话 ID 时，是否在 metadata.user_id 中补上
-	ClaudeOfficialParams                  bool                  `json:"claude_official_params,omitempty"`      // Claude 渠道：请求带有官方 API 会拒绝的思考、采样参数或 Computer Use 屏幕宽高时，是否像官方一样直接以 400 拒绝（上游放行这些参数时使用）
-	ClaudeUpstreamRejections              bool                  `json:"claude_upstream_rejections,omitempty"`  // Claude 渠道：max_tokens 为负或消息角色无效的请求是否交给上游拒绝，并在报错的响应头中返回上游的 AWS 请求编号
-	ClaudeRequiredFields                  bool                  `json:"claude_required_fields,omitempty"`      // Claude 渠道：缺少 max_tokens、messages 或 anthropic-version 的请求是否像官方一样以 400 拒绝，max_tokens 为 0 时是否原样转发（默认由网关补默认值）
-	ClaudeClientVersionCheck              bool                  `json:"claude_client_version_check,omitempty"` // Claude 渠道：Claude Code 版本过低、不支持所请求的模型时，是否直接以 400 提示升级
-	ClaudeSystemBinding                   bool                  `json:"claude_system_binding,omitempty"`       // Claude 渠道：同一会话中途更改系统提示词的请求，是否直接以 400 拒绝
-	ClaudeSignatureCheck                  bool                  `json:"claude_signature_check,omitempty"`      // Claude 渠道：思考内容被改过或换了模型的请求，是否直接以 400 拒绝（上游放行这些请求时使用）
-	ClaudeComputerFallback                bool                  `json:"claude_computer_fallback,omitempty"`    // Claude 渠道：上游暂时不能用 Computer Use 工具（503）时，是否换成同名的普通工具重发
-	ClaudeRefusalStopDetails              bool                  `json:"claude_refusal_stop_details,omitempty"` // Claude 渠道：拒答（stop_reason=refusal）但上游未返回 stop_details 时，是否补全 stop_details 的 refusal 类型
+	ClaudeBetaQuery                       bool                  `json:"claude_beta_query,omitempty"`              // Claude 渠道是否强制追加 ?beta=true
+	ClaudeRequestRepair                   bool                  `json:"claude_request_repair,omitempty"`          // Claude 渠道：上游以 400 拒绝格式有误的请求时，是否修正后重发
+	ClaudeSignatureRepair                 bool                  `json:"claude_signature_repair,omitempty"`        // Claude 渠道：上游以 400 拒绝无效的思考签名时，是否去掉历史中的思考内容后重发
+	ClaudeJSONKeepAlive                   bool                  `json:"claude_json_keep_alive,omitempty"`         // Claude 渠道：等待非流式响应时，是否定期发送空白字符，避免客户端超时断开
+	ClaudeCacheSession                    bool                  `json:"claude_cache_session,omitempty"`           // Claude 渠道：请求使用提示词缓存但没有会话 ID 时，是否在 metadata.user_id 中补上
+	ClaudeOfficialParams                  bool                  `json:"claude_official_params,omitempty"`         // Claude 渠道：请求带有官方 API 会拒绝的思考、采样参数或 Computer Use 屏幕宽高时，是否像官方一样直接以 400 拒绝（上游放行这些参数时使用）
+	ClaudeUpstreamRejections              bool                  `json:"claude_upstream_rejections,omitempty"`     // Claude 渠道：max_tokens 为负或消息角色无效的请求是否交给上游拒绝，并在报错的响应头中返回上游的 AWS 请求编号
+	ClaudeRequiredFields                  bool                  `json:"claude_required_fields,omitempty"`         // Claude 渠道：缺少 max_tokens、messages 或 anthropic-version 的请求是否像官方一样以 400 拒绝，max_tokens 为 0 时是否原样转发（默认由网关补默认值）
+	ClaudeClientVersionCheck              bool                  `json:"claude_client_version_check,omitempty"`    // Claude 渠道：Claude Code 版本过低、不支持所请求的模型时，是否直接以 400 提示升级
+	ClaudeSystemBinding                   bool                  `json:"claude_system_binding,omitempty"`          // Claude 渠道：同一会话中途更改系统提示词的请求，是否直接以 400 拒绝
+	ClaudeSignatureCheck                  bool                  `json:"claude_signature_check,omitempty"`         // Claude 渠道：思考内容被改过或换了模型的请求，是否直接以 400 拒绝（上游放行这些请求时使用）
+	ClaudeAutoBinding                     bool                  `json:"claude_auto_binding,omitempty"`            // Claude 渠道：Opus 5.5 自适应思考的首轮请求，是否由网关加上思考绑定 beta 头（会改变上游返回的签名结构和响应字段，默认不加）
+	ClaudeComputerFallback                bool                  `json:"claude_computer_fallback,omitempty"`       // Claude 渠道：上游暂时不能用 Computer Use 工具（503）时，是否换成同名的普通工具重发
+	ClaudeRefusalStopDetails              bool                  `json:"claude_refusal_stop_details,omitempty"`    // Claude 渠道：拒答（stop_reason=refusal）但上游未返回 stop_details 时，是否补全 stop_details 的 refusal 类型
 	ClaudeSafetyRefusal                   bool                  `json:"claude_safety_refusal,omitempty"`          // Claude 渠道：请求文本命中下方关键词时，是否由网关直接返回 stop_reason=refusal 的拒答（明确标注为网关拦截、不发往上游）
 	ClaudeSafetyRefusalKeywords           string                `json:"claude_safety_refusal_keywords,omitempty"` // Claude 渠道：触发网关拒答的关键词，每行一个、不区分大小写；留空则不拦截
-	WebSearchChannelID                    int                   `json:"web_search_channel_id,omitempty"`       // 上游不能联网搜索时，带 web_search / web_fetch 工具的请求改由这个渠道发送
-	ReasoningRepair                       bool                  `json:"reasoning_repair,omitempty"`            // OpenAI 渠道：上游无法验证 Responses 历史中的加密推理内容时，是否去掉加密推理后重发
-	AllowServiceTier                      bool                  `json:"allow_service_tier,omitempty"`          // 是否允许 service_tier 透传（默认过滤以避免额外计费）
-	AllowInferenceGeo                     bool                  `json:"allow_inference_geo,omitempty"`         // 是否允许 inference_geo 透传（仅 Claude，默认过滤以满足数据驻留合规
-	AllowSpeed                            bool                  `json:"allow_speed,omitempty"`                 // 是否允许 speed 透传（仅 Claude，默认过滤以避免意外切换推理速度模式）
-	AllowSafetyIdentifier                 bool                  `json:"allow_safety_identifier,omitempty"`     // 是否允许 safety_identifier 透传（默认过滤以保护用户隐私）
-	DisableStore                          bool                  `json:"disable_store,omitempty"`               // 是否禁用 store 透传（默认允许透传，禁用后可能导致 Codex 无法使用）
-	AllowIncludeObfuscation               bool                  `json:"allow_include_obfuscation,omitempty"`   // 是否允许 stream_options.include_obfuscation 透传（默认过滤以避免关闭流混淆保护）
-	DisableTaskPollingSleep               bool                  `json:"disable_task_polling_sleep,omitempty"`  // 是否跳过异步任务轮询间隔
+	WebSearchChannelID                    int                   `json:"web_search_channel_id,omitempty"`          // 上游不能联网搜索时，带 web_search / web_fetch 工具的请求改由这个渠道发送
+	ReasoningRepair                       bool                  `json:"reasoning_repair,omitempty"`               // OpenAI 渠道：上游无法验证 Responses 历史中的加密推理内容时，是否去掉加密推理后重发
+	AllowServiceTier                      bool                  `json:"allow_service_tier,omitempty"`             // 是否允许 service_tier 透传（默认过滤以避免额外计费）
+	AllowInferenceGeo                     bool                  `json:"allow_inference_geo,omitempty"`            // 是否允许 inference_geo 透传（仅 Claude，默认过滤以满足数据驻留合规
+	AllowSpeed                            bool                  `json:"allow_speed,omitempty"`                    // 是否允许 speed 透传（仅 Claude，默认过滤以避免意外切换推理速度模式）
+	AllowSafetyIdentifier                 bool                  `json:"allow_safety_identifier,omitempty"`        // 是否允许 safety_identifier 透传（默认过滤以保护用户隐私）
+	DisableStore                          bool                  `json:"disable_store,omitempty"`                  // 是否禁用 store 透传（默认允许透传，禁用后可能导致 Codex 无法使用）
+	AllowIncludeObfuscation               bool                  `json:"allow_include_obfuscation,omitempty"`      // 是否允许 stream_options.include_obfuscation 透传（默认过滤以避免关闭流混淆保护）
+	DisableTaskPollingSleep               bool                  `json:"disable_task_polling_sleep,omitempty"`     // 是否跳过异步任务轮询间隔
 	AwsKeyType                            AwsKeyType            `json:"aws_key_type,omitempty"`
 	AwsApiType                            AwsApiType            `json:"aws_api_type,omitempty"`
 	UpstreamModelUpdateCheckEnabled       bool                  `json:"upstream_model_update_check_enabled,omitempty"`        // 是否检测上游模型更新

@@ -22,6 +22,9 @@ const thinkingBindingBeta = "thinking-binding-controls-2026-08-01"
 // On this route an Opus 5.5 block issued without the binding beta is not
 // reliably readable with it. Request compatible signatures from the first
 // adaptive turn. Never change a client-supplied binding mode.
+//
+// The beta changes the signature structure and the response fields that the
+// upstream returns, so the channel must turn this on.
 func canStartBinding(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ClaudeRequest) bool {
 	if c == nil || c.Request == nil || info.GetChannelID() != aggregatedClaudeChannelID ||
 		info.ChannelType != constant.ChannelTypeAnthropic || info.RelayFormat != types.RelayFormatClaude ||
@@ -30,6 +33,7 @@ func canStartBinding(c *gin.Context, info *relaycommon.RelayInfo, request *dto.C
 		return false
 	}
 	if request.Thinking == nil || request.Thinking.Type != "adaptive" || usesThinkingBinding(c, request) ||
+		!info.ChannelOtherSettings.ClaudeAutoBinding ||
 		!info.ChannelOtherSettings.ClaudeSignatureCheck || info.ChannelSetting.PassThroughBodyEnabled ||
 		info.ChannelOtherSettings.ClaudeRequestRepair || info.ChannelOtherSettings.ClaudeSignatureRepair ||
 		model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.SystemPrompt != "" ||
