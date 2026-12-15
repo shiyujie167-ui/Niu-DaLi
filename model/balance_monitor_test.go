@@ -113,6 +113,7 @@ func TestBalanceMonitorSpendDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, int64(900), spend.Covered, "failed samples are skipped and gaps beyond the limit are excluded")
 			assert.Equal(t, base, spend.FirstTs)
 			assert.Equal(t, samples[len(samples)-1].Ts, spend.LastTs)
+			assert.Equal(t, []BalanceMonitorRange{{Start: base + 300, End: base + 900}}, spend.TopUpRanges, "only the interval with a balance rise is a top-up range")
 			assert.Equal(t, []BalanceMonitorRange{{Start: base, End: base + 900}}, spend.Ranges,
 				"adjacent covered intervals merge and the over-limit gap is not a revenue range")
 

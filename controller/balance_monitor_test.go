@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -431,6 +432,72 @@ func TestBalanceMonitorBuildWindowReason(t *testing.T) {
 			assert.Equal(t, tt.want == "", view.Available)
 			assert.Equal(t, tt.want, view.Reason)
 			assert.Equal(t, float64(tt.end-tt.start)/3600, view.Hours)
+		})
+	}
+}
+
+// TestBalanceMonitorBuildWindowTopUp 验证充值那一段里被抵掉的消耗会补进成本和充值额。
+func TestBalanceMonitorBuildWindowTopUp(t *testing.T) {
+	const start = int64(1_800_000_000)
+	quotaPerCny := common.QuotaPerUnit / balanceMonitorCNYRate()
+	type interval struct{ revenue, used, recharge float64 }
+	tests := []struct {
+		name                             string
+		intervals                        []interval
+		wantRevenue, wantCost, wantTopUp float64
+	}{
+		{
+			"usage hidden by a top-up is priced like the rest of the range",
+			[]interval{{100, 80, 0}, {300, 240, 5000}, {500, 400, 0}},
+			900, 720, 5000,
+		},
+		{
+			"several top-ups each get their own usage back",
+			[]interval{{600, 480, 0}, {100, 80, 1000}, {50, 40, 1000}},
+			750, 600, 2000,
+		},
+		{
+			"a top-up without traffic adds no cost",
+			[]interval{{100, 80, 0}, {0, 0, 5000}, {100, 80, 0}},
+			200, 160, 5000,
+		},
+		{
+			"little revenue outside the top-up cannot inflate the cost beyond the measured one",
+			[]interval{{1, 10, 0}, {300, 240, 5000}, {0, 0, 0}},
+			301, 20, 4770,
+		},
+		{
+			"without revenue outside the top-up there is no ratio to apply",
+			[]interval{{0, 10, 0}, {300, 240, 5000}, {0, 0, 0}},
+			300, 10, 4760,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			previousDB, previousLogDB := model.DB, model.LOG_DB
+			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+			require.NoError(t, err)
+			require.NoError(t, db.AutoMigrate(&model.BalanceMonitorSnapshot{}, &model.Log{}))
+			model.DB, model.LOG_DB = db, db
+			t.Cleanup(func() { model.DB, model.LOG_DB = previousDB, previousLogDB })
+
+			ts, balance := start, 10000.0
+			require.NoError(t, model.InsertBalanceMonitorSnapshot(&model.BalanceMonitorSnapshot{SiteId: 1, Ts: ts, Ok: true, Balance: balance}))
+			for _, step := range tt.intervals {
+				require.NoError(t, db.Create(&model.Log{ChannelId: 1, Type: model.LogTypeConsume, Quota: int(math.Round(step.revenue * quotaPerCny)), CreatedAt: ts + 60}).Error)
+				ts += 900
+				balance += step.recharge - step.used
+				require.NoError(t, model.InsertBalanceMonitorSnapshot(&model.BalanceMonitorSnapshot{SiteId: 1, Ts: ts, Ok: true, Balance: balance}))
+			}
+
+			view := balanceMonitorBuildWindow(&model.BalanceMonitorSite{Id: 1}, []int{1}, start, ts, ts, nil, false)
+			require.True(t, view.Available, view.Reason)
+			assert.InDelta(t, tt.wantRevenue, view.RevenueCny, 0.01)
+			assert.InDelta(t, tt.wantCost, view.CostCny, 0.01)
+			assert.InDelta(t, tt.wantTopUp, view.TopUpCny, 0.01)
+			assert.InDelta(t, tt.wantRevenue-tt.wantCost, view.ProfitCny, 0.01)
+			assert.InDelta(t, (tt.wantRevenue-tt.wantCost)/tt.wantRevenue, view.Margin, 0.0001, "the page shows the margin with one decimal")
+			assert.InDelta(t, 10000-balance, view.CostCny-view.TopUpCny, 0.01, "cost and top-up still explain the balance change")
 		})
 	}
 }
