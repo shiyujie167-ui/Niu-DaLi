@@ -8459,6 +8459,9 @@
     "Balance monitor": "餘額監控",
     "Balance trend": "餘額趨勢",
     "Balance unit": "餘額單位",
+    "Recharge price (CNY per USD)": "儲值價（人民幣/美元）",
+    "What you actually pay for 1 USD of balance on this upstream. Leave empty to use the site exchange rate.": "在這個上游儲值 1 美元餘額實際付多少人民幣。留空則按站內匯率計算。",
+    "Enter a price between 0 and 1000": "請輸入 0 到 1000 之間的價格",
     "Bind site channels": "綁定站點渠道",
     "Bind site channels to calculate revenue": "綁定站內渠道後即可計算收入",
     "Bound channels updated": "已更新綁定渠道",
@@ -8520,7 +8523,6 @@
     "{{count}} requests": "{{count}} 次請求",
     "{{count}} samples": "{{count}} 個取樣",
     "{{online}} of {{total}} online": "{{total}} 個中 {{online}} 個在線",
-    "Last 24 hours": "最近 24 小時",
     "{{hours}}h covered": "統計 {{hours}} 小時",
     "{{covered}}h of {{hours}}h covered": "{{hours}} 小時中可用 {{covered}} 小時"
   }

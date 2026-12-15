@@ -34,8 +34,8 @@ import (
 //   - newapi / oneapi：GET /api/user/self（凭据过期时用 cookie 刷新一次）
 //   - generic：依次探测常见用户信息接口并深度查找余额字段
 //
-// 所有余额最终都换算成人民币，与站内计费规则保持一致：
-// new-api 系为 quota ÷ quota_per_unit × 汇率。
+// 所有余额最终都换算成人民币：new-api 系为 quota ÷ quota_per_unit × 充值价，
+// 没设充值价的上游按站内汇率算。
 
 const (
 	balanceMonitorUserAgent   = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -86,13 +86,6 @@ func balanceMonitorCNYRate() float64 {
 		rate = 7.3
 	}
 	return rate
-}
-
-func balanceMonitorToCNY(value float64, unit string) float64 {
-	if strings.EqualFold(strings.TrimSpace(unit), "usd") {
-		return value * balanceMonitorCNYRate()
-	}
-	return value
 }
 
 // balanceMonitorHTTPClient 选择访问上游的客户端。默认用带 SSRF 防护的客户端，它只放行常用端口；
@@ -449,7 +442,7 @@ func balanceMonitorFetchNewAPI(ctx context.Context, site *model.BalanceMonitorSi
 	self := balanceMonitorUnwrap(object)
 
 	quotaPerUnit := balanceMonitorFetchQuotaPerUnit(ctx, site)
-	rate := balanceMonitorCNYRate()
+	rate := site.CNYFactor(balanceMonitorCNYRate())
 
 	quota, hasQuota := balanceMonitorNum(self["quota"])
 	usedQuota, hasUsed := balanceMonitorNum(self["used_quota"])
@@ -458,8 +451,12 @@ func balanceMonitorFetchNewAPI(ctx context.Context, site *model.BalanceMonitorSi
 		if !ok {
 			return nil, errors.New("接口可访问，但没有找到 quota 或余额字段")
 		}
+		// 没有 quota 时拿到的是金额，单位以站点设置为准。
+		if strings.EqualFold(strings.TrimSpace(site.Unit), "usd") {
+			value *= rate
+		}
 		result := &balanceMonitorFetchResult{
-			Balance: balanceMonitorRound(balanceMonitorToCNY(value, site.Unit)),
+			Balance: balanceMonitorRound(value),
 			Note:    fmt.Sprintf("字段 %s", key),
 		}
 		return result, nil
@@ -645,7 +642,7 @@ func balanceMonitorFetchSub2API(ctx context.Context, site *model.BalanceMonitorS
 		}
 		ownErr = err
 	default:
-		result, err := balanceMonitorFetchSub2APIUsage(ctx, site.BaseUrl, token, site.Unit)
+		result, err := balanceMonitorFetchSub2APIUsage(ctx, site, token)
 		if err == nil {
 			return result, nil
 		}
@@ -683,7 +680,7 @@ func balanceMonitorFetchSub2APISession(ctx context.Context, site *model.BalanceM
 		return nil, errors.New("/api/v1/auth/me 可访问，但没有找到余额字段")
 	}
 	return &balanceMonitorFetchResult{
-		Balance: balanceMonitorRound(balanceMonitorToCNY(value, site.Unit)),
+		Balance: balanceMonitorRound(value * site.CNYFactor(balanceMonitorCNYRate())),
 		Note:    fmt.Sprintf("/api/v1/auth/me · 字段 %s", key),
 	}, nil
 }
@@ -691,8 +688,8 @@ func balanceMonitorFetchSub2APISession(ctx context.Context, site *model.BalanceM
 // balanceMonitorFetchSub2APIUsage 用 API Key 查 /v1/usage 里的钱包余额（balance 字段）。
 // Key 设了额度或速率上限、或属于订阅分组时，/v1/usage 的 remaining 是 Key 或订阅自己的剩余
 // 额度，不是账户余额，这时不取 remaining，而是说明原因。
-func balanceMonitorFetchSub2APIUsage(ctx context.Context, baseUrl, key, unit string) (*balanceMonitorFetchResult, error) {
-	resp, err := balanceMonitorRequest(ctx, &model.BalanceMonitorSite{BaseUrl: baseUrl, AccessToken: key}, http.MethodGet, "/v1/usage", nil)
+func balanceMonitorFetchSub2APIUsage(ctx context.Context, site *model.BalanceMonitorSite, key string) (*balanceMonitorFetchResult, error) {
+	resp, err := balanceMonitorRequest(ctx, &model.BalanceMonitorSite{BaseUrl: site.BaseUrl, AccessToken: key}, http.MethodGet, "/v1/usage", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -727,7 +724,7 @@ func balanceMonitorFetchSub2APIUsage(ctx context.Context, baseUrl, key, unit str
 		}
 	}
 	return &balanceMonitorFetchResult{
-		Balance: balanceMonitorRound(balanceMonitorToCNY(value, unit)),
+		Balance: balanceMonitorRound(value * site.CNYFactor(balanceMonitorCNYRate())),
 		Note:    "/v1/usage · balance",
 	}, nil
 }
@@ -798,7 +795,7 @@ func balanceMonitorFetchSub2APIByChannels(ctx context.Context, site *model.Balan
 			continue
 		}
 		triedKeys[key] = struct{}{}
-		result, err := balanceMonitorFetchSub2APIUsage(ctx, site.BaseUrl, key, site.Unit)
+		result, err := balanceMonitorFetchSub2APIUsage(ctx, site, key)
 		if err == nil {
 			balanceMonitorChannelKeyHints.Store(site.Id, channel.Id)
 			result.Note = fmt.Sprintf("渠道 #%d 的 API Key · %s", channel.Id, result.Note)
@@ -847,7 +844,7 @@ func balanceMonitorFetchGeneric(ctx context.Context, site *model.BalanceMonitorS
 			continue
 		}
 		return &balanceMonitorFetchResult{
-			Balance: balanceMonitorRound(balanceMonitorToCNY(value, site.Unit)),
+			Balance: balanceMonitorRound(value * site.CNYFactor(balanceMonitorCNYRate())),
 			Note:    fmt.Sprintf("%s · 字段 %s", path, key),
 		}, nil
 	}
@@ -874,6 +871,11 @@ func balanceMonitorSampleSite(ctx context.Context, site *model.BalanceMonitorSit
 		snapshot.Ok = false
 		snapshot.Error = err.Error()
 	} else {
+		// 查余额期间管理员可能改了充值价，已有采样已换算成新价格，这一条也要按新价格入库。
+		if current, currentErr := model.GetBalanceMonitorSiteById(site.Id); currentErr == nil {
+			siteRate := balanceMonitorCNYRate()
+			result.Balance *= current.CNYFactor(siteRate) / site.CNYFactor(siteRate)
+		}
 		snapshot.Ok = true
 		snapshot.Balance = balanceMonitorRound(result.Balance)
 		snapshot.Currency = "CNY"

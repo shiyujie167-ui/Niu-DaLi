@@ -8459,6 +8459,9 @@
     "Balance monitor": "Suivi des soldes",
     "Balance trend": "Évolution du solde",
     "Balance unit": "Unité du solde",
+    "Recharge price (CNY per USD)": "Prix de recharge (CNY par USD)",
+    "What you actually pay for 1 USD of balance on this upstream. Leave empty to use the site exchange rate.": "Ce que vous payez réellement pour 1 USD de solde chez cet amont. Laissez vide pour utiliser le taux de change du site.",
+    "Enter a price between 0 and 1000": "Saisissez un prix entre 0 et 1000",
     "Bind site channels": "Associer les canaux du site",
     "Bind site channels to calculate revenue": "Associez des canaux du site pour calculer les revenus",
     "Bound channels updated": "Canaux associés mis à jour",
@@ -8520,7 +8523,6 @@
     "{{count}} requests": "{{count}} requêtes",
     "{{count}} samples": "{{count}} échantillons",
     "{{online}} of {{total}} online": "{{online}} sur {{total}} en ligne",
-    "Last 24 hours": "Dernières 24 heures",
     "{{hours}}h covered": "{{hours}} h couvertes",
     "{{covered}}h of {{hours}}h covered": "{{covered}} h couvertes sur {{hours}} h"
   }

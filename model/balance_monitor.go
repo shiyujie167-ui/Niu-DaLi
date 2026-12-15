@@ -31,12 +31,14 @@ type BalanceMonitorSite struct {
 	Name    string `json:"name" gorm:"size:64;not null;index"`
 	BaseUrl string `json:"base_url" gorm:"size:255;not null"`
 	Kind    string `json:"kind" gorm:"size:16;not null"`
-	// Unit 表示上游余额的计价单位：cny（直接就是人民币）或 usd（按汇率换算）。
-	// new-api 系上游始终按 quota / quota_per_unit × 汇率 计算，此字段只影响
+	// Unit 表示上游余额的计价单位：cny（直接就是人民币）或 usd（按 CnyPerUsd 换算）。
+	// new-api 系上游始终按 quota / quota_per_unit × CnyPerUsd 计算，此字段只影响
 	// sub2api / generic 这类直接返回金额的适配器。
-	Unit        string `json:"unit" gorm:"size:8;not null"`
-	AccessToken string `json:"-" gorm:"type:text"`
-	Cookie      string `json:"-" gorm:"type:text"`
+	Unit string `json:"unit" gorm:"size:8;not null"`
+	// CnyPerUsd 是在这个上游充 1 美元余额实际要付的人民币，0 表示按站内汇率算。
+	CnyPerUsd   float64 `json:"cny_per_usd"`
+	AccessToken string  `json:"-" gorm:"type:text"`
+	Cookie      string  `json:"-" gorm:"type:text"`
 	// UserId 是 new-api 系上游的 New-Api-User 头，缺失时部分分支会拒绝请求。
 	UserId int `json:"user_id" gorm:"bigint"`
 	// ChannelIds 保存本站绑定给该上游的渠道 ID（JSON 数组），用于按渠道
@@ -184,9 +186,39 @@ func (s *BalanceMonitorSite) Insert() error {
 	return DB.Create(s).Error
 }
 
-func (s *BalanceMonitorSite) Update() error {
+// CNYFactor 返回上游余额折成人民币要乘的倍数，siteRate 是站内汇率。
+func (s *BalanceMonitorSite) CNYFactor(siteRate float64) float64 {
+	isQuota := s.Kind == BalanceMonitorKindNewAPI || s.Kind == BalanceMonitorKindOneAPI
+	if !isQuota && !strings.EqualFold(strings.TrimSpace(s.Unit), "usd") {
+		return 1
+	}
+	if s.CnyPerUsd > 0 {
+		return s.CnyPerUsd
+	}
+	return siteRate
+}
+
+// Update 保存站点。折算倍数变了时，已有采样一起换算成新倍数：成本按相邻采样的余额差
+// 计算，新旧倍数混在一起会把这次改价算成一大笔消耗或充值。
+func (s *BalanceMonitorSite) Update(siteRate float64) error {
 	s.UpdatedTime = common.GetTimestamp()
-	return DB.Save(s).Error
+	return DB.Transaction(func(tx *gorm.DB) error {
+		// 在锁内读旧设置，两次同时保存不会重复换算。
+		var saved BalanceMonitorSite
+		if err := lockForUpdate(tx).First(&saved, s.Id).Error; err != nil {
+			return err
+		}
+		// 只看单位和充值价的变化；改上游类型换的是取数方式，旧采样没法按比例换算。
+		saved.Kind = s.Kind
+		if scale := s.CNYFactor(siteRate) / saved.CNYFactor(siteRate); scale != 1 {
+			if err := tx.Model(&BalanceMonitorSnapshot{}).
+				Where("site_id = ? AND ok = ?", s.Id, true).
+				Update("balance", gorm.Expr("balance * ?", scale)).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Save(s).Error
+	})
 }
 
 // UpdateBalanceMonitorSiteCredentials 只写回凭据列。采样协程持有的站点可能已被

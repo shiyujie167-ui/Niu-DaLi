@@ -61,16 +61,17 @@ type balanceMonitorWindowView struct {
 }
 
 type balanceMonitorSiteView struct {
-	Id        int    `json:"id"`
-	Name      string `json:"name"`
-	BaseUrl   string `json:"base_url"`
-	Kind      string `json:"kind"`
-	Unit      string `json:"unit"`
-	Remark    string `json:"remark,omitempty"`
-	Enabled   bool   `json:"enabled"`
-	UserId    int    `json:"user_id"`
-	HasToken  bool   `json:"has_token"`
-	HasCookie bool   `json:"has_cookie"`
+	Id        int     `json:"id"`
+	Name      string  `json:"name"`
+	BaseUrl   string  `json:"base_url"`
+	Kind      string  `json:"kind"`
+	Unit      string  `json:"unit"`
+	CnyPerUsd float64 `json:"cny_per_usd"`
+	Remark    string  `json:"remark,omitempty"`
+	Enabled   bool    `json:"enabled"`
+	UserId    int     `json:"user_id"`
+	HasToken  bool    `json:"has_token"`
+	HasCookie bool    `json:"has_cookie"`
 	// CredentialExpiresAt 是保存的 Sub2API 登录令牌的过期时间，凭据不是登录令牌时为 0。
 	CredentialExpiresAt int64                       `json:"credential_expires_at"`
 	AlertThreshold      float64                     `json:"alert_threshold"`
@@ -107,17 +108,19 @@ type balanceMonitorTotalsView struct {
 }
 
 type balanceMonitorSiteRequest struct {
-	Name             string `json:"name"`
-	BaseUrl          string `json:"base_url"`
-	Kind             string `json:"kind"`
-	Unit             string `json:"unit"`
-	AccessToken      string `json:"access_token"`
-	Cookie           string `json:"cookie"`
-	UserId           int    `json:"user_id"`
-	ChannelIds       []int  `json:"channel_ids"`
-	Enabled          *bool  `json:"enabled"`
-	Remark           string `json:"remark"`
-	ClearCredentials bool   `json:"clear_credentials"`
+	Name    string `json:"name"`
+	BaseUrl string `json:"base_url"`
+	Kind    string `json:"kind"`
+	Unit    string `json:"unit"`
+	// CnyPerUsd 不传时保留原值（绑定渠道时只改渠道），传 0 改回按站内汇率算。
+	CnyPerUsd        *float64 `json:"cny_per_usd"`
+	AccessToken      string   `json:"access_token"`
+	Cookie           string   `json:"cookie"`
+	UserId           int      `json:"user_id"`
+	ChannelIds       []int    `json:"channel_ids"`
+	Enabled          *bool    `json:"enabled"`
+	Remark           string   `json:"remark"`
+	ClearCredentials bool     `json:"clear_credentials"`
 }
 
 func balanceMonitorSnapshotToView(snapshot *model.BalanceMonitorSnapshot) *balanceMonitorSnapshotView {
@@ -127,7 +130,7 @@ func balanceMonitorSnapshotToView(snapshot *model.BalanceMonitorSnapshot) *balan
 	return &balanceMonitorSnapshotView{
 		Ts:        snapshot.Ts,
 		Ok:        snapshot.Ok,
-		Balance:   snapshot.Balance,
+		Balance:   balanceMonitorRound(snapshot.Balance),
 		Currency:  snapshot.Currency,
 		LatencyMs: snapshot.LatencyMs,
 		Error:     snapshot.Error,
@@ -263,6 +266,7 @@ func balanceMonitorBuildSiteView(site *model.BalanceMonitorSite, latest *model.B
 		BaseUrl:             site.BaseUrl,
 		Kind:                site.Kind,
 		Unit:                site.Unit,
+		CnyPerUsd:           site.CnyPerUsd,
 		Remark:              site.Remark,
 		Enabled:             site.Enabled,
 		UserId:              site.UserId,
@@ -451,6 +455,9 @@ func balanceMonitorValidateSiteRequest(req *balanceMonitorSiteRequest) error {
 	default:
 		return errors.New("金额单位只能是 CNY 或 USD")
 	}
+	if req.CnyPerUsd != nil && (*req.CnyPerUsd < 0 || *req.CnyPerUsd > 1000) {
+		return errors.New("充值价要在 0 到 1000 元之间")
+	}
 	return nil
 }
 
@@ -580,6 +587,9 @@ func CreateBalanceMonitorSite(c *gin.Context) {
 	if req.Enabled != nil {
 		site.Enabled = *req.Enabled
 	}
+	if req.CnyPerUsd != nil {
+		site.CnyPerUsd = *req.CnyPerUsd
+	}
 	if err := site.SetChannelIds(balanceMonitorFilterChannelIds(req.ChannelIds)); err != nil {
 		common.ApiError(c, err)
 		return
@@ -629,6 +639,9 @@ func UpdateBalanceMonitorSite(c *gin.Context) {
 	if req.Enabled != nil {
 		site.Enabled = *req.Enabled
 	}
+	if req.CnyPerUsd != nil {
+		site.CnyPerUsd = *req.CnyPerUsd
+	}
 	if req.ClearCredentials {
 		site.AccessToken = ""
 		site.Cookie = ""
@@ -661,7 +674,7 @@ func UpdateBalanceMonitorSite(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if err := site.Update(); err != nil {
+	if err := site.Update(balanceMonitorCNYRate()); err != nil {
 		common.ApiError(c, err)
 		return
 	}

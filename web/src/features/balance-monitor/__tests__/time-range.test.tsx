@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -54,6 +55,7 @@ const site: BalanceMonitorSite = {
   base_url: 'https://upstream-a.example.com',
   kind: 'sub2api',
   unit: 'cny',
+  cny_per_usd: 0,
   enabled: true,
   user_id: 1,
   has_token: true,
@@ -120,7 +122,10 @@ function renderMonitor() {
     data: {
       success: true,
       message: '',
-      data: url === '/api/balance-monitor/' ? state : detail,
+      data:
+        url === '/api/balance-monitor/'
+          ? { ...state, updated_at: Math.floor(Date.now() / 1000) }
+          : detail,
     },
   }))
   render(
@@ -141,26 +146,55 @@ function lastRangeParams(get: ReturnType<typeof renderMonitor>, url: string) {
   return (calls.at(-1)?.[1] as { params?: unknown } | undefined)?.params
 }
 
-const today = {
-  start_timestamp: dayjs().startOf('day').unix(),
+/** Today from midnight; the server fills in the current time as the end. */
+function todaySoFar() {
+  return {
+    start_timestamp: dayjs().startOf('day').unix(),
+    end_timestamp: undefined,
+  }
+}
+
+const lastSevenDays = {
+  start_timestamp: dayjs().subtract(6, 'day').startOf('day').unix(),
   end_timestamp: dayjs().endOf('day').unix(),
 }
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
-test('opening the monitor asks for the default last 24 hours and shows no reset button', async () => {
+test('opening the monitor asks for today up to now and shows no reset button', async () => {
   const get = renderMonitor()
 
   await screen.findByText('Upstream A')
 
+  expect(lastRangeParams(get, '/api/balance-monitor/')).toEqual(todaySoFar())
+  expect(screen.getByRole('button', { name: / ~ / })).toHaveTextContent(
+    dayjs().startOf('day').format('YYYY-MM-DD HH:mm:ss')
+  )
+  expect(screen.queryByRole('button', { name: 'Today' })).toBeNull()
+})
+
+test('a monitor left open past midnight moves on to the new day', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  vi.setSystemTime(new Date(2026, 11, 15, 23, 59, 50))
+  const get = renderMonitor()
+  await screen.findByText('Upstream A')
   expect(lastRangeParams(get, '/api/balance-monitor/')).toEqual({
-    start_timestamp: undefined,
+    start_timestamp: new Date(2026, 11, 15).getTime() / 1000,
     end_timestamp: undefined,
   })
-  expect(screen.queryByRole('button', { name: 'Last 24 hours' })).toBeNull()
+
+  await act(() => vi.advanceTimersByTimeAsync(31_000))
+
+  await waitFor(() =>
+    expect(lastRangeParams(get, '/api/balance-monitor/')).toEqual({
+      start_timestamp: new Date(2026, 11, 16).getTime() / 1000,
+      end_timestamp: undefined,
+    })
+  )
 })
 
 test('coverage on the summary and the card is counted against the chosen time range', async () => {
@@ -169,41 +203,53 @@ test('coverage on the summary and the card is counted against the chosen time ra
   expect(await screen.findAllByText('3.0h of 6h covered')).toHaveLength(2)
 })
 
-test('choosing Today asks for today, and Last 24 hours goes back to the default', async () => {
+test('choosing another time range asks for it, and Today goes back to the default', async () => {
   const get = renderMonitor()
   await screen.findByText('Upstream A')
 
   await userEvent.click(screen.getByRole('button', { name: / ~ / }))
-  await userEvent.click(await screen.findByRole('button', { name: 'Today' }))
-
+  await userEvent.click(await screen.findByRole('button', { name: '7 Days' }))
   await waitFor(() =>
-    expect(lastRangeParams(get, '/api/balance-monitor/')).toEqual(today)
+    expect(lastRangeParams(get, '/api/balance-monitor/')).toEqual(lastSevenDays)
   )
 
-  await userEvent.click(screen.getByRole('button', { name: 'Last 24 hours' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Today' }))
 
   await waitFor(() =>
-    expect(lastRangeParams(get, '/api/balance-monitor/')).toEqual({
-      start_timestamp: undefined,
-      end_timestamp: undefined,
-    })
+    expect(lastRangeParams(get, '/api/balance-monitor/')).toEqual(todaySoFar())
   )
-  expect(screen.queryByRole('button', { name: 'Last 24 hours' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Today' })).toBeNull()
+})
+
+test('choosing Today in the calendar keeps following the current time', async () => {
+  const get = renderMonitor()
+  await screen.findByText('Upstream A')
+  await userEvent.click(screen.getByRole('button', { name: / ~ / }))
+  await userEvent.click(await screen.findByRole('button', { name: '7 Days' }))
+  await userEvent.click(screen.getByRole('button', { name: / ~ / }))
+
+  // The reset button next to the calendar has the same name, so look in the calendar.
+  const calendar = await screen.findByRole('dialog')
+  await userEvent.click(within(calendar).getByRole('button', { name: 'Today' }))
+
+  await waitFor(() =>
+    expect(lastRangeParams(get, '/api/balance-monitor/')).toEqual(todaySoFar())
+  )
 })
 
 test('the details of an upstream use the time range chosen on the page', async () => {
   const get = renderMonitor()
   await screen.findByText('Upstream A')
   await userEvent.click(screen.getByRole('button', { name: / ~ / }))
-  await userEvent.click(await screen.findByRole('button', { name: 'Today' }))
+  await userEvent.click(await screen.findByRole('button', { name: '7 Days' }))
 
   await userEvent.click(screen.getByRole('button', { name: 'Details' }))
 
   const sheet = await screen.findByRole('dialog', { name: /Upstream A/ })
   await waitFor(() =>
-    expect(lastRangeParams(get, '/api/balance-monitor/sites/3')).toEqual(today)
+    expect(lastRangeParams(get, '/api/balance-monitor/sites/3')).toEqual(
+      lastSevenDays
+    )
   )
-  expect(
-    within(sheet).getByRole('button', { name: 'Last 24 hours' })
-  ).toBeVisible()
+  expect(within(sheet).getByRole('button', { name: 'Today' })).toBeVisible()
 })

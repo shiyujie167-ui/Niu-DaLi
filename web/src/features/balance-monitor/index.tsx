@@ -69,7 +69,7 @@ export function BalanceMonitor() {
   const [deletingSite, setDeletingSite] = useState<BalanceMonitorSite | null>(
     null
   )
-  // null 是默认的截至现在的 24 小时；总览和详情共用这个时间段。
+  // null 是默认的今天 0 点到现在；总览和详情共用这个时间段。
   const [range, setRange] = useState<BalanceMonitorRange | null>(null)
   const rangeParams = balanceMonitorRangeParams(range)
 
@@ -208,6 +208,7 @@ export function BalanceMonitor() {
         open={mutateOpen}
         onOpenChange={setMutateOpen}
         site={editingSite}
+        siteRate={state?.exchange_rate}
       />
       {bindingSite && (
         <ChannelsDialog

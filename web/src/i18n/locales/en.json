@@ -8459,6 +8459,9 @@
     "Balance monitor": "Balance monitor",
     "Balance trend": "Balance trend",
     "Balance unit": "Balance unit",
+    "Recharge price (CNY per USD)": "Recharge price (CNY per USD)",
+    "What you actually pay for 1 USD of balance on this upstream. Leave empty to use the site exchange rate.": "What you actually pay for 1 USD of balance on this upstream. Leave empty to use the site exchange rate.",
+    "Enter a price between 0 and 1000": "Enter a price between 0 and 1000",
     "Bind site channels": "Bind site channels",
     "Bind site channels to calculate revenue": "Bind site channels to calculate revenue",
     "Bound channels updated": "Bound channels updated",
@@ -8520,7 +8523,6 @@
     "{{count}} requests": "{{count}} requests",
     "{{count}} samples": "{{count}} samples",
     "{{online}} of {{total}} online": "{{online}} of {{total}} online",
-    "Last 24 hours": "Last 24 hours",
     "{{hours}}h covered": "{{hours}}h covered",
     "{{covered}}h of {{hours}}h covered": "{{covered}}h of {{hours}}h covered"
   }
