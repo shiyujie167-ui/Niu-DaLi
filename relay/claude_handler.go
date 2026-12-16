@@ -264,6 +264,13 @@ func nativeNormalizedClaudeRejection(c *gin.Context, request *dto.ClaudeRequest)
 			return "output_config.thinking_display: Input should be 'summarized' or 'omitted'"
 		}
 	}
+	if request.Temperature != nil && *request.Temperature != 1 {
+		for _, family := range []string{"claude-fable-5", "claude-opus-5", "claude-sonnet-5", "claude-haiku-5"} {
+			if strings.HasPrefix(request.Model, family) {
+				return "`temperature` is deprecated for this model."
+			}
+		}
+	}
 	allowedBetas := map[string]bool{
 		"compact-2026-01-12": true, "context-management-2025-06-27": true, "fine-grained-tool-streaming-2025-05-14": true,
 		"interleaved-thinking-2025-05-14": true, "effort-2025-11-24": true, "structured-outputs-2025-11-13": true,

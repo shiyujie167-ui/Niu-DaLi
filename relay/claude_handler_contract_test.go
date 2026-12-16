@@ -35,6 +35,12 @@ func TestNativeNormalizedClaudeRejection(t *testing.T) {
 	if got := nativeNormalizedClaudeRejection(c, request); got == "" {
 		t.Fatal("invalid thinking_display enum must be rejected")
 	}
+	request = &dto.ClaudeRequest{Model: "claude-fable-5-2"}
+	invalidTemp := 0.5
+	request.Temperature = &invalidTemp
+	if got := nativeNormalizedClaudeRejection(c, request); got == "" {
+		t.Fatal("non-default temperature for a fifth-generation model must be rejected")
+	}
 	c.Request.Header.Set("anthropic-beta", "context-1m-2025-08-07, unknown-beta")
 	if got := nativeNormalizedClaudeRejection(c, &dto.ClaudeRequest{}); got == "" {
 		t.Fatal("unknown beta token must be rejected")
