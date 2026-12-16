@@ -11,9 +11,12 @@ package service
 //
 // IMPORTANT: the signing time is authenticated data. Changing it invalidates
 // the target signature for the target issuer and for official Anthropic
-// verification. This experiment is only for making the timestamp visible /
-// diagnostic; it must not be represented as a valid signature. The target
-// response is returned unchanged when the overlay cannot be applied.
+// verification. For requests routed back through this gateway to the same
+// target channel, the gateway restores its own recorded original signing time
+// before forwarding the history upstream. This only repairs self-gateway
+// continuations; it does not make the delivered signature valid elsewhere.
+// The target response is returned unchanged when the overlay cannot be applied
+// or its restore record cannot be stored.
 //
 // Scope: non-streaming native Claude JSON replies whose signature carries one
 // unambiguous readable protobuf field 21 signing time. Streaming requests and
@@ -29,43 +32,57 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/cachex"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/samber/hot"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
 const (
-	// HeaderThinkingTimestampOverlay reports whether the reply body was changed.
-	HeaderThinkingTimestampOverlay = "X-New-Api-Thinking-Timestamp-Overlay"
-	// HMAC-style opaque label values, never signatures or upstream keys.
-	ThinkingTimestampOverlayApplied     = "applied"
-	ThinkingTimestampOverlayUnavailable = "unavailable"
-
-	claudeTimestampShadowTimeout  = 25 * time.Minute
-	claudeTimestampShadowMaxReply = 32 << 20
-	claudeTimestampEarliest       = int64(1577836800) // 2020-01-01T00:00:00Z
-	claudeTimestampLatest         = int64(4102444800) // 2100-01-01T00:00:00Z
-	claudeTimestampMaxDepth       = 8
+	claudeTimestampShadowTimeout      = 25 * time.Minute
+	claudeTimestampShadowGraceDefault = 2 * time.Second
+	claudeTimestampShadowGraceMax     = 10 * time.Second
+	claudeTimestampShadowMaxReply     = 32 << 20
+	claudeTimestampEarliest           = int64(1577836800) // 2020-01-01T00:00:00Z
+	claudeTimestampLatest             = int64(4102444800) // 2100-01-01T00:00:00Z
+	claudeTimestampMaxDepth           = 8
+	claudeTimestampRestoreTTL         = 72 * time.Hour
+	claudeTimestampRestoreVersion     = "claude timestamp overlay restore v1"
 )
+
+// The only model verified end-to-end for readable timestamp overlay. Operators
+// opt other models in explicitly with claude_thinking_timestamp_shadow_models.
+var defaultClaudeTimestampShadowModels = []string{"claude-opus-4-8"}
 
 type timestampShadowResult struct {
 	signedAt int64
+	elapsed  time.Duration
 	err      error
 }
 
 // ClaudeTimestampShadow is one in-flight shadow request. Its result carries
 // only metadata; the source response body is never returned to the client.
 type ClaudeTimestampShadow struct {
-	cancel context.CancelFunc
-	result chan timestampShadowResult
+	ctx           context.Context
+	cancel        context.CancelFunc
+	result        chan timestampShadowResult
+	sourceChannel int
+	targetChannel int
+	model         string
+	grace         time.Duration
+	started       time.Time
 }
 
 // Cancel stops a shadow request whose result will no longer be consumed.
@@ -73,6 +90,133 @@ func (s *ClaudeTimestampShadow) Cancel() {
 	if s != nil && s.cancel != nil {
 		s.cancel()
 	}
+}
+
+// timestampOverlayRecord lets the gateway undo its own timestamp substitution
+// when a client replays a patched signature back to the same target channel.
+// Only the two numeric signing times are stored; the cache key is an HMAC of
+// the patched signature, never the signature itself.
+type timestampOverlayRecord struct {
+	Original int64 `json:"original"`
+	Patched  int64 `json:"patched"`
+}
+
+type ClaudeTimestampPatch struct {
+	OriginalSignedAt int64
+	PatchedSignedAt  int64
+	PatchedSignature string
+}
+
+var timestampOverlayRestores = sync.OnceValue(func() *cachex.HybridCache[timestampOverlayRecord] {
+	return cachex.NewHybridCache(cachex.HybridCacheConfig[timestampOverlayRecord]{
+		Namespace:    "claude_timestamp_overlay_restore:v1",
+		Redis:        common.RDB,
+		RedisEnabled: func() bool { return common.RedisEnabled && common.RDB != nil },
+		RedisCodec:   cachex.JSONCodec[timestampOverlayRecord]{},
+		Memory: func() *hot.HotCache[string, timestampOverlayRecord] {
+			return hot.NewHotCache[string, timestampOverlayRecord](hot.LRU, 100_000).WithTTL(claudeTimestampRestoreTTL).WithJanitor().Build()
+		},
+	})
+})
+
+func timestampOverlayRestoreKey(targetChannel int, patchedSignature string) string {
+	return common.GenerateHMAC(claudeTimestampRestoreVersion + "\n" + strconv.Itoa(targetChannel) + "\n" + patchedSignature)
+}
+
+// rememberClaudeTimestampOverlays stores bounded restoration metadata for a
+// reply that is about to be delivered. Any failure prevents delivery of the
+// patched reply, so a client never receives an overlay the gateway cannot undo.
+func rememberClaudeTimestampOverlays(targetChannel int, patches []ClaudeTimestampPatch) error {
+	cache := timestampOverlayRestores()
+	for _, patch := range patches {
+		record := timestampOverlayRecord{Original: patch.OriginalSignedAt, Patched: patch.PatchedSignedAt}
+		if err := cache.SetWithTTL(timestampOverlayRestoreKey(targetChannel, patch.PatchedSignature), record, claudeTimestampRestoreTTL); err != nil {
+			return errors.New("cannot persist timestamp restore record")
+		}
+	}
+	return nil
+}
+
+// RestoreClaudeTimestampOverlays replaces gateway-overlaid signing times in an
+// incoming request history with the original times recorded for this target
+// channel. It changes nothing when no gateway record matches. This runs for
+// the target channel even after the overlay setting is turned off, so already
+// issued conversations can recover while records remain in the cache.
+func RestoreClaudeTimestampOverlays(ctx context.Context, info *relaycommon.RelayInfo, data []byte) ([]byte, int) {
+	if info == nil || info.RelayFormat != types.RelayFormatClaude || info.GetChannelType() != constant.ChannelTypeAnthropic {
+		return data, 0
+	}
+	targetChannel := info.GetChannelID()
+	if targetChannel <= 0 || len(data) == 0 {
+		return data, 0
+	}
+	type signatureLocation struct {
+		path    string
+		sig     string
+		current int64
+		key     string
+	}
+	var locations []signatureLocation
+	for mi, message := range gjson.GetBytes(data, "messages").Array() {
+		for ci, block := range message.Get("content").Array() {
+			if block.Get("type").String() != "thinking" {
+				continue
+			}
+			sig := block.Get("signature").String()
+			if sig == "" {
+				continue
+			}
+			current, err := ReadClaudeSignatureSignedAt(sig)
+			if err != nil {
+				continue
+			}
+			locations = append(locations, signatureLocation{
+				path: "messages." + strconv.Itoa(mi) + ".content." + strconv.Itoa(ci) + ".signature",
+				sig:  sig, current: current, key: timestampOverlayRestoreKey(targetChannel, sig),
+			})
+		}
+	}
+	if len(locations) == 0 {
+		return data, 0
+	}
+	keys := make([]string, 0, len(locations))
+	for _, location := range locations {
+		keys = append(keys, location.key)
+	}
+	records, err := timestampOverlayRestores().GetMany(keys)
+	if err != nil {
+		if ctx != nil {
+			logger.LogWarn(ctx, "claude timestamp overlay restore skipped: target_channel="+strconv.Itoa(targetChannel)+" reason=cache_read_failed")
+		}
+		return data, 0
+	}
+	if len(records) == 0 {
+		return data, 0
+	}
+	out := data
+	restored, skipped := 0, 0
+	for _, location := range locations {
+		record, found := records[location.key]
+		if !found || record.Patched != location.current || record.Original <= 0 {
+			continue
+		}
+		originalSignature, err := ReplaceClaudeSignatureSignedAt(location.sig, record.Original)
+		if err != nil {
+			skipped++
+			continue
+		}
+		updated, err := sjson.SetBytes(out, location.path, originalSignature)
+		if err != nil {
+			skipped++
+			continue
+		}
+		out = updated
+		restored++
+	}
+	if ctx != nil && (restored > 0 || skipped > 0) {
+		logger.LogInfo(ctx, fmt.Sprintf("claude timestamp overlay restored target_channel=%d blocks=%d skipped=%d", targetChannel, restored, skipped))
+	}
+	return out, restored
 }
 
 type protoTimestamp struct {
@@ -266,37 +410,48 @@ func ReplaceClaudeSignatureSignedAt(sig string, signedAt int64) (string, error) 
 // of blocks changed. Signed content is kept byte-for-byte apart from the five
 // timestamp varint bytes; no block is added, removed or reordered.
 func OverlayClaudeResponseTimestamp(body []byte, signedAt int64) ([]byte, int, error) {
+	patched, count, _, err := overlayClaudeResponseTimestampDetailed(body, signedAt)
+	return patched, count, err
+}
+
+func overlayClaudeResponseTimestampDetailed(body []byte, signedAt int64) ([]byte, int, []ClaudeTimestampPatch, error) {
 	if !gjson.ValidBytes(body) {
-		return body, 0, errors.New("target reply is not valid JSON")
+		return body, 0, nil, errors.New("target reply is not valid JSON")
 	}
 	content := gjson.GetBytes(body, "content")
 	if !content.IsArray() {
-		return body, 0, errors.New("target reply has no content array")
+		return body, 0, nil, errors.New("target reply has no content array")
 	}
 	patched := body
 	count := 0
+	var patches []ClaudeTimestampPatch
 	for index, block := range content.Array() {
 		if block.Get("type").String() != "thinking" {
 			continue
 		}
 		sig := block.Get("signature").String()
 		if sig == "" {
-			return body, 0, fmt.Errorf("thinking block %d has no signature", index)
+			return body, 0, nil, fmt.Errorf("thinking block %d has no signature", index)
+		}
+		originalSignedAt, err := ReadClaudeSignatureSignedAt(sig)
+		if err != nil {
+			return body, 0, nil, fmt.Errorf("thinking block %d: %w", index, err)
 		}
 		updated, err := ReplaceClaudeSignatureSignedAt(sig, signedAt)
 		if err != nil {
-			return body, 0, fmt.Errorf("thinking block %d: %w", index, err)
+			return body, 0, nil, fmt.Errorf("thinking block %d: %w", index, err)
 		}
 		patched, err = sjson.SetBytes(patched, "content."+strconv.Itoa(index)+".signature", updated)
 		if err != nil {
-			return body, 0, errors.New("cannot encode patched signature")
+			return body, 0, nil, errors.New("cannot encode patched signature")
 		}
+		patches = append(patches, ClaudeTimestampPatch{OriginalSignedAt: originalSignedAt, PatchedSignedAt: signedAt, PatchedSignature: updated})
 		count++
 	}
 	if count == 0 {
-		return body, 0, errors.New("target reply contains no signed thinking block")
+		return body, 0, nil, errors.New("target reply contains no signed thinking block")
 	}
-	return patched, count, nil
+	return patched, count, patches, nil
 }
 
 // ShadowClaudeModel maps a canonical target model to the matching model in the
@@ -351,6 +506,15 @@ func StartClaudeTimestampShadow(parent context.Context, info *relaycommon.RelayI
 	if sourceID <= 0 || sourceID == info.GetChannelID() {
 		return nil
 	}
+	if !claudeTimestampShadowModelAllowed(info.ChannelOtherSettings.ClaudeThinkingTimestampShadowModels, info.UpstreamModelName) {
+		return nil
+	}
+	if len(info.ChannelOtherSettings.ClaudeThinkingTimestampShadowUsers) > 0 && !slices.Contains(info.ChannelOtherSettings.ClaudeThinkingTimestampShadowUsers, info.UserId) {
+		return nil
+	}
+	if len(info.ChannelOtherSettings.ClaudeThinkingTimestampShadowTokens) > 0 && !slices.Contains(info.ChannelOtherSettings.ClaudeThinkingTimestampShadowTokens, info.TokenId) {
+		return nil
+	}
 	if info.GetChannelType() != constant.ChannelTypeAnthropic || info.RelayFormat != types.RelayFormatClaude || info.IsStream {
 		return nil
 	}
@@ -391,11 +555,33 @@ func StartClaudeTimestampShadow(parent context.Context, info *relaycommon.RelayI
 	}
 	ctx, cancel := context.WithTimeout(parent, claudeTimestampShadowTimeout)
 	out := make(chan timestampShadowResult, 1)
+	grace := claudeTimestampShadowGraceDefault
+	if ms := info.ChannelOtherSettings.ClaudeThinkingTimestampShadowGraceMs; ms > 0 {
+		grace = min(time.Duration(ms)*time.Millisecond, claudeTimestampShadowGraceMax)
+	}
+	started := time.Now()
 	go func() {
+		callStarted := time.Now()
 		ts, callErr := requestShadowTimestamp(ctx, endpoint, key, body)
-		out <- timestampShadowResult{signedAt: ts, err: callErr}
+		out <- timestampShadowResult{signedAt: ts, elapsed: time.Since(callStarted), err: callErr}
 	}()
-	return &ClaudeTimestampShadow{cancel: cancel, result: out}
+	return &ClaudeTimestampShadow{
+		ctx: parent, cancel: cancel, result: out, sourceChannel: sourceID,
+		targetChannel: info.GetChannelID(), model: info.UpstreamModelName, grace: grace, started: started,
+	}
+}
+
+func claudeTimestampShadowModelAllowed(configured []string, model string) bool {
+	if len(configured) == 0 {
+		configured = defaultClaudeTimestampShadowModels
+	}
+	for _, allowed := range configured {
+		allowed = strings.TrimSpace(allowed)
+		if allowed == "*" || allowed == model {
+			return true
+		}
+	}
+	return false
 }
 
 func requestShadowTimestamp(ctx context.Context, endpoint, key string, body []byte) (int64, error) {
@@ -430,8 +616,26 @@ func requestShadowTimestamp(ctx context.Context, endpoint, key string, body []by
 	return extractShadowSignedAt(raw)
 }
 
-// Apply waits for the shadow time and overwrites it in resp.Body. On any error
-// resp.Body is restored to the original target bytes and unchanged.
+func (s *ClaudeTimestampShadow) audit(outcome, reason, detail string) {
+	if s == nil || s.ctx == nil {
+		return
+	}
+	reason = strings.ReplaceAll(strings.ReplaceAll(reason, " ", "_"), "\n", "_")
+	message := fmt.Sprintf("claude timestamp shadow outcome=%s target_channel=%d source_channel=%d model=%s total_ms=%d grace_ms=%d",
+		outcome, s.targetChannel, s.sourceChannel, s.model, time.Since(s.started).Milliseconds(), s.grace.Milliseconds())
+	if reason != "" {
+		message += " reason=" + reason
+	}
+	if detail != "" {
+		message += " " + detail
+	}
+	logger.LogInfo(s.ctx, message)
+}
+
+// Apply waits for the shadow time (bounded by the grace period after the
+// target reply is ready) and overwrites it in resp.Body. Before exposing the
+// patched reply it stores bounded restore metadata for same-gateway replays.
+// On any error resp.Body is restored to the original target bytes.
 func (s *ClaudeTimestampShadow) Apply(resp *http.Response) error {
 	if s == nil || resp == nil || resp.Body == nil {
 		return errors.New("timestamp shadow reply unavailable")
@@ -441,12 +645,14 @@ func (s *ClaudeTimestampShadow) Apply(resp *http.Response) error {
 	if err != nil {
 		_ = upstreamBody.Close()
 		resp.Body = io.NopCloser(bytes.NewReader(original))
+		s.audit("unavailable", "target_reply_unreadable", "")
 		return errors.New("target reply unreadable or too large")
 	}
 	if len(original) > claudeTimestampShadowMaxReply {
 		// Preserve the unread remainder for the normal relay path.
 		resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(original), upstreamBody))
 		resp.ContentLength = -1
+		s.audit("unavailable", "target_reply_too_large", "")
 		return errors.New("target reply too large for timestamp overlay")
 	}
 	_ = upstreamBody.Close()
@@ -455,17 +661,79 @@ func (s *ClaudeTimestampShadow) Apply(resp *http.Response) error {
 		resp.ContentLength = int64(len(original))
 	}
 	restore()
-	result, ok := <-s.result
-	if !ok || result.err != nil || result.signedAt <= 0 {
+	grace := s.grace
+	if grace <= 0 {
+		grace = claudeTimestampShadowGraceDefault
+	}
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	var contextDone <-chan struct{}
+	if s.ctx != nil {
+		contextDone = s.ctx.Done()
+	}
+	var result timestampShadowResult
+	select {
+	case value, ok := <-s.result:
+		if !ok {
+			s.audit("unavailable", "source_channel_closed", "")
+			return errors.New("source signing time unavailable")
+		}
+		result = value
+	case <-timer.C:
+		s.Cancel()
+		s.audit("unavailable", "source_not_ready_within_grace", fmt.Sprintf("waited_ms=%d", grace.Milliseconds()))
+		return errors.New("source signing time not ready within grace period")
+	case <-contextDone:
+		s.Cancel()
+		s.audit("unavailable", "request_context_done", "")
+		return errors.New("request context ended before shadow time arrived")
+	}
+	if result.err != nil || result.signedAt <= 0 {
+		reason := "source_signing_time_unavailable"
+		if result.err != nil {
+			reason = result.err.Error()
+		}
+		s.audit("unavailable", reason, fmt.Sprintf("shadow_upstream_ms=%d", result.elapsed.Milliseconds()))
 		return errors.New("source signing time unavailable")
 	}
-	patched, _, err := OverlayClaudeResponseTimestamp(original, result.signedAt)
-	if err != nil {
+	patched, count, patches, overlayErr := overlayClaudeResponseTimestampDetailed(original, result.signedAt)
+	if overlayErr != nil {
+		s.audit("unavailable", "target_overlay_"+sanitizeAuditReason(overlayErr.Error()), fmt.Sprintf("source_signed_at=%d shadow_upstream_ms=%d", result.signedAt, result.elapsed.Milliseconds()))
+		return overlayErr
+	}
+	if err := rememberClaudeTimestampOverlays(s.targetChannel, patches); err != nil {
+		s.audit("unavailable", "restore_record_write_failed", fmt.Sprintf("source_signed_at=%d", result.signedAt))
 		return err
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(patched))
 	resp.ContentLength = int64(len(patched))
 	resp.Header.Set("Content-Length", strconv.Itoa(len(patched)))
 	resp.Header.Del("Content-Encoding")
+	var targetSignedAt, delta int64
+	if len(patches) > 0 {
+		targetSignedAt = patches[0].OriginalSignedAt
+		delta = result.signedAt - targetSignedAt
+	}
+	s.audit("applied", "", fmt.Sprintf("blocks=%d source_signed_at=%d target_signed_at=%d delta_seconds=%d shadow_upstream_ms=%d", count, result.signedAt, targetSignedAt, delta, result.elapsed.Milliseconds()))
 	return nil
+}
+
+func sanitizeAuditReason(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	var b strings.Builder
+	for _, r := range value {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		case r == ' ' || r == '_' || r == '-' || r == ':':
+			b.WriteByte('_')
+		}
+		if b.Len() >= 80 {
+			break
+		}
+	}
+	if b.Len() == 0 {
+		return "unknown"
+	}
+	return b.String()
 }

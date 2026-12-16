@@ -191,6 +191,14 @@ type ChannelOtherSettings struct {
 	// authenticated: the overwritten target signature is invalid for its issuer
 	// and for official verification. Diagnostic timestamp visibility only.
 	ClaudeThinkingTimestampShadowChannel int `json:"claude_thinking_timestamp_shadow_channel,omitempty"`
+
+	// Optional opt-in scope for the timestamp shadow. Empty model scope uses
+	// only the verified default claude-opus-4-8. Empty user/token scopes include
+	// every caller allowed to reach the channel.
+	ClaudeThinkingTimestampShadowModels  []string `json:"claude_thinking_timestamp_shadow_models,omitempty"`
+	ClaudeThinkingTimestampShadowUsers   []int    `json:"claude_thinking_timestamp_shadow_users,omitempty"`
+	ClaudeThinkingTimestampShadowTokens  []int    `json:"claude_thinking_timestamp_shadow_tokens,omitempty"`
+	ClaudeThinkingTimestampShadowGraceMs int      `json:"claude_thinking_timestamp_shadow_grace_ms,omitempty"`
 }
 
 func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {
