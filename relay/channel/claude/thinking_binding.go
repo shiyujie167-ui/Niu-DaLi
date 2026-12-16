@@ -38,7 +38,7 @@ func canStartBinding(c *gin.Context, info *relaycommon.RelayInfo, request *dto.C
 		info.ChannelOtherSettings.ClaudeRequestRepair || info.ChannelOtherSettings.ClaudeSignatureRepair ||
 		model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.SystemPrompt != "" ||
 		len(info.HeadersOverride) != 0 || len(info.RequestPluginHeaders) != 0 || len(info.RequestPluginSteps) != 0 ||
-		len(request.ContextManagement) != 0 || len(request.McpServers) != 0 {
+		len(request.ContextManagement) != 0 || len(request.Compaction) != 0 || len(request.McpServers) != 0 {
 		return false
 	}
 	// Only a stream flag override (used by this channel) leaves binding inputs intact.

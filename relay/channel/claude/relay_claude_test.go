@@ -70,6 +70,55 @@ func TestClaudeStreamFinalUsageEstimatesOnlyUncountedUsage(t *testing.T) {
 	}
 }
 
+// A compaction request reports zero top-level tokens: its cost is in
+// usage.iterations, and some upstreams leave that out too. It must be billed
+// either way, and the client must get the upstream's body unchanged.
+func TestClaudeCompactionRequestIsBilled(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const block = `{"type":"compaction","content":"hello","signature":"sig"}`
+	for _, tc := range []struct {
+		name, content, usage             string
+		wantInput, wantOutput, wantCache int
+	}{
+		{"iterations", block, `{"input_tokens":0,"output_tokens":0,"iterations":[{"type":"compaction","input_tokens":144,"output_tokens":276,"cache_read_input_tokens":50}]}`, 144, 276, 50},
+		{"no iterations", block, `{"input_tokens":0,"output_tokens":0}`, 1200, 2, 0},
+		{"reported reply is not counted twice", block, `{"input_tokens":10,"output_tokens":5,"iterations":[{"type":"message","input_tokens":10,"output_tokens":5}]}`, 10, 5, 0},
+		{"no summary, but the call is billed", "", `{"input_tokens":0,"output_tokens":0,"iterations":[{"type":"compaction","input_tokens":144,"output_tokens":7}]}`, 144, 7, 0},
+	} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream %t", tc.name, stream), func(t *testing.T) {
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-opus-5-5"}}
+				info.SetEstimatePromptTokens(1200)
+				state := &ClaudeResponseInfo{Usage: &dto.Usage{}}
+				if stream {
+					require.Nil(t, HandleStreamResponseData(c, info, state, `{"type":"message_start","message":{"id":"msg_1","model":"claude-opus-5-5","usage":{"input_tokens":0,"output_tokens":0}}}`))
+					if tc.content != "" {
+						require.Nil(t, HandleStreamResponseData(c, info, state, `{"type":"content_block_start","index":0,"content_block":`+tc.content+`}`))
+					}
+					delta := `{"type":"message_delta","delta":{"stop_reason":"compaction"},"usage":` + tc.usage + `}`
+					require.Nil(t, HandleStreamResponseData(c, info, state, delta))
+					HandleStreamFinalResponse(c, info, state)
+					assert.Contains(t, w.Body.String(), "data: "+delta+"\n")
+				} else {
+					body := `{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[` + tc.content + `],"stop_reason":"compaction","usage":` + tc.usage + `}`
+					require.Nil(t, HandleClaudeResponseData(c, info, state, &http.Response{StatusCode: http.StatusOK}, []byte(body)))
+					assert.Equal(t, body, w.Body.String())
+				}
+				canonical, ok := state.Usage.BillingUsage.CanonicalUsage()
+				require.True(t, ok)
+				for _, usage := range []*dto.Usage{state.Usage, canonical} {
+					assert.Equal(t, tc.wantInput, usage.PromptTokens)
+					assert.Equal(t, tc.wantOutput, usage.CompletionTokens)
+					assert.Equal(t, tc.wantCache, usage.PromptTokensDetails.CachedTokens)
+				}
+			})
+		}
+	}
+}
+
 // An upstream may keep its body open after message_stop. The relay must end
 // the client response there, or a client that hangs up after message_stop is
 // logged as an interrupted stream.

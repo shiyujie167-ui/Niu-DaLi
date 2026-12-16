@@ -130,6 +130,18 @@ func TestConvertClaudeRequestRejectsWhatTheOfficialAPIRejects(t *testing.T) {
 			r.Tools = json.RawMessage(`[{"name":"lookup","input_schema":{"type":"object"}},{"type":"` + toolType + `","name":"computer"` + size + `}]`)
 		}
 	}
+	messageEffort := func(effort string) func(*dto.ClaudeRequest) {
+		return func(r *dto.ClaudeRequest) {
+			r.Messages = append(r.Messages, dto.ClaudeMessage{Role: "system", Content: []any{}, OutputConfig: json.RawMessage(`{"effort":` + effort + `}`)})
+		}
+	}
+	taskBudget := func(total string) func(*dto.ClaudeRequest) {
+		return func(r *dto.ClaudeRequest) {
+			r.OutputConfig = json.RawMessage(`{"effort":"low","task_budget":{"type":"tokens","total":` + total + `}}`)
+		}
+	}
+	const betas = "task-budgets-2026-03-13, mid-conversation-output-config-2026-07-01"
+	const smallBudget = "output_config.task_budget.total: Input should be greater than or equal to 20000"
 	cases := []struct {
 		name      string
 		model     string
@@ -137,6 +149,14 @@ func TestConvertClaudeRequestRejectsWhatTheOfficialAPIRejects(t *testing.T) {
 		modifier  bool
 		rejection string
 	}{
+		{"per-message effort", "claude-opus-5-5", messageEffort(`"low"`), false, ""},
+		{"per-message effort without its beta", "claude-opus-5-5", messageEffort(`"low"`), false, "messages.1.output_config: Extra inputs are not permitted"},
+		{"unknown per-message effort", "claude-haiku-5-5", messageEffort(`"not_a_level"`), false, "messages.1.output_config.effort: Input should be 'low', 'medium', 'high', 'xhigh' or 'max'"},
+		{"per-message effort on a model the gateway does not know", "glm-5", messageEffort(`"not_a_level"`), false, ""},
+		{"smallest task budget", "claude-opus-5-5", taskBudget("20000"), false, ""},
+		{"task budget under the minimum", "claude-opus-5-5", taskBudget("19999"), false, smallBudget},
+		{"task budget of 1", "claude-fable-5-2", taskBudget("1"), false, smallBudget},
+		{"task budget without its beta, left to the upstream", "claude-opus-5-5", taskBudget("1"), false, ""},
 		{"budget on Opus 5.5", "claude-opus-5-5", withBudget, false, `"thinking.type.enabled" is not supported for this model. Use "thinking.type.adaptive" and "output_config.effort" to control thinking behavior.`},
 		{"budget on Haiku 5.5", "claude-haiku-5-5", withBudget, false, `"thinking.type.enabled" is not supported for this model. Use "thinking.type.adaptive" and "output_config.effort" to control thinking behavior.`},
 		{"disabled on Opus 5.5", "claude-opus-5-5", disabled, false, `"thinking.type.disabled" is not supported for this model. Use "thinking.type.adaptive" and "output_config.effort" to control thinking behavior.`},
@@ -181,6 +201,10 @@ func TestConvertClaudeRequestRejectsWhatTheOfficialAPIRejects(t *testing.T) {
 					info.ReasoningConversion = &dto.ReasoningConversionState{Mode: "enabled", Effort: "high"}
 				}
 				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				if !strings.Contains(tc.name, "without its beta") {
+					c.Request.Header.Set("anthropic-beta", betas)
+				}
 
 				out, err := (&Adaptor{}).ConvertClaudeRequest(c, info, req)
 				if !on || tc.rejection == "" {
@@ -235,7 +259,7 @@ func TestConvertClaudeRequestKeepsSamplingWhenChannelOptsOut(t *testing.T) {
 }
 
 func TestConvertClaudeRequestPreservesMessageOutputConfig(t *testing.T) {
-	body := `{"model":"claude-opus-5-5","max_tokens":64,"output_config":{"effort":"medium"},"messages":[` +
+	body := `{"model":"claude-opus-5-5","max_tokens":64,"compaction":{"type":"summarize"},"output_config":{"effort":"medium"},"messages":[` +
 		`{"role":"user","content":"summary"},` +
 		`{"role":"system","content":[],"output_config":{"effort":"high"}},` +
 		`{"role":"assistant","content":"done"}]}`
@@ -254,9 +278,11 @@ func TestConvertClaudeRequestPreservesMessageOutputConfig(t *testing.T) {
 	require.NoError(t, err)
 
 	var upstream struct {
-		Messages []map[string]any `json:"messages"`
+		Messages   []map[string]any `json:"messages"`
+		Compaction json.RawMessage  `json:"compaction"`
 	}
 	require.NoError(t, common.Unmarshal(encoded, &upstream))
+	assert.JSONEq(t, `{"type":"summarize"}`, string(upstream.Compaction))
 	require.Len(t, upstream.Messages, 3)
 	assert.Equal(t, map[string]any{"effort": "high"}, upstream.Messages[1]["output_config"])
 	assert.NotContains(t, upstream.Messages[0], "output_config")

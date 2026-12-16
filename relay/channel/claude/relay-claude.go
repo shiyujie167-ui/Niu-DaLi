@@ -196,6 +196,12 @@ func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 		countClaudeStreamBillableTools(info, &claudeResponse)
 		helper.ClaudeChunkData(c, claudeResponse, data)
+		// After the client got the event, so that it keeps the upstream's usage.
+		if claudeResponse.Type == "message_delta" && !dto.HasClaudeUsageTokens(claudeResponse.Usage) {
+			if usage := claudeIterationsUsage(gjson.Get(data, "usage.iterations")); usage != nil {
+				FormatClaudeResponseInfo(&dto.ClaudeResponse{Type: "message_delta", Usage: usage}, nil, claudeInfo)
+			}
+		}
 	} else if info.RelayFormat == types.RelayFormatOpenAI {
 		state, err := claudeToChatStreamState(info)
 		if err != nil {
@@ -609,6 +615,30 @@ func stripClaudeMessageMetadata(data string) string {
 	return body.String()
 }
 
+// claudeIterationsUsage sums the model calls in usage.iterations, or returns nil
+// when they report no tokens. A compaction request generates no reply, so its
+// top-level counts are zero and only the iterations report what it used.
+func claudeIterationsUsage(iterations gjson.Result) *dto.ClaudeUsage {
+	total := &dto.ClaudeUsage{CacheCreation: &dto.ClaudeCacheCreationUsage{}}
+	for _, iteration := range iterations.Array() {
+		var usage dto.ClaudeUsage
+		if err := common.UnmarshalJsonStr(iteration.Raw, &usage); err != nil {
+			common.SysLog(common.LogText("error unmarshalling Claude usage iteration: %s", err.Error()))
+			continue
+		}
+		total.InputTokens += max(usage.InputTokens, 0)
+		total.OutputTokens += max(usage.OutputTokens, 0)
+		total.CacheReadInputTokens += max(usage.CacheReadInputTokens, 0)
+		total.CacheCreationInputTokens += max(usage.GetCacheCreationTotalTokens(), 0)
+		total.CacheCreation.Ephemeral5mInputTokens += max(usage.GetCacheCreation5mTokens(), 0)
+		total.CacheCreation.Ephemeral1hInputTokens += max(usage.GetCacheCreation1hTokens(), 0)
+	}
+	if !dto.HasClaudeUsageTokens(total) {
+		return nil
+	}
+	return total
+}
+
 func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, httpResp *http.Response, data []byte) *types.NewAPIError {
 	var claudeResponse dto.ClaudeResponse
 	err := common.Unmarshal(data, &claudeResponse)
@@ -629,6 +659,15 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason, detailsType, source)
 	if claudeInfo.Usage == nil {
 		claudeInfo.Usage = &dto.Usage{}
+	}
+	if !dto.HasClaudeUsageTokens(claudeResponse.Usage) {
+		if usage := claudeIterationsUsage(gjson.GetBytes(data, "usage.iterations")); usage != nil {
+			claudeResponse.Usage = usage
+		} else if len(claudeResponse.Content) == 1 && claudeResponse.Content[0].Type == "compaction" {
+			// Some upstreams leave the iterations out.
+			estimate := service.ResponseText2Usage(c, claudeResponse.Content[0].GetStringContent(), info.UpstreamModelName, info.GetEstimatePromptTokens())
+			claudeResponse.Usage = &dto.ClaudeUsage{InputTokens: estimate.PromptTokens, OutputTokens: estimate.CompletionTokens}
+		}
 	}
 	if claudeResponse.Usage != nil {
 		claudeInfo.Usage.PromptTokens = claudeResponse.Usage.InputTokens

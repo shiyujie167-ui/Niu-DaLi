@@ -245,13 +245,15 @@ type ClaudeRequest struct {
 	Tools             any             `json:"tools,omitempty"`
 	Safeguards        json.RawMessage `json:"safeguards,omitempty"`
 	ContextManagement json.RawMessage `json:"context_management,omitempty"`
-	OutputConfig      json.RawMessage `json:"output_config,omitempty"`
-	OutputFormat      json.RawMessage `json:"output_format,omitempty"`
-	Container         json.RawMessage `json:"container,omitempty"`
-	ToolChoice        any             `json:"tool_choice,omitempty"`
-	Thinking          *Thinking       `json:"thinking,omitempty"`
-	McpServers        json.RawMessage `json:"mcp_servers,omitempty"`
-	Metadata          json.RawMessage `json:"metadata,omitempty"`
+	// Compaction asks for a summary of the conversation in place of a reply (beta).
+	Compaction   json.RawMessage `json:"compaction,omitempty"`
+	OutputConfig json.RawMessage `json:"output_config,omitempty"`
+	OutputFormat json.RawMessage `json:"output_format,omitempty"`
+	Container    json.RawMessage `json:"container,omitempty"`
+	ToolChoice   any             `json:"tool_choice,omitempty"`
+	Thinking     *Thinking       `json:"thinking,omitempty"`
+	McpServers   json.RawMessage `json:"mcp_servers,omitempty"`
+	Metadata     json.RawMessage `json:"metadata,omitempty"`
 	// vLLM Messages extension; forwarded verbatim when present.
 	ChatTemplateKwargs json.RawMessage `json:"chat_template_kwargs,omitempty"`
 	// Speed specifies the Claude inference speed mode.
