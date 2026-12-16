@@ -572,6 +572,9 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 		if block := claudeResponse.ContentBlock; block != nil && block.Type == "tool_use" {
 			claudeInfo.ResponseText.WriteString(block.Name)
 			claudeInfo.ToolUseCount++
+		} else if block != nil && block.Type == "compaction" {
+			// A summary asked for with the compaction parameter arrives whole.
+			claudeInfo.ResponseText.WriteString(block.GetStringContent())
 		}
 	} else {
 		return false

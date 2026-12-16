@@ -396,6 +396,53 @@ func TestGetUserModelsFiltersByRequestedGroup(t *testing.T) {
 	require.Empty(t, decodeUserModelsResponse(t, vipRecorder))
 }
 
+// Clients look up one model to check that a channel serves it, so a model only
+// the caller's group has must be found, and a missing one must be a 404.
+func TestRetrieveModel(t *testing.T) {
+	withSelfUseModeEnabled(t)
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.Create(&model.User{
+		Id: 1003, Username: "retrieve-model-user", Password: "password", Group: "default", Status: common.UserStatusEnabled,
+	}).Error)
+	require.NoError(t, db.Create(&[]model.Ability{
+		{Group: "default", Model: "zz-served-model", ChannelId: 1, Enabled: true},
+		{Group: "vip", Model: "zz-vip-model", ChannelId: 1, Enabled: true},
+	}).Error)
+
+	for _, tc := range []struct {
+		name, modelID      string
+		modelType, status  int
+		idOrError, errType string
+	}{
+		{"built in", "claude-opus-4-8", constant.ChannelTypeAnthropic, http.StatusOK, "claude-opus-4-8", ""},
+		{"served by the caller's group", "zz-served-model", constant.ChannelTypeAnthropic, http.StatusOK, "zz-served-model", ""},
+		{"served, OpenAI format", "zz-served-model", constant.ChannelTypeOpenAI, http.StatusOK, "zz-served-model", ""},
+		{"other group only", "zz-vip-model", constant.ChannelTypeAnthropic, http.StatusNotFound, "model: zz-vip-model", "not_found_error"},
+		{"missing, OpenAI format", "zz-missing", constant.ChannelTypeOpenAI, http.StatusNotFound, "The model 'zz-missing' does not exist", "invalid_request_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/models/"+tc.modelID, nil)
+			ctx.Params = gin.Params{{Key: "model", Value: tc.modelID}}
+			ctx.Set("id", 1003)
+			RetrieveModel(ctx, tc.modelType)
+
+			require.Equal(t, tc.status, recorder.Code)
+			var body struct {
+				ID    string `json:"id"`
+				Error struct {
+					Type    string `json:"type"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &body))
+			assert.Equal(t, tc.errType, body.Error.Type)
+			assert.Equal(t, tc.idOrError, body.ID+body.Error.Message)
+		})
+	}
+}
+
 func TestGetUserModelsExpandsAutoGroupsInConfiguredOrder(t *testing.T) {
 	originalAutoGroups := setting.AutoGroups2JsonString()
 	originalUsableGroups := setting.UserUsableGroups2JSONString()

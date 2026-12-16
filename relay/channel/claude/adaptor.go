@@ -51,7 +51,15 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 		if !reasoning.IsKnownClaudeModel(model) {
 			model = info.OriginModelName
 		}
-		if message := officialParamRejection(model, original); message != "" {
+		headers := http.Header{}
+		if c != nil && c.Request != nil {
+			CommonClaudeHeadersOperation(c, &headers, info)
+		}
+		var betas []string
+		for beta := range strings.SplitSeq(strings.Join(headers.Values("anthropic-beta"), ","), ",") {
+			betas = append(betas, strings.TrimSpace(beta))
+		}
+		if message := officialParamRejection(model, original, betas); message != "" {
 			if info.ChannelOtherSettings.ClaudeOfficialParams {
 				return nil, invalidRequestError(message)
 			}

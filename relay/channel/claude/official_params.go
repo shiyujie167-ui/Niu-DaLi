@@ -3,6 +3,7 @@ package claude
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -17,13 +18,20 @@ const (
 	thinkingOffIsBetweenTools = `To turn thinking off on this model, send "thinking": {"type": "between_tools"} instead of {"type": "disabled"}. The model does not think before responding. The short updates it writes between tool calls come back as thinking blocks.`
 )
 
+const (
+	messageEffortBeta = "mid-conversation-output-config-2026-07-01"
+	taskBudgetBeta    = "task-budgets-2026-03-13"
+	minTaskBudget     = 20000
+)
+
 // officialParamRejection returns the message with which the Claude API
 // answers a 400 when the request sets thinking or sampling the model does not
-// accept, or a computer use tool without a valid screen size, and "" when it
-// accepts them. Some upstreams take these requests anyway, and tools that
-// compare a channel with the official API count that against the channel. Models
-// the gateway does not know accept everything.
-func officialParamRejection(model string, request *dto.ClaudeRequest) string {
+// accept, a computer use tool without a valid screen size, an invalid
+// per-message effort or too small a task budget, and "" when it accepts them.
+// betas is the anthropic-beta list the upstream gets. Some upstreams take these
+// requests anyway, and tools that compare a channel with the official API count
+// that against the channel. Models the gateway does not know accept everything.
+func officialParamRejection(model string, request *dto.ClaudeRequest, betas []string) string {
 	if tools, ok := request.Tools.(json.RawMessage); ok && reasoning.IsKnownClaudeModel(model) {
 		for i, tool := range gjson.ParseBytes(tools).Array() {
 			toolType := tool.Get("type").String()
@@ -40,6 +48,24 @@ func officialParamRejection(model string, request *dto.ClaudeRequest) string {
 					return fmt.Sprintf("tools.%d.%s.%s: Input should be a positive integer greater than 0", i, toolType, field)
 				}
 			}
+		}
+	}
+	if reasoning.IsKnownClaudeModel(model) {
+		for i, message := range request.Messages {
+			if len(message.OutputConfig) == 0 {
+				continue
+			}
+			if !slices.Contains(betas, messageEffortBeta) {
+				return fmt.Sprintf("messages.%d.output_config: Extra inputs are not permitted", i)
+			}
+			effort := gjson.GetBytes(message.OutputConfig, "effort")
+			if effort.Exists() && (effort.Type != gjson.String || !slices.Contains([]string{"low", "medium", "high", "xhigh", "max"}, effort.Str)) {
+				return fmt.Sprintf("messages.%d.output_config.effort: Input should be 'low', 'medium', 'high', 'xhigh' or 'max'", i)
+			}
+		}
+		total := gjson.GetBytes(request.OutputConfig, "task_budget.total")
+		if slices.Contains(betas, taskBudgetBeta) && total.Type == gjson.Number && total.Num < minTaskBudget {
+			return fmt.Sprintf("output_config.task_budget.total: Input should be greater than or equal to %d", minTaskBudget)
 		}
 	}
 	if request.Thinking != nil {
