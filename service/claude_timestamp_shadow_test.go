@@ -11,7 +11,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/QuantumNous/new-api/constant"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -280,4 +284,103 @@ func TestClaudeTimestampShadowApplyRestoresOnFailure(t *testing.T) {
 	require.Error(t, err)
 	restored, _ = io.ReadAll(resp2.Body)
 	require.Equal(t, []byte(original), restored)
+}
+
+func TestClaudeTimestampShadowOverlayIsRepairableOnSameGatewayReplay(t *testing.T) {
+	const targetChannel = 9201
+	const sourceTS = int64(1797412984)
+	const originalTS = int64(1797412987)
+	originalSig := syntheticSignature(uint64(originalTS), bytes.Repeat([]byte{0x5a}, 48))
+	body, err := json.Marshal(map[string]any{
+		"id": "msg_overlay", "type": "message", "role": "assistant", "model": "claude-opus-4-8",
+		"content": []any{
+			map[string]any{"type": "thinking", "thinking": "synthetic", "signature": originalSig},
+			map[string]any{"type": "tool_use", "id": "toolu_1", "name": "submit_answer", "input": map[string]any{"box": "C"}},
+		},
+	})
+	require.NoError(t, err)
+
+	resp := &http.Response{Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body)), ContentLength: int64(len(body))}
+	s := &ClaudeTimestampShadow{
+		ctx: context.Background(), result: make(chan timestampShadowResult, 1), sourceChannel: 190,
+		targetChannel: targetChannel, model: "claude-opus-4-8", grace: time.Second, started: time.Now(),
+	}
+	s.result <- timestampShadowResult{signedAt: sourceTS}
+	require.NoError(t, s.Apply(resp))
+	delivered, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	deliveredSig := gjsonString(t, delivered, "content.0.signature")
+	deliveredTS, err := ReadClaudeSignatureSignedAt(deliveredSig)
+	require.NoError(t, err)
+	require.Equal(t, sourceTS, deliveredTS)
+
+	// The next client turn sends the delivered assistant content back as history.
+	history, err := json.Marshal(map[string]any{
+		"model": "claude-opus-4-8",
+		"messages": []any{
+			map[string]any{"role": "user", "content": "synthetic question"},
+			map[string]any{"role": "assistant", "content": []any{
+				map[string]any{"type": "thinking", "thinking": "synthetic", "signature": deliveredSig},
+				map[string]any{"type": "tool_use", "id": "toolu_1", "name": "submit_answer", "input": map[string]any{"box": "C"}},
+			}},
+			map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}}},
+		},
+	})
+	require.NoError(t, err)
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: targetChannel, ChannelType: constant.ChannelTypeAnthropic}, RelayFormat: types.RelayFormatClaude}
+	restored, count := RestoreClaudeTimestampOverlays(context.Background(), info, history)
+	require.Equal(t, 1, count)
+	restoredSig := gjsonString(t, restored, "messages.1.content.0.signature")
+	require.Equal(t, originalSig, restoredSig, "restoration must recover the exact original target signature")
+	restoredTS, err := ReadClaudeSignatureSignedAt(restoredSig)
+	require.NoError(t, err)
+	require.Equal(t, originalTS, restoredTS)
+
+	// Other content and fields stay intact.
+	require.Equal(t, "toolu_1", gjsonString(t, restored, "messages.1.content.1.id"))
+	require.Equal(t, "synthetic question", gjsonString(t, restored, "messages.0.content"))
+
+	// Restored input no longer matches an overlay record and is returned unchanged.
+	again, count := RestoreClaudeTimestampOverlays(context.Background(), info, restored)
+	require.Zero(t, count)
+	require.Equal(t, restored, again)
+
+	// A record belongs to the target channel that issued it, never to another channel.
+	otherInfo := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 9202, ChannelType: constant.ChannelTypeAnthropic}, RelayFormat: types.RelayFormatClaude}
+	other, count := RestoreClaudeTimestampOverlays(context.Background(), otherInfo, history)
+	require.Zero(t, count)
+	require.Equal(t, history, other)
+
+	// Non-Claude relay formats and non-Anthropic targets are not touched.
+	nonClaude := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: targetChannel, ChannelType: constant.ChannelTypeAnthropic}, RelayFormat: types.RelayFormatOpenAI}
+	unchanged, count := RestoreClaudeTimestampOverlays(context.Background(), nonClaude, history)
+	require.Zero(t, count)
+	require.Equal(t, history, unchanged)
+}
+
+func TestClaudeTimestampShadowGraceTimeoutKeepsTargetReply(t *testing.T) {
+	const original = `{"type":"message","content":[{"type":"thinking","thinking":"x","signature":"` + "fixture" + `"}]}`
+	resp := &http.Response{Header: http.Header{}, Body: io.NopCloser(strings.NewReader(original)), ContentLength: int64(len(original))}
+	s := &ClaudeTimestampShadow{
+		ctx: context.Background(), result: make(chan timestampShadowResult, 1), sourceChannel: 190,
+		targetChannel: 9203, model: "claude-opus-4-8", grace: 25 * time.Millisecond, started: time.Now(),
+	}
+	started := time.Now()
+	err := s.Apply(resp)
+	require.ErrorContains(t, err, "grace period")
+	require.GreaterOrEqual(t, time.Since(started), 20*time.Millisecond, "wait should be bounded by the grace period, not the shadow timeout")
+	got, readErr := io.ReadAll(resp.Body)
+	require.NoError(t, readErr)
+	require.Equal(t, []byte(original), got)
+}
+
+func TestClaudeTimestampShadowScope(t *testing.T) {
+	require.True(t, claudeTimestampShadowModelAllowed(nil, "claude-opus-4-8"))
+	for _, other := range []string{"claude-opus-5-5", "claude-sonnet-4-6", "claude-opus-4-7", "claude-fable-5"} {
+		require.False(t, claudeTimestampShadowModelAllowed(nil, other), "default scope must not include "+other)
+	}
+	require.False(t, claudeTimestampShadowModelAllowed([]string{"claude-sonnet-4-6"}, "claude-opus-4-8"))
+	require.True(t, claudeTimestampShadowModelAllowed([]string{"claude-sonnet-4-6"}, "claude-sonnet-4-6"))
+	require.True(t, claudeTimestampShadowModelAllowed([]string{"*"}, "any-model"))
+	require.True(t, claudeTimestampShadowModelAllowed([]string{" claude-opus-4-8 "}, "claude-opus-4-8"))
 }

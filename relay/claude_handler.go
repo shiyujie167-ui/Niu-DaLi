@@ -122,6 +122,12 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 
+		// Repair timestamps this gateway overlaid on an earlier reply before
+		// replaying the history to the same target issuer. The repair is keyed
+		// by HMAC(signature), scoped to the target channel, and does not depend
+		// on whether the overlay is still enabled for new replies.
+		jsonData, _ = service.RestoreClaudeTimestampOverlays(c.Request.Context(), info, jsonData)
+
 		if jsonData, newAPIError = requestplugin.Outbound(c, info, jsonData); newAPIError != nil {
 			return newAPIError
 		}
@@ -170,14 +176,9 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	}
 	if timestampShadow != nil {
 		if !info.IsStream && strings.HasPrefix(strings.ToLower(httpResp.Header.Get("Content-Type")), "application/json") {
-			if err := timestampShadow.Apply(httpResp); err != nil {
-				c.Header(service.HeaderThinkingTimestampOverlay, service.ThinkingTimestampOverlayUnavailable)
-			} else {
-				c.Header(service.HeaderThinkingTimestampOverlay, service.ThinkingTimestampOverlayApplied)
-			}
+			_ = timestampShadow.Apply(httpResp)
 		} else {
 			timestampShadow.Cancel()
-			c.Header(service.HeaderThinkingTimestampOverlay, service.ThinkingTimestampOverlayUnavailable)
 		}
 	}
 
