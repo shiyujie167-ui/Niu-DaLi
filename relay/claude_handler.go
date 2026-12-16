@@ -89,6 +89,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 
 	var requestBody io.Reader
 	var timestampShadow *service.ClaudeTimestampShadow
+	var restoredTimestampBlocks int
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
@@ -126,7 +127,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		// replaying the history to the same target issuer. The repair is keyed
 		// by HMAC(signature), scoped to the target channel, and does not depend
 		// on whether the overlay is still enabled for new replies.
-		jsonData, _ = service.RestoreClaudeTimestampOverlays(c.Request.Context(), info, jsonData)
+		jsonData, restoredTimestampBlocks = service.RestoreClaudeTimestampOverlays(c.Request.Context(), info, jsonData)
 
 		if jsonData, newAPIError = requestplugin.Outbound(c, info, jsonData); newAPIError != nil {
 			return newAPIError
@@ -149,9 +150,15 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 		defer closer.Close()
 		service.RouteClaudeComputerToolset(c, info, jsonData)
-		timestampShadow = service.StartClaudeTimestampShadow(c.Request.Context(), info, jsonData)
-		if timestampShadow != nil {
-			defer timestampShadow.Cancel()
+		if restoredTimestampBlocks > 0 {
+			// OpenRouter rejects restored cross-issuer histories. Skip the doomed
+			// shadow call and return the target's own valid reply unchanged.
+			service.RecordClaudeTimestampShadowContinuationSkip(c.Request.Context(), info, restoredTimestampBlocks)
+		} else {
+			timestampShadow = service.StartClaudeTimestampShadow(c.Request.Context(), info, jsonData)
+			if timestampShadow != nil {
+				defer timestampShadow.Cancel()
+			}
 		}
 		jsonData = nil
 		requestBody = body

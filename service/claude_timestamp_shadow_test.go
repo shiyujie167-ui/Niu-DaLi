@@ -233,7 +233,7 @@ func TestShadowClaudeModel(t *testing.T) {
 func TestClaudeTimestampShadowHTTPExtraction(t *testing.T) {
 	const sourceTS = int64(1797412984)
 	sig := syntheticOpenRouterSignature(uint64(sourceTS))
-	reply := fmt.Sprintf(`{"id":"msg_src","type":"message","role":"assistant","content":[{"type":"text","text":"ok"},{"type":"thinking","thinking":"synthetic","signature":%q}]}`, sig)
+	reply := fmt.Sprintf(`{"id":"msg_src","type":"message","role":"assistant","usage":{"input_tokens":123,"output_tokens":45},"content":[{"type":"text","text":"ok"},{"type":"thinking","thinking":"synthetic","signature":%q}]}`, sig)
 	var gotPath, gotAuth, gotVersion, gotModel, gotStream, gotProvider string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath, gotAuth, gotVersion = r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("anthropic-version")
@@ -248,9 +248,11 @@ func TestClaudeTimestampShadowHTTPExtraction(t *testing.T) {
 	defer server.Close()
 
 	body := []byte(`{"model":"anthropic/claude-opus-4.8","stream":false,"thinking":{"type":"adaptive"},"provider":{"only":["anthropic"],"allow_fallbacks":false},"messages":[]}`)
-	got, err := requestShadowTimestamp(context.Background(), server.URL+"/v1/messages", "test-placeholder-key", body)
-	require.NoError(t, err)
-	require.Equal(t, sourceTS, got)
+	got := requestShadowTimestamp(context.Background(), server.URL+"/v1/messages", "test-placeholder-key", body)
+	require.NoError(t, got.err)
+	require.Equal(t, sourceTS, got.signedAt)
+	require.Equal(t, 123, got.inputTokens)
+	require.Equal(t, 45, got.outputTokens)
 	require.Equal(t, "/v1/messages", gotPath)
 	require.Equal(t, "Bearer test-placeholder-key", gotAuth)
 	require.Equal(t, "2023-06-01", gotVersion)
@@ -260,8 +262,57 @@ func TestClaudeTimestampShadowHTTPExtraction(t *testing.T) {
 
 	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusTooManyRequests) }))
 	defer bad.Close()
-	_, err = requestShadowTimestamp(context.Background(), bad.URL, "k", body)
-	require.ErrorContains(t, err, "status 429")
+	got = requestShadowTimestamp(context.Background(), bad.URL, "k", body)
+	require.ErrorContains(t, got.err, "shadow_upstream_status_429")
+	gs := ClaudeTimestampShadowMetrics()
+	require.NotEmpty(t, gs.Since)
+	require.False(t, strings.HasPrefix(gs.Since, "1970-"))
+}
+
+func TestClaudeTimestampShadowClassifiesUnreadableReplies(t *testing.T) {
+	_, err := extractShadowSignedAt([]byte(`not-json`))
+	require.ErrorContains(t, err, "shadow_reply_invalid_json")
+	_, err = extractShadowSignedAt([]byte(`{"content":[{"type":"text","text":"no thinking"}]}`))
+	require.ErrorContains(t, err, "shadow_reply_no_signed_thinking")
+	opaque := base64.StdEncoding.EncodeToString([]byte("opaque-not-protobuf"))
+	_, err = extractShadowSignedAt([]byte(`{"content":[{"type":"thinking","thinking":"x","signature":"` + opaque + `"}]}`))
+	require.ErrorContains(t, err, "shadow_signature_time_unreadable")
+}
+
+func TestClaudeTimestampShadowConcurrencySlots(t *testing.T) {
+	const source = 99177
+	require.True(t, tryAcquireClaudeShadowSlot(source, 1))
+	require.False(t, tryAcquireClaudeShadowSlot(source, 1), "second call over the limit must be rejected without waiting")
+	releaseClaudeShadowSlot(source)
+	require.True(t, tryAcquireClaudeShadowSlot(source, 1), "released capacity must be reusable")
+	releaseClaudeShadowSlot(source)
+}
+
+func TestClaudeTimestampShadowMetricsTrackAppliedAndRestore(t *testing.T) {
+	const targetChannel = 9210
+	const originalTS = int64(1797413111)
+	const sourceTS = int64(1797413112)
+	before := ClaudeTimestampShadowMetrics()
+	originalSig := syntheticSignature(uint64(originalTS), bytes.Repeat([]byte{0x33}, 32))
+	body, _ := json.Marshal(map[string]any{"content": []any{map[string]any{"type": "thinking", "thinking": "x", "signature": originalSig}}})
+	resp := &http.Response{Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body)), ContentLength: int64(len(body))}
+	s := &ClaudeTimestampShadow{ctx: context.Background(), result: make(chan timestampShadowResult, 1), sourceChannel: 190, targetChannel: targetChannel, model: "claude-opus-4-8", grace: time.Second, started: time.Now()}
+	s.result <- timestampShadowResult{signedAt: sourceTS, inputTokens: 77, outputTokens: 11}
+	require.NoError(t, s.Apply(resp))
+	patched, _ := io.ReadAll(resp.Body)
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: targetChannel, ChannelType: constant.ChannelTypeAnthropic}, RelayFormat: types.RelayFormatClaude}
+	history, _ := json.Marshal(map[string]any{"messages": []any{map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "thinking", "signature": gjsonString(t, patched, "content.0.signature")}}}}})
+	_, count := RestoreClaudeTimestampOverlays(context.Background(), info, history)
+	require.Equal(t, 1, count)
+	after := ClaudeTimestampShadowMetrics()
+	require.Equal(t, before.Applied+1, after.Applied)
+	require.Equal(t, before.ShadowInputTokens+77, after.ShadowInputTokens)
+	require.Equal(t, before.ShadowOutputTokens+11, after.ShadowOutputTokens)
+	require.Equal(t, before.RestoredEvents+1, after.RestoredEvents)
+	require.Equal(t, before.RestoredBlocks+1, after.RestoredBlocks)
+	require.GreaterOrEqual(t, after.GraceWaitMs, before.GraceWaitMs)
+	require.NotNil(t, after.Skipped)
+	require.NotNil(t, after.UnavailableReasons)
 }
 
 func TestClaudeTimestampShadowApplyRestoresOnFailure(t *testing.T) {

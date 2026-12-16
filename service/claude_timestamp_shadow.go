@@ -36,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -51,25 +52,110 @@ import (
 )
 
 const (
-	claudeTimestampShadowTimeout      = 25 * time.Minute
-	claudeTimestampShadowGraceDefault = 2 * time.Second
-	claudeTimestampShadowGraceMax     = 10 * time.Second
-	claudeTimestampShadowMaxReply     = 32 << 20
-	claudeTimestampEarliest           = int64(1577836800) // 2020-01-01T00:00:00Z
-	claudeTimestampLatest             = int64(4102444800) // 2100-01-01T00:00:00Z
-	claudeTimestampMaxDepth           = 8
-	claudeTimestampRestoreTTL         = 72 * time.Hour
-	claudeTimestampRestoreVersion     = "claude timestamp overlay restore v1"
+	claudeTimestampShadowTimeout           = 25 * time.Minute
+	claudeTimestampShadowGraceDefault      = 800 * time.Millisecond
+	claudeTimestampShadowGraceMax          = 10 * time.Second
+	claudeTimestampShadowConcurrentDefault = 8
+	claudeTimestampShadowConcurrentMax     = 64
+	claudeTimestampShadowMaxReply          = 32 << 20
+	claudeTimestampEarliest                = int64(1577836800) // 2020-01-01T00:00:00Z
+	claudeTimestampLatest                  = int64(4102444800) // 2100-01-01T00:00:00Z
+	claudeTimestampMaxDepth                = 8
+	claudeTimestampRestoreTTL              = 72 * time.Hour
+	claudeTimestampRestoreVersion          = "claude timestamp overlay restore v1"
 )
 
 // The only model verified end-to-end for readable timestamp overlay. Operators
 // opt other models in explicitly with claude_thinking_timestamp_shadow_models.
 var defaultClaudeTimestampShadowModels = []string{"claude-opus-4-8"}
 
+type shadowMetricSet struct {
+	startedAt            time.Time
+	inFlight             atomic.Int64
+	applied              atomic.Uint64
+	unavailable          atomic.Uint64
+	restoredEvents       atomic.Uint64
+	restoredBlocks       atomic.Uint64
+	restoreSkippedBlocks atomic.Uint64
+	cacheReadErrors      atomic.Uint64
+	cacheWriteErrors     atomic.Uint64
+	shadowInputTokens    atomic.Uint64
+	shadowOutputTokens   atomic.Uint64
+	appliedTotalMs       atomic.Uint64
+	appliedShadowMs      atomic.Uint64
+	graceWaitMs          atomic.Uint64
+	mu                   sync.Mutex
+	skipped              map[string]uint64
+	unavailableReasons   map[string]uint64
+}
+
+var claudeShadowMetrics = &shadowMetricSet{
+	startedAt: time.Now(), skipped: map[string]uint64{}, unavailableReasons: map[string]uint64{},
+}
+
+// ClaudeTimestampShadowMetricsSnapshot is sanitized in-process telemetry for
+// the timestamp overlay. It contains counters only: no keys, prompts,
+// signatures, user identities or channel names.
+type ClaudeTimestampShadowMetricsSnapshot struct {
+	Since                   string            `json:"since"`
+	InFlight                int64             `json:"in_flight"`
+	Applied                 uint64            `json:"applied"`
+	Unavailable             uint64            `json:"unavailable"`
+	Skipped                 map[string]uint64 `json:"skipped"`
+	UnavailableReasons      map[string]uint64 `json:"unavailable_reasons"`
+	RestoredEvents          uint64            `json:"restored_events"`
+	RestoredBlocks          uint64            `json:"restored_blocks"`
+	RestoreSkippedBlocks    uint64            `json:"restore_skipped_blocks"`
+	CacheReadErrors         uint64            `json:"cache_read_errors"`
+	CacheWriteErrors        uint64            `json:"cache_write_errors"`
+	ShadowInputTokens       uint64            `json:"shadow_input_tokens"`
+	ShadowOutputTokens      uint64            `json:"shadow_output_tokens"`
+	AppliedTotalMs          uint64            `json:"applied_total_ms"`
+	AppliedShadowUpstreamMs uint64            `json:"applied_shadow_upstream_ms"`
+	GraceWaitMs             uint64            `json:"grace_wait_ms"`
+}
+
+// ClaudeTimestampShadowMetrics returns a copy of the process counters.
+func ClaudeTimestampShadowMetrics() ClaudeTimestampShadowMetricsSnapshot {
+	m := claudeShadowMetrics
+	m.mu.Lock()
+	skipped, reasons := make(map[string]uint64, len(m.skipped)), make(map[string]uint64, len(m.unavailableReasons))
+	for k, v := range m.skipped {
+		skipped[k] = v
+	}
+	for k, v := range m.unavailableReasons {
+		reasons[k] = v
+	}
+	m.mu.Unlock()
+	return ClaudeTimestampShadowMetricsSnapshot{
+		Since: m.startedAt.UTC().Format(time.RFC3339), InFlight: m.inFlight.Load(),
+		Applied: m.applied.Load(), Unavailable: m.unavailable.Load(), Skipped: skipped, UnavailableReasons: reasons,
+		RestoredEvents: m.restoredEvents.Load(), RestoredBlocks: m.restoredBlocks.Load(), RestoreSkippedBlocks: m.restoreSkippedBlocks.Load(),
+		CacheReadErrors: m.cacheReadErrors.Load(), CacheWriteErrors: m.cacheWriteErrors.Load(),
+		ShadowInputTokens: m.shadowInputTokens.Load(), ShadowOutputTokens: m.shadowOutputTokens.Load(),
+		AppliedTotalMs: m.appliedTotalMs.Load(), AppliedShadowUpstreamMs: m.appliedShadowMs.Load(), GraceWaitMs: m.graceWaitMs.Load(),
+	}
+}
+
+func (m *shadowMetricSet) addSkipped(reason string, n uint64) {
+	m.mu.Lock()
+	m.skipped[reason] += n
+	m.mu.Unlock()
+}
+
+func (m *shadowMetricSet) addUnavailable(reason string) {
+	m.unavailable.Add(1)
+	m.mu.Lock()
+	m.unavailableReasons[reason]++
+	m.mu.Unlock()
+}
+
 type timestampShadowResult struct {
-	signedAt int64
-	elapsed  time.Duration
-	err      error
+	signedAt     int64
+	elapsed      time.Duration
+	inputTokens  int
+	outputTokens int
+	err          error
 }
 
 // ClaudeTimestampShadow is one in-flight shadow request. Its result carries
@@ -131,6 +217,7 @@ func rememberClaudeTimestampOverlays(targetChannel int, patches []ClaudeTimestam
 	for _, patch := range patches {
 		record := timestampOverlayRecord{Original: patch.OriginalSignedAt, Patched: patch.PatchedSignedAt}
 		if err := cache.SetWithTTL(timestampOverlayRestoreKey(targetChannel, patch.PatchedSignature), record, claudeTimestampRestoreTTL); err != nil {
+			claudeShadowMetrics.cacheWriteErrors.Add(1)
 			return errors.New("cannot persist timestamp restore record")
 		}
 	}
@@ -185,6 +272,8 @@ func RestoreClaudeTimestampOverlays(ctx context.Context, info *relaycommon.Relay
 	}
 	records, err := timestampOverlayRestores().GetMany(keys)
 	if err != nil {
+		claudeShadowMetrics.cacheReadErrors.Add(1)
+		claudeShadowMetrics.addSkipped("restore_cache_read_failed", 1)
 		if ctx != nil {
 			logger.LogWarn(ctx, "claude timestamp overlay restore skipped: target_channel="+strconv.Itoa(targetChannel)+" reason=cache_read_failed")
 		}
@@ -214,7 +303,18 @@ func RestoreClaudeTimestampOverlays(ctx context.Context, info *relaycommon.Relay
 		restored++
 	}
 	if ctx != nil && (restored > 0 || skipped > 0) {
-		logger.LogInfo(ctx, fmt.Sprintf("claude timestamp overlay restored target_channel=%d blocks=%d skipped=%d", targetChannel, restored, skipped))
+		if skipped > 0 {
+			logger.LogWarn(ctx, fmt.Sprintf("claude timestamp overlay restored target_channel=%d blocks=%d skipped=%d", targetChannel, restored, skipped))
+		} else {
+			logger.LogInfo(ctx, fmt.Sprintf("claude timestamp overlay restored target_channel=%d blocks=%d skipped=%d", targetChannel, restored, skipped))
+		}
+	}
+	if restored > 0 {
+		claudeShadowMetrics.restoredEvents.Add(1)
+		claudeShadowMetrics.restoredBlocks.Add(uint64(restored))
+	}
+	if skipped > 0 {
+		claudeShadowMetrics.restoreSkippedBlocks.Add(uint64(skipped))
 	}
 	return out, restored
 }
@@ -485,17 +585,22 @@ func extractShadowSignedAt(raw []byte) (int64, error) {
 		} `json:"content"`
 	}
 	if err := json.Unmarshal(raw, &msg); err != nil {
-		return 0, errors.New("shadow reply is not JSON")
+		return 0, errors.New("shadow_reply_invalid_json")
 	}
+	signedThinking := 0
 	for _, block := range msg.Content {
 		if block.Type != "thinking" || block.Signature == "" {
 			continue
 		}
+		signedThinking++
 		if ts, err := ReadClaudeSignatureSignedAt(block.Signature); err == nil {
 			return ts, nil
 		}
 	}
-	return 0, errors.New("shadow reply has no readable Thinking signing time")
+	if signedThinking == 0 {
+		return 0, errors.New("shadow_reply_no_signed_thinking")
+	}
+	return 0, errors.New("shadow_signature_time_unreadable")
 }
 
 // StartClaudeTimestampShadow starts the parallel source request. It returns nil
@@ -507,12 +612,15 @@ func StartClaudeTimestampShadow(parent context.Context, info *relaycommon.RelayI
 		return nil
 	}
 	if !claudeTimestampShadowModelAllowed(info.ChannelOtherSettings.ClaudeThinkingTimestampShadowModels, info.UpstreamModelName) {
+		claudeShadowMetrics.addSkipped("model_out_of_scope", 1)
 		return nil
 	}
 	if len(info.ChannelOtherSettings.ClaudeThinkingTimestampShadowUsers) > 0 && !slices.Contains(info.ChannelOtherSettings.ClaudeThinkingTimestampShadowUsers, info.UserId) {
+		claudeShadowMetrics.addSkipped("user_out_of_scope", 1)
 		return nil
 	}
 	if len(info.ChannelOtherSettings.ClaudeThinkingTimestampShadowTokens) > 0 && !slices.Contains(info.ChannelOtherSettings.ClaudeThinkingTimestampShadowTokens, info.TokenId) {
+		claudeShadowMetrics.addSkipped("token_out_of_scope", 1)
 		return nil
 	}
 	if info.GetChannelType() != constant.ChannelTypeAnthropic || info.RelayFormat != types.RelayFormatClaude || info.IsStream {
@@ -553,6 +661,22 @@ func StartClaudeTimestampShadow(parent context.Context, info *relaycommon.RelayI
 	if key == "" {
 		return nil
 	}
+	maxConcurrent := info.ChannelOtherSettings.ClaudeThinkingTimestampShadowMaxConcurrent
+	if maxConcurrent <= 0 {
+		maxConcurrent = claudeTimestampShadowConcurrentDefault
+	}
+	if maxConcurrent > claudeTimestampShadowConcurrentMax {
+		maxConcurrent = claudeTimestampShadowConcurrentMax
+	}
+	if !tryAcquireClaudeShadowSlot(sourceID, maxConcurrent) {
+		claudeShadowMetrics.addSkipped("shadow_concurrency_limit", 1)
+		if parent != nil {
+			logger.LogWarn(parent, fmt.Sprintf("claude timestamp shadow outcome=skipped target_channel=%d source_channel=%d model=%s reason=shadow_concurrency_limit max_concurrent=%d",
+				info.GetChannelID(), sourceID, info.UpstreamModelName, maxConcurrent))
+		}
+		return nil
+	}
+	claudeShadowMetrics.inFlight.Add(1)
 	ctx, cancel := context.WithTimeout(parent, claudeTimestampShadowTimeout)
 	out := make(chan timestampShadowResult, 1)
 	grace := claudeTimestampShadowGraceDefault
@@ -561,13 +685,40 @@ func StartClaudeTimestampShadow(parent context.Context, info *relaycommon.RelayI
 	}
 	started := time.Now()
 	go func() {
+		defer func() {
+			claudeShadowMetrics.inFlight.Add(-1)
+			releaseClaudeShadowSlot(sourceID)
+		}()
 		callStarted := time.Now()
-		ts, callErr := requestShadowTimestamp(ctx, endpoint, key, body)
-		out <- timestampShadowResult{signedAt: ts, elapsed: time.Since(callStarted), err: callErr}
+		lookup := requestShadowTimestamp(ctx, endpoint, key, body)
+		lookup.elapsed = time.Since(callStarted)
+		out <- lookup
 	}()
 	return &ClaudeTimestampShadow{
 		ctx: parent, cancel: cancel, result: out, sourceChannel: sourceID,
 		targetChannel: info.GetChannelID(), model: info.UpstreamModelName, grace: grace, started: started,
+	}
+}
+
+var claudeShadowInFlightBySource sync.Map // source channel ID -> *atomic.Int64
+
+func tryAcquireClaudeShadowSlot(sourceID, maxConcurrent int) bool {
+	counterAny, _ := claudeShadowInFlightBySource.LoadOrStore(sourceID, &atomic.Int64{})
+	counter := counterAny.(*atomic.Int64)
+	for {
+		current := counter.Load()
+		if current >= int64(maxConcurrent) {
+			return false
+		}
+		if counter.CompareAndSwap(current, current+1) {
+			return true
+		}
+	}
+}
+
+func releaseClaudeShadowSlot(sourceID int) {
+	if counterAny, ok := claudeShadowInFlightBySource.Load(sourceID); ok {
+		counterAny.(*atomic.Int64).Add(-1)
 	}
 }
 
@@ -584,10 +735,26 @@ func claudeTimestampShadowModelAllowed(configured []string, model string) bool {
 	return false
 }
 
-func requestShadowTimestamp(ctx context.Context, endpoint, key string, body []byte) (int64, error) {
+// RecordClaudeTimestampShadowContinuationSkip records why a request that
+// already required timestamp restoration did not start another shadow call.
+// OpenRouter rejects these restored histories, so skipping avoids a doomed
+// external request and any grace wait while the target reply stays original.
+func RecordClaudeTimestampShadowContinuationSkip(ctx context.Context, info *relaycommon.RelayInfo, restoredBlocks int) {
+	if info == nil || restoredBlocks <= 0 || info.ChannelOtherSettings.ClaudeThinkingTimestampShadowChannel <= 0 {
+		return
+	}
+	claudeShadowMetrics.addSkipped("restored_continuation", 1)
+	if ctx != nil {
+		logger.LogInfo(ctx, fmt.Sprintf("claude timestamp shadow outcome=skipped target_channel=%d source_channel=%d model=%s reason=restored_continuation restored_blocks=%d",
+			info.GetChannelID(), info.ChannelOtherSettings.ClaudeThinkingTimestampShadowChannel, info.UpstreamModelName, restoredBlocks))
+	}
+}
+
+func requestShadowTimestamp(ctx context.Context, endpoint, key string, body []byte) timestampShadowResult {
+	fail := func(err error) timestampShadowResult { return timestampShadowResult{err: err} }
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return 0, errors.New("cannot create shadow request")
+		return fail(errors.New("cannot_create_shadow_request"))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -602,18 +769,23 @@ func requestShadowTimestamp(ctx context.Context, endpoint, key string, body []by
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, errors.New("shadow request failed")
+		return fail(errors.New("shadow_request_failed"))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		return 0, fmt.Errorf("shadow upstream status %d", resp.StatusCode)
+		return fail(fmt.Errorf("shadow_upstream_status_%d", resp.StatusCode))
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, claudeTimestampShadowMaxReply+1))
 	if err != nil || len(raw) > claudeTimestampShadowMaxReply {
-		return 0, errors.New("shadow reply unreadable or too large")
+		return fail(errors.New("shadow_reply_unreadable_or_too_large"))
 	}
-	return extractShadowSignedAt(raw)
+	result := timestampShadowResult{
+		inputTokens:  int(gjson.GetBytes(raw, "usage.input_tokens").Int()),
+		outputTokens: int(gjson.GetBytes(raw, "usage.output_tokens").Int()),
+	}
+	result.signedAt, result.err = extractShadowSignedAt(raw)
+	return result
 }
 
 func (s *ClaudeTimestampShadow) audit(outcome, reason, detail string) {
@@ -629,7 +801,11 @@ func (s *ClaudeTimestampShadow) audit(outcome, reason, detail string) {
 	if detail != "" {
 		message += " " + detail
 	}
-	logger.LogInfo(s.ctx, message)
+	if outcome == "applied" {
+		logger.LogInfo(s.ctx, message)
+	} else {
+		logger.LogWarn(s.ctx, message)
+	}
 }
 
 // Apply waits for the shadow time (bounded by the grace period after the
@@ -645,6 +821,7 @@ func (s *ClaudeTimestampShadow) Apply(resp *http.Response) error {
 	if err != nil {
 		_ = upstreamBody.Close()
 		resp.Body = io.NopCloser(bytes.NewReader(original))
+		claudeShadowMetrics.addUnavailable("target_reply_unreadable")
 		s.audit("unavailable", "target_reply_unreadable", "")
 		return errors.New("target reply unreadable or too large")
 	}
@@ -652,6 +829,7 @@ func (s *ClaudeTimestampShadow) Apply(resp *http.Response) error {
 		// Preserve the unread remainder for the normal relay path.
 		resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(original), upstreamBody))
 		resp.ContentLength = -1
+		claudeShadowMetrics.addUnavailable("target_reply_too_large")
 		s.audit("unavailable", "target_reply_too_large", "")
 		return errors.New("target reply too large for timestamp overlay")
 	}
@@ -675,34 +853,44 @@ func (s *ClaudeTimestampShadow) Apply(resp *http.Response) error {
 	select {
 	case value, ok := <-s.result:
 		if !ok {
+			claudeShadowMetrics.addUnavailable("source_channel_closed")
 			s.audit("unavailable", "source_channel_closed", "")
 			return errors.New("source signing time unavailable")
 		}
 		result = value
 	case <-timer.C:
 		s.Cancel()
+		claudeShadowMetrics.addUnavailable("source_not_ready_within_grace")
+		claudeShadowMetrics.graceWaitMs.Add(uint64(grace.Milliseconds()))
 		s.audit("unavailable", "source_not_ready_within_grace", fmt.Sprintf("waited_ms=%d", grace.Milliseconds()))
 		return errors.New("source signing time not ready within grace period")
 	case <-contextDone:
 		s.Cancel()
+		claudeShadowMetrics.addUnavailable("request_context_done")
 		s.audit("unavailable", "request_context_done", "")
 		return errors.New("request context ended before shadow time arrived")
 	}
+	claudeShadowMetrics.shadowInputTokens.Add(uint64(max(result.inputTokens, 0)))
+	claudeShadowMetrics.shadowOutputTokens.Add(uint64(max(result.outputTokens, 0)))
+	usageDetail := fmt.Sprintf("shadow_upstream_ms=%d shadow_input_tokens=%d shadow_output_tokens=%d", result.elapsed.Milliseconds(), result.inputTokens, result.outputTokens)
 	if result.err != nil || result.signedAt <= 0 {
 		reason := "source_signing_time_unavailable"
 		if result.err != nil {
 			reason = result.err.Error()
 		}
-		s.audit("unavailable", reason, fmt.Sprintf("shadow_upstream_ms=%d", result.elapsed.Milliseconds()))
+		claudeShadowMetrics.addUnavailable(reason)
+		s.audit("unavailable", reason, usageDetail)
 		return errors.New("source signing time unavailable")
 	}
 	patched, count, patches, overlayErr := overlayClaudeResponseTimestampDetailed(original, result.signedAt)
 	if overlayErr != nil {
-		s.audit("unavailable", "target_overlay_"+sanitizeAuditReason(overlayErr.Error()), fmt.Sprintf("source_signed_at=%d shadow_upstream_ms=%d", result.signedAt, result.elapsed.Milliseconds()))
+		claudeShadowMetrics.addUnavailable("target_overlay_failed")
+		s.audit("unavailable", "target_overlay_"+sanitizeAuditReason(overlayErr.Error()), fmt.Sprintf("source_signed_at=%d %s", result.signedAt, usageDetail))
 		return overlayErr
 	}
 	if err := rememberClaudeTimestampOverlays(s.targetChannel, patches); err != nil {
-		s.audit("unavailable", "restore_record_write_failed", fmt.Sprintf("source_signed_at=%d", result.signedAt))
+		claudeShadowMetrics.addUnavailable("restore_record_write_failed")
+		s.audit("unavailable", "restore_record_write_failed", fmt.Sprintf("source_signed_at=%d %s", result.signedAt, usageDetail))
 		return err
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(patched))
@@ -714,7 +902,11 @@ func (s *ClaudeTimestampShadow) Apply(resp *http.Response) error {
 		targetSignedAt = patches[0].OriginalSignedAt
 		delta = result.signedAt - targetSignedAt
 	}
-	s.audit("applied", "", fmt.Sprintf("blocks=%d source_signed_at=%d target_signed_at=%d delta_seconds=%d shadow_upstream_ms=%d", count, result.signedAt, targetSignedAt, delta, result.elapsed.Milliseconds()))
+	totalMs := time.Since(s.started).Milliseconds()
+	claudeShadowMetrics.applied.Add(1)
+	claudeShadowMetrics.appliedTotalMs.Add(uint64(max(totalMs, int64(0))))
+	claudeShadowMetrics.appliedShadowMs.Add(uint64(max(result.elapsed.Milliseconds(), int64(0))))
+	s.audit("applied", "", fmt.Sprintf("blocks=%d source_signed_at=%d target_signed_at=%d delta_seconds=%d shadow_upstream_ms=%d shadow_input_tokens=%d shadow_output_tokens=%d", count, result.signedAt, targetSignedAt, delta, result.elapsed.Milliseconds(), result.inputTokens, result.outputTokens))
 	return nil
 }
 

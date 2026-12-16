@@ -195,10 +195,11 @@ type ChannelOtherSettings struct {
 	// Optional opt-in scope for the timestamp shadow. Empty model scope uses
 	// only the verified default claude-opus-4-8. Empty user/token scopes include
 	// every caller allowed to reach the channel.
-	ClaudeThinkingTimestampShadowModels  []string `json:"claude_thinking_timestamp_shadow_models,omitempty"`
-	ClaudeThinkingTimestampShadowUsers   []int    `json:"claude_thinking_timestamp_shadow_users,omitempty"`
-	ClaudeThinkingTimestampShadowTokens  []int    `json:"claude_thinking_timestamp_shadow_tokens,omitempty"`
-	ClaudeThinkingTimestampShadowGraceMs int      `json:"claude_thinking_timestamp_shadow_grace_ms,omitempty"`
+	ClaudeThinkingTimestampShadowModels        []string `json:"claude_thinking_timestamp_shadow_models,omitempty"`
+	ClaudeThinkingTimestampShadowUsers         []int    `json:"claude_thinking_timestamp_shadow_users,omitempty"`
+	ClaudeThinkingTimestampShadowTokens        []int    `json:"claude_thinking_timestamp_shadow_tokens,omitempty"`
+	ClaudeThinkingTimestampShadowGraceMs       int      `json:"claude_thinking_timestamp_shadow_grace_ms,omitempty"`
+	ClaudeThinkingTimestampShadowMaxConcurrent int      `json:"claude_thinking_timestamp_shadow_max_concurrent,omitempty"`
 }
 
 func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {
