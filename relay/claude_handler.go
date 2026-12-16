@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/model_setting"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
@@ -46,6 +47,11 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 			Type:    "invalid_request_error",
 			Message: "context_management requires the anthropic-beta header context-management-2025-06-27",
 		}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	if info.ChannelMeta != nil && info.ChannelOtherSettings.ClaudeNativeNormalize {
+		if message := nativeNormalizedClaudeRejection(c, request); message != "" {
+			return types.WithClaudeError(types.ClaudeError{Type: "invalid_request_error", Message: message}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
 	}
 
 	err = helper.ModelMappedHelper(c, info, request)
@@ -222,4 +228,56 @@ func claudeBetaHeaderContains(header, wanted string) bool {
 		}
 	}
 	return false
+}
+
+// nativeNormalizedClaudeRejection restores the strict public Claude contract
+// when a loose native-compatible upstream is used behind the opt-in native
+// normalization path. It validates only request shape and declared beta flags;
+// successful requests are forwarded unchanged.
+func nativeNormalizedClaudeRejection(c *gin.Context, request *dto.ClaudeRequest) string {
+	allowedTop := map[string]bool{
+		"model": true, "prompt": true, "system": true, "messages": true, "cache_control": true, "ttl": true,
+		"inference_geo": true, "max_tokens": true, "max_tokens_to_sample": true, "stop_sequences": true,
+		"temperature": true, "top_p": true, "top_k": true, "stream": true, "tools": true, "safeguards": true,
+		"context_management": true, "compaction": true, "output_config": true, "output_format": true,
+		"container": true, "tool_choice": true, "thinking": true, "mcp_servers": true, "metadata": true,
+		"chat_template_kwargs": true, "speed": true, "service_tier": true,
+	}
+	if storage, err := common.GetBodyStorage(c); err == nil {
+		if body, err := storage.Bytes(); err == nil && gjson.ValidBytes(body) {
+			unknown := ""
+			gjson.ParseBytes(body).ForEach(func(key, _ gjson.Result) bool {
+				if !allowedTop[key.String()] {
+					unknown = key.String()
+					return false
+				}
+				return true
+			})
+			if unknown != "" {
+				return unknown + ": Extra inputs are not permitted"
+			}
+		}
+	}
+	if len(request.OutputConfig) > 0 {
+		if display := gjson.GetBytes(request.OutputConfig, "thinking_display"); display.Exists() &&
+			(display.Type != gjson.String || (display.String() != "summarized" && display.String() != "omitted")) {
+			return "output_config.thinking_display: Input should be 'summarized' or 'omitted'"
+		}
+	}
+	allowedBetas := map[string]bool{
+		"compact-2026-01-12": true, "context-management-2025-06-27": true, "fine-grained-tool-streaming-2025-05-14": true,
+		"interleaved-thinking-2025-05-14": true, "effort-2025-11-24": true, "structured-outputs-2025-11-13": true,
+		"thinking-binding-controls-2026-08-01": true, "computer-use-2025-11-24": true, "computer-use-2025-01-24": true,
+		"mid-conversation-system-2026-04-07": true, "token-efficient-tools-2025-02-19": true, "output-128k-2025-02-19": true,
+		"claude-code-20250219": true, "dangerous-tool-use-2026-09-03": true, "context-1m-2025-08-07": true,
+		"prompt-caching-scope-2026-01-05": true, "mcp-client-2025-04-04": true, "files-api-2025-04-14": true,
+		"skills-2025-10-02": true, "message-batches-2024-09-24": true, "fast-mode-2026-02-01": true,
+	}
+	for beta := range strings.SplitSeq(c.GetHeader("anthropic-beta"), ",") {
+		beta = strings.TrimSpace(beta)
+		if beta != "" && !allowedBetas[beta] {
+			return fmt.Sprintf("Unexpected value(s) `%s` for the `anthropic-beta` header.", beta)
+		}
+	}
+	return ""
 }
