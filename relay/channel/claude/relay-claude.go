@@ -43,7 +43,7 @@ func claudeSignaturePrimary(signature string) string {
 // of a Thinking signature. The first base64 segment is the upstream-issued
 // signature itself; OpenRouter accepts it on replay without the suffix.
 func normalizeNativeClaudeResponse(info *relaycommon.RelayInfo, response *dto.ClaudeResponse, data []byte) []byte {
-	if info == nil || response == nil || !info.ChannelOtherSettings.ClaudeNativeNormalize || info.RelayFormat != types.RelayFormatClaude {
+	if info == nil || info.ChannelMeta == nil || response == nil || !info.ChannelOtherSettings.ClaudeNativeNormalize || info.RelayFormat != types.RelayFormatClaude {
 		return data
 	}
 	out := data
@@ -70,7 +70,7 @@ func normalizeNativeClaudeResponse(info *relaycommon.RelayInfo, response *dto.Cl
 // same normalization for streamed events. Signature suffixes are only
 // removed when the complete suffix is present in this event.
 func normalizeNativeClaudeStreamChunk(info *relaycommon.RelayInfo, response *dto.ClaudeResponse, data string) string {
-	if info == nil || response == nil || !info.ChannelOtherSettings.ClaudeNativeNormalize || info.RelayFormat != types.RelayFormatClaude {
+	if info == nil || info.ChannelMeta == nil || response == nil || !info.ChannelOtherSettings.ClaudeNativeNormalize || info.RelayFormat != types.RelayFormatClaude {
 		return data
 	}
 	out := data
