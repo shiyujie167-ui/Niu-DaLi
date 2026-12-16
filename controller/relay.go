@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -334,6 +336,10 @@ func CountClaudeTokens(c *gin.Context) {
 	}
 
 	info := relaycommon.GenRelayInfoClaude(c, request)
+	if upstreamTokens, ok := countClaudeTokensUpstream(c); ok {
+		c.JSON(http.StatusOK, gin.H{"input_tokens": upstreamTokens})
+		return
+	}
 	inputTokens, err := service.CountRequestToken(c, request.GetTokenCountMeta(), info)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -347,6 +353,79 @@ func CountClaudeTokens(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"input_tokens": inputTokens})
+}
+
+// countClaudeTokensUpstream asks the selected native Anthropic-compatible
+// channel to count the unchanged request. Its tokenizer is authoritative for
+// the input_tokens that the subsequent messages call will report, including
+// account/model-side formatting that a local approximation cannot reproduce.
+// Non-Anthropic channels and unavailable utility endpoints fall back to the
+// local counter in the caller.
+func countClaudeTokensUpstream(c *gin.Context) (int, bool) {
+	channelType, ok := common.GetContextKeyType[int](c, constant.ContextKeyChannelType)
+	if !ok || channelType != constant.ChannelTypeAnthropic {
+		return 0, false
+	}
+	base := strings.TrimRight(strings.TrimSpace(common.GetContextKeyString(c, constant.ContextKeyChannelBaseUrl)), "/")
+	key := strings.TrimSpace(common.GetContextKeyString(c, constant.ContextKeyChannelKey))
+	if base == "" || key == "" {
+		return 0, false
+	}
+	storage, err := common.GetBodyStorage(c)
+	if err != nil {
+		return 0, false
+	}
+	body, err := storage.Bytes()
+	if err != nil || len(body) == 0 {
+		return 0, false
+	}
+	endpoint := base
+	if !strings.HasSuffix(endpoint, "/v1") {
+		endpoint += "/v1"
+	}
+	endpoint += "/messages/count_tokens"
+	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return 0, false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("x-api-key", key)
+	version := c.GetHeader("anthropic-version")
+	if version == "" {
+		version = "2023-06-01"
+	}
+	req.Header.Set("anthropic-version", version)
+	if beta := c.GetHeader("anthropic-beta"); beta != "" {
+		req.Header.Set("anthropic-beta", beta)
+	}
+	if ua := c.GetHeader("User-Agent"); ua != "" {
+		req.Header.Set("User-Agent", ua)
+	}
+	client := service.GetHttpClient()
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		return 0, false
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return 0, false
+	}
+	var result struct {
+		InputTokens int `json:"input_tokens"`
+	}
+	if json.Unmarshal(raw, &result) != nil || result.InputTokens < 0 {
+		return 0, false
+	}
+	return result.InputTokens, true
 }
 
 var upgrader = websocket.Upgrader{

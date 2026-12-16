@@ -36,6 +36,18 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		return types.NewError(fmt.Errorf("failed to copy request to ClaudeRequest: %w", err), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 	}
 
+	// context_management is a beta-gated Messages field. Some compatible
+	// upstreams silently accept it without the declaring beta; reject it at
+	// the gateway so clients see the documented contract consistently and do
+	// not accidentally depend on an ungated extension.
+	if len(request.ContextManagement) > 0 && strings.TrimSpace(string(request.ContextManagement)) != "null" &&
+		!claudeBetaHeaderContains(c.GetHeader("anthropic-beta"), "context-management-2025-06-27") {
+		return types.WithClaudeError(types.ClaudeError{
+			Type:    "invalid_request_error",
+			Message: "context_management requires the anthropic-beta header context-management-2025-06-27",
+		}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+
 	err = helper.ModelMappedHelper(c, info, request)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
@@ -198,4 +210,16 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 
 	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
 	return nil
+}
+
+// claudeBetaHeaderContains checks a comma-separated anthropic-beta header.
+// Beta flags are case-sensitive tokens; surrounding whitespace and empty
+// entries are ignored.
+func claudeBetaHeaderContains(header, wanted string) bool {
+	for _, value := range strings.Split(header, ",") {
+		if strings.TrimSpace(value) == wanted {
+			return true
+		}
+	}
+	return false
 }
