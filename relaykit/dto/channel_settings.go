@@ -183,6 +183,14 @@ type ChannelOtherSettings struct {
 	// off, keyed by route (see pluginkit.RelayRouteKey). Only entries that
 	// differ from the route's default are kept.
 	PluginRoutes map[string]bool `json:"plugin_routes,omitempty"`
+
+	// ClaudeThinkingTimestampShadowChannel is experimental and off by default.
+	// For non-streaming native Messages replies it mirrors the request to this
+	// OpenRouter channel, reads the signing time in that Thinking signature and
+	// overwrites the target signature's readable signing time. Signing time is
+	// authenticated: the overwritten target signature is invalid for its issuer
+	// and for official verification. Diagnostic timestamp visibility only.
+	ClaudeThinkingTimestampShadowChannel int `json:"claude_thinking_timestamp_shadow_channel,omitempty"`
 }
 
 func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {
