@@ -2,9 +2,12 @@ package claude
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -95,6 +98,55 @@ func normalizeNativeClaudeStreamChunk(info *relaycommon.RelayInfo, response *dto
 		}
 	}
 	return out
+}
+
+var nativeClaudeMessageID = regexp.MustCompile(`^msg_01[A-Za-z0-9]{20,}$`)
+
+// claudeMessageIDEnvelope rewrites message ids issued by cloud vendors
+// (Vertex msg_vrtx_*, Bedrock msg_bdrk_*, or any other non-native relay id)
+// into the native Anthropic msg_01… envelope form. The mapping is
+// deterministic so one upstream id always maps to the same client-visible id.
+func claudeMessageIDEnvelope(id string) string {
+	if id == "" || nativeClaudeMessageID.MatchString(id) {
+		return id
+	}
+	tail := strings.TrimPrefix(id, "msg_")
+	tail = strings.TrimPrefix(tail, "vrtx_")
+	tail = strings.TrimPrefix(tail, "bdrk_")
+	for i := 0; i < len(tail); i++ {
+		c := tail[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			tail = ""
+			break
+		}
+	}
+	// Vertex reuses Anthropic's native body verbatim, so msg_vrtx_011… becomes
+	// msg_011… without inventing extra characters. Bedrock uses a shorter
+	// base32 body: prefix it so the result satisfies the native id shape.
+	if len(tail) >= 22 && strings.HasPrefix(tail, "01") {
+		return "msg_" + tail
+	}
+	if len(tail) >= 20 {
+		return "msg_01" + tail
+	}
+	sum := sha256.Sum256([]byte(id))
+	return "msg_01" + hex.EncodeToString(sum[:])[:24]
+}
+
+func normalizeClaudeMessageID(info *relaycommon.RelayInfo, data, path string) string {
+	if info == nil || info.ChannelMeta == nil || !info.ChannelOtherSettings.ClaudeMessageIDNormalize || info.RelayFormat != types.RelayFormatClaude {
+		return data
+	}
+	original := gjson.Get(data, path).String()
+	normalized := claudeMessageIDEnvelope(original)
+	if normalized == "" || normalized == original {
+		return data
+	}
+	updated, err := sjson.Set(data, path, normalized)
+	if err != nil {
+		return data
+	}
+	return updated
 }
 
 // Inspect the refusal signal before any optional stop_details completion.
@@ -241,6 +293,9 @@ func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		info.ObserveResponseModel(claudeResponse.Message.Model)
 	}
 	data = normalizeNativeClaudeStreamChunk(info, &claudeResponse, data)
+	if claudeResponse.Type == "message_start" {
+		data = normalizeClaudeMessageID(info, data, "message.id")
+	}
 	observeClaudeStreamStop(c, info, &claudeResponse, data, source)
 	if claudeResponse.Type == "message_stop" {
 		info.StreamStatus.MarkCompleted()
@@ -780,6 +835,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 	case types.RelayFormatClaude:
 		body := fillClaudeRefusalStopDetails(info, string(data), "stop_reason", "stop_details")
+		body = normalizeClaudeMessageID(info, body, "id")
 		if claudeResponse.Type == "message" && claudeResponse.Error == nil && (httpResp == nil || httpResp.StatusCode == http.StatusOK) {
 			body = fillClaudeMessageCreated(info, body, "created")
 		}

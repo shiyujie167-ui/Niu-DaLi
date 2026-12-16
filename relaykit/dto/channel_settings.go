@@ -126,6 +126,7 @@ type ChannelOtherSettings struct {
 	ClaudeRequestRepair                   bool                  `json:"claude_request_repair,omitempty"`          // Claude 渠道：上游以 400 拒绝格式有误的请求时，是否修正后重发
 	ClaudeSignatureRepair                 bool                  `json:"claude_signature_repair,omitempty"`        // Claude 渠道：上游以 400 拒绝无效的思考签名时，是否去掉历史中的思考内容后重发
 	ClaudeNativeNormalize                 bool                  `json:"claude_native_normalize,omitempty"`        // Claude 渠道：原生 OpenRouter 适配时，将响应 model 还原为请求名并去掉 Thinking 签名用于辅助校验的点号后缀
+	ClaudeMessageIDNormalize              bool                  `json:"claude_message_id_normalize,omitempty"`    // Claude 渠道：响应中的非原生 message id（如 Vertex msg_vrtx_*、Bedrock msg_bdrk_*）是否规范化为 Anthropic 原生 msg_01… 形态
 	ClaudeJSONKeepAlive                   bool                  `json:"claude_json_keep_alive,omitempty"`         // Claude 渠道：等待非流式响应时，是否定期发送空白字符，避免客户端超时断开
 	ClaudeCacheSession                    bool                  `json:"claude_cache_session,omitempty"`           // Claude 渠道：请求使用提示词缓存但没有会话 ID 时，是否在 metadata.user_id 中补上
 	ClaudeMessageCreatedGroup             string                `json:"claude_message_created_group,omitempty"`   // 仅向该使用分组的原生 Claude 消息补充网关请求时间 created（Unix 秒），空值关闭
