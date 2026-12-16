@@ -33,6 +33,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
+	"github.com/tidwall/sjson"
 )
 
 func relayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
@@ -379,6 +380,8 @@ func countClaudeTokensUpstream(c *gin.Context) (int, bool) {
 	if err != nil || len(body) == 0 {
 		return 0, false
 	}
+	otherSettings, _ := common.GetContextKeyType[dto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
+	probeUsage := otherSettings.ClaudeNativeNormalize
 	endpoint := base
 	if !strings.HasSuffix(endpoint, "/v1") {
 		endpoint += "/v1"
@@ -391,6 +394,9 @@ func countClaudeTokensUpstream(c *gin.Context) (int, bool) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("x-api-key", key)
+	if probeUsage {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
 	version := c.GetHeader("anthropic-version")
 	if version == "" {
 		version = "2023-06-01"
@@ -413,6 +419,9 @@ func countClaudeTokensUpstream(c *gin.Context) (int, bool) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		if probeUsage {
+			return probeClaudeInputTokens(c, base, key, body)
+		}
 		return 0, false
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -426,6 +435,65 @@ func countClaudeTokensUpstream(c *gin.Context) (int, bool) {
 		return 0, false
 	}
 	return result.InputTokens, true
+}
+
+// probeClaudeInputTokens obtains the authoritative input token count from the
+// same native upstream that later serves /messages when that upstream does not
+// implement count_tokens. A one-token generation reports input_tokens for the
+// exact unchanged prompt. Only channels explicitly opted into native
+// normalization use this path.
+func probeClaudeInputTokens(c *gin.Context, base, key string, body []byte) (int, bool) {
+	endpoint := strings.TrimRight(strings.TrimSpace(base), "/")
+	if !strings.HasSuffix(endpoint, "/v1") {
+		endpoint += "/v1"
+	}
+	endpoint += "/messages"
+	probeBody, err := sjson.SetBytes(body, "max_tokens", 1)
+	if err != nil {
+		return 0, false
+	}
+	probeBody, err = sjson.SetBytes(probeBody, "stream", false)
+	if err != nil {
+		return 0, false
+	}
+	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, endpoint, bytes.NewReader(probeBody))
+	if err != nil {
+		return 0, false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+key)
+	version := c.GetHeader("anthropic-version")
+	if version == "" {
+		version = "2023-06-01"
+	}
+	req.Header.Set("anthropic-version", version)
+	client := service.GetHttpClient()
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		return 0, false
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return 0, false
+	}
+	var result struct {
+		Usage struct {
+			InputTokens int `json:"input_tokens"`
+		} `json:"usage"`
+	}
+	if json.Unmarshal(raw, &result) != nil || result.Usage.InputTokens <= 0 {
+		return 0, false
+	}
+	return result.Usage.InputTokens, true
 }
 
 var upgrader = websocket.Upgrader{
