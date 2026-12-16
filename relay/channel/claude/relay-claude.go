@@ -30,6 +30,73 @@ func stopReasonClaude2OpenAI(reason string) string {
 	return relayconvert.StopReasonClaudeToOpenAI(reason)
 }
 
+func claudeSignaturePrimary(signature string) string {
+	if dot := strings.IndexByte(signature, '.'); dot >= 0 {
+		return signature[:dot]
+	}
+	return signature
+}
+
+// normalizeNativeClaudeResponse is opt-in for native OpenRouter channels
+// reached through the Anthropic adaptor. It restores the requested alias in
+// the response and removes the optional auxiliary suffix after the first dot
+// of a Thinking signature. The first base64 segment is the upstream-issued
+// signature itself; OpenRouter accepts it on replay without the suffix.
+func normalizeNativeClaudeResponse(info *relaycommon.RelayInfo, response *dto.ClaudeResponse, data []byte) []byte {
+	if info == nil || info.ChannelMeta == nil || response == nil || !info.ChannelOtherSettings.ClaudeNativeNormalize || info.RelayFormat != types.RelayFormatClaude {
+		return data
+	}
+	out := data
+	if origin := info.OriginModelName; origin != "" && response.Model != "" && response.Model != origin {
+		response.Model = origin
+		if updated, err := sjson.SetBytes(out, "model", origin); err == nil {
+			out = updated
+		}
+	}
+	for i := range response.Content {
+		block := &response.Content[i]
+		if block.Type != "thinking" || !strings.Contains(block.Signature, ".") {
+			continue
+		}
+		block.Signature = claudeSignaturePrimary(block.Signature)
+		if updated, err := sjson.SetBytes(out, "content."+strconv.Itoa(i)+".signature", block.Signature); err == nil {
+			out = updated
+		}
+	}
+	return out
+}
+
+// normalizeNativeClaudeStreamChunk performs the envelope-level subset of the
+// same normalization for streamed events. Signature suffixes are only
+// removed when the complete suffix is present in this event.
+func normalizeNativeClaudeStreamChunk(info *relaycommon.RelayInfo, response *dto.ClaudeResponse, data string) string {
+	if info == nil || info.ChannelMeta == nil || response == nil || !info.ChannelOtherSettings.ClaudeNativeNormalize || info.RelayFormat != types.RelayFormatClaude {
+		return data
+	}
+	out := data
+	if origin := info.OriginModelName; origin != "" {
+		if response.Message != nil && response.Message.Model != "" && response.Message.Model != origin {
+			response.Message.Model = origin
+			if updated, err := sjson.Set(out, "message.model", origin); err == nil {
+				out = updated
+			}
+		}
+	}
+	if block := response.ContentBlock; block != nil && block.Type == "thinking" && strings.Contains(block.Signature, ".") {
+		block.Signature = claudeSignaturePrimary(block.Signature)
+		if updated, err := sjson.Set(out, "content_block.signature", block.Signature); err == nil {
+			out = updated
+		}
+	}
+	if delta := response.Delta; delta != nil && strings.Contains(delta.Signature, ".") {
+		delta.Signature = claudeSignaturePrimary(delta.Signature)
+		if updated, err := sjson.Set(out, "delta.signature", delta.Signature); err == nil {
+			out = updated
+		}
+	}
+	return out
+}
+
 // Inspect the refusal signal before any optional stop_details completion.
 // Details-only refusals are audit evidence, not a change to performance accounting.
 func maybeMarkClaudeRefusal(c *gin.Context, info *relaycommon.RelayInfo, stopReason, detailsType, source string) {
@@ -173,6 +240,7 @@ func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	if source != gatewaySafetySource && claudeResponse.Type == "message_start" && claudeResponse.Message != nil {
 		info.ObserveResponseModel(claudeResponse.Message.Model)
 	}
+	data = normalizeNativeClaudeStreamChunk(info, &claudeResponse, data)
 	observeClaudeStreamStop(c, info, &claudeResponse, data, source)
 	if claudeResponse.Type == "message_stop" {
 		info.StreamStatus.MarkCompleted()
@@ -657,6 +725,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		detailsType = gjson.GetBytes(data, "stop_details.type").String()
 	}
 	maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason, detailsType, source)
+	data = normalizeNativeClaudeResponse(info, &claudeResponse, data)
 	if claudeInfo.Usage == nil {
 		claudeInfo.Usage = &dto.Usage{}
 	}
