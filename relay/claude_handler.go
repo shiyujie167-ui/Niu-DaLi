@@ -88,6 +88,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	}
 
 	var requestBody io.Reader
+	var timestampShadow *service.ClaudeTimestampShadow
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
@@ -142,6 +143,10 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 		defer closer.Close()
 		service.RouteClaudeComputerToolset(c, info, jsonData)
+		timestampShadow = service.StartClaudeTimestampShadow(c.Request.Context(), info, jsonData)
+		if timestampShadow != nil {
+			defer timestampShadow.Cancel()
+		}
 		jsonData = nil
 		requestBody = body
 	}
@@ -161,6 +166,18 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 			// reset status code 重置状态码
 			service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 			return newAPIError
+		}
+	}
+	if timestampShadow != nil {
+		if !info.IsStream && strings.HasPrefix(strings.ToLower(httpResp.Header.Get("Content-Type")), "application/json") {
+			if err := timestampShadow.Apply(httpResp); err != nil {
+				c.Header(service.HeaderThinkingTimestampOverlay, service.ThinkingTimestampOverlayUnavailable)
+			} else {
+				c.Header(service.HeaderThinkingTimestampOverlay, service.ThinkingTimestampOverlayApplied)
+			}
+		} else {
+			timestampShadow.Cancel()
+			c.Header(service.HeaderThinkingTimestampOverlay, service.ThinkingTimestampOverlayUnavailable)
 		}
 	}
 
