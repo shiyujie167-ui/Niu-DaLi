@@ -119,6 +119,76 @@ func TestClaudeCompactionRequestIsBilled(t *testing.T) {
 	}
 }
 
+// A final usage delta is not a message_stop. Even a generic [DONE] can end
+// the scanner before a native Claude response reaches its terminal event.
+func TestClaudeRequestPolicyRequiresMessageStop(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previous := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previous })
+
+	const events = `data: {"type":"message_start","message":{"id":"msg_1","model":"claude-opus-5-5","usage":{"input_tokens":9,"output_tokens":1}}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}
+
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}
+
+`
+	for _, tc := range []struct {
+		name, tail string
+		complete   bool
+	}{
+		{"message_stop", "data: {\"type\":\"message_stop\"}\n\n", true},
+		{"message_stop followed by done", "data: {\"type\":\"message_stop\"}\n\ndata: [DONE]\n\n", true},
+		{"bare EOF", "", false},
+		{"generic done", "data: [DONE]\n\n", false},
+		{"bare done", "[DONE]\n\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info := &relaycommon.RelayInfo{
+				RelayFormat: types.RelayFormatClaude,
+				IsStream:    true,
+				DisablePing: true,
+				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-opus-5-5"},
+			}
+			resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(events + tc.tail))}
+			usage, apiErr := ClaudeStreamHandler(c, resp, info)
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 7, usage.CompletionTokens)
+			assert.Contains(t, w.Body.String(), `"text":"hello"`)
+			assert.Equal(t, tc.complete, strings.Contains(w.Body.String(), `"type":"message_stop"`))
+
+			// The log captures the decision before the controller records it again.
+			log := service.GenerateTextOtherInfo(c, info, 1, 1, 1, 0, 0, 0, 1).Snapshot()
+			service.MarkRequestPolicySuccess(c, info.StreamStatus)
+			state := service.RequestPolicy(c)
+			assert.Equal(t, tc.complete, state.Successful)
+			require.Len(t, state.Events(), 1)
+			admin, ok := log["admin_info"].(map[string]any)
+			require.True(t, ok)
+			policy, ok := admin["request_policy"].([]service.PolicyEvent)
+			require.True(t, ok)
+			require.Len(t, policy, 1)
+			status, ok := log["stream_status"].(map[string]any)
+			require.True(t, ok)
+			if tc.complete {
+				assert.Equal(t, "success", policy[0].Decision.Action)
+				assert.Equal(t, "ok", status["status"])
+				assert.Equal(t, "completed", status["response_status"])
+			} else {
+				assert.Equal(t, "stop", policy[0].Decision.Action)
+				assert.Equal(t, "stream_not_successful", policy[0].Decision.Reason)
+				assert.Equal(t, "error", status["status"])
+				assert.Equal(t, "incomplete", status["response_status"])
+			}
+		})
+	}
+}
+
 // An upstream may keep its body open after message_stop. The relay must end
 // the client response there, or a client that hangs up after message_stop is
 // logged as an interrupted stream.

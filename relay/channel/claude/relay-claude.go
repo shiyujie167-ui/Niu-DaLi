@@ -681,6 +681,12 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	if err != nil {
 		return nil, err
 	}
+	// EOF and [DONE] can end the scanner without a native message_stop.
+	// Preserve the usage and already-streamed output without triggering a retry.
+	if status := info.StreamStatus; info.RelayFormat == types.RelayFormatClaude && status.IsNormalEnd() && status.ResponseOutcome() == "" {
+		status.MarkIncomplete("missing_message_stop")
+		status.RecordError("upstream stream ended before message_stop")
+	}
 
 	HandleStreamFinalResponse(c, info, claudeInfo)
 	return claudeInfo.Usage, nil
