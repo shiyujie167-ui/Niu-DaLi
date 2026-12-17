@@ -6,12 +6,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -19,7 +22,9 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/tokenkit"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -972,6 +977,189 @@ func TestClaudeResponsePassesInputTransformationsThrough(t *testing.T) {
 		metadata + "," + transformations + `,"usage":{"input_tokens":5,"output_tokens":1}}}`
 	require.Nil(t, HandleStreamResponseData(c, info, &ClaudeResponseInfo{Usage: &dto.Usage{}}, event))
 	assert.Contains(t, w.Body.String(), "data: "+event+"\n")
+}
+
+func TestClaudeSignatureDedup(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	require.NoError(t, i18n.Init())
+	cache := miniredis.RunT(t)
+	oldClient, oldEnabled, oldTimeout := common.RDB, common.RedisEnabled, constant.StreamingTimeout
+	common.RDB = redis.NewClient(&redis.Options{Addr: cache.Addr(), MaxRetries: -1})
+	common.RedisEnabled, constant.StreamingTimeout = true, 30
+	t.Cleanup(func() {
+		_ = common.RDB.Close()
+		common.RDB, common.RedisEnabled, constant.StreamingTimeout = oldClient, oldEnabled, oldTimeout
+	})
+
+	// The signatures share a prefix: checking individual deltas would reject
+	// the fresh stream or miss the duplicate of the original JSON response.
+	prefix := strings.Repeat("QWJj", 48)
+	message := func(id, suffix string, tokens int) string {
+		return fmt.Sprintf(`{"type":"message","id":%q,"role":"assistant","model":"claude-opus-5-5","content":[{"type":"thinking","thinking":"private thought","signature":%q},{"type":"text","text":%q}],"usage":{"input_tokens":4,"output_tokens":%d}}`, id, prefix+suffix, id, tokens)
+	}
+	events := func(id, suffix string, tokens int) string {
+		return fmt.Sprintf(`data: {"type":"message_start","message":{"type":"message","id":%q,"model":"claude-opus-5-5","content":[],"usage":{"input_tokens":4,"output_tokens":1}}}
+
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":%q}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":%q}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":%q}}
+
+data: {"type":"content_block_stop","index":0}
+
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":%d}}
+
+data: {"type":"message_stop"}
+
+`, id, id, prefix, suffix, tokens)
+	}
+	type exchange struct {
+		name              string
+		channel           int
+		configured, group string
+		replies           []string
+		wantOutput        int // zero means a terminal 503 before any response data
+	}
+	relay := func(t *testing.T, tc exchange) {
+		t.Helper()
+		stream := strings.HasPrefix(tc.replies[0], "data:")
+		request := fmt.Sprintf(`{"model":"claude-opus-5-5","messages":[{"role":"user","content":"hi"}],"max_tokens":128,"stream":%t}`, stream)
+		var attempts atomic.Int32
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			data, err := io.ReadAll(r.Body)
+			assert.NoError(t, err)
+			assert.Equal(t, http.MethodPost, r.Method)
+			assert.Equal(t, "/v1/messages", r.URL.Path)
+			assert.Equal(t, "fixture-key", r.Header.Get("x-api-key"))
+			assert.Equal(t, request, string(data))
+			i := int(attempts.Add(1)) - 1
+			if i >= len(tc.replies) {
+				http.Error(w, "unexpected replay", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if stream {
+				w.Header().Set("Content-Type", "text/event-stream")
+			}
+			_, _ = io.WriteString(w, tc.replies[i])
+		}))
+		defer upstream.Close()
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(request))
+		info := &relaycommon.RelayInfo{
+			RelayFormat: types.RelayFormatClaude, UsingGroup: tc.group, IsStream: stream, DisablePing: true,
+			ChannelMeta: &relaycommon.ChannelMeta{
+				ChannelId: tc.channel, ChannelType: constant.ChannelTypeAnthropic, ChannelBaseUrl: upstream.URL,
+				ApiKey: "fixture-key", UpstreamModelName: "claude-opus-5-5",
+				ChannelOtherSettings: dto.ChannelOtherSettings{ClaudeSignatureDedupGroup: tc.configured},
+			},
+		}
+		body, closer, err := relaycommon.NewOutboundJSONBody([]byte(request))
+		require.NoError(t, err)
+		defer closer.Close()
+		adaptor := &Adaptor{}
+		resp, err := adaptor.DoRequest(c, info, body)
+		assert.Equal(t, len(tc.replies), int(attempts.Load()))
+		require.Empty(t, recorder.Body.String())
+		if tc.wantOutput == 0 {
+			var apiErr *types.NewAPIError
+			require.ErrorAs(t, err, &apiErr)
+			assert.Equal(t, http.StatusServiceUnavailable, apiErr.StatusCode)
+			assert.True(t, types.IsSkipRetryError(apiErr))
+			assert.Equal(t, "stop", service.DecideRelayRetry(c, apiErr, 2).Action)
+			assert.Equal(t, i18n.T(c, i18n.MsgRelayTemporarilyUnavailable), apiErr.ToClaudeError().Message)
+			return
+		}
+		require.NoError(t, err)
+		result, apiErr := adaptor.DoResponse(c, resp.(*http.Response), info)
+		require.Nil(t, apiErr)
+		usage := result.(*dto.Usage)
+		assert.Equal(t, 4, usage.PromptTokens)
+		assert.Equal(t, tc.wantOutput, usage.CompletionTokens)
+		billed, ok := usage.BillingUsage.CanonicalUsage()
+		require.True(t, ok)
+		assert.Equal(t, tc.wantOutput, billed.CompletionTokens)
+		got := recorder.Body.String()
+		if !stream {
+			assert.Equal(t, tc.replies[len(tc.replies)-1], got)
+			return
+		}
+		assert.NotContains(t, got, "discarded")
+		assert.NotContains(t, got, `"output_tokens":99`)
+		assert.Equal(t, 1, strings.Count(got, "event: message_start"))
+		assert.Contains(t, got, `"id":"winner"`)
+		var signature strings.Builder
+		for line := range strings.SplitSeq(got, "\n") {
+			signature.WriteString(gjson.Get(strings.TrimPrefix(line, "data: "), "delta.signature").String())
+		}
+		assert.Equal(t, prefix+"Q0ND", signature.String())
+		assert.Equal(t, 1, strings.Count(got, "event: message_stop"))
+		assert.True(t, strings.HasSuffix(strings.TrimSpace(got), `data: {"type":"message_stop"}`))
+	}
+
+	first := exchange{"first", 165, "pool", "pool", []string{message("first", "QUFB", 5)}, 5}
+	relay(t, first)
+	require.NotEmpty(t, cache.Keys())
+	assert.NotContains(t, cache.Dump(), prefix[:16])
+	assert.NotContains(t, cache.Dump(), "private thought")
+	for _, key := range cache.Keys() {
+		assert.Equal(t, 24*time.Hour, cache.TTL(key))
+	}
+	duplicate := message("discarded", "QUFB", 99)
+	serverTool := strings.Replace(duplicate, `"content":[`, `"content":[{"type":"server_tool_use","id":"server_1","name":"web_search","input":{}},`, 1)
+	duplicateStream := events("discarded", "QUFB", 99)
+	mixed := strings.Replace(duplicate, `"content":[`, `"content":[{"type":"thinking","signature":"new-block"},`, 1)
+	mcp := strings.Replace(duplicateStream, `data: {"type":"message_delta"`, `data: {"type":"content_block_start","index":1,"content_block":{"type":"mcp_tool_use","id":"mcp_1","name":"run","input":{}}}
+
+data: {"type":"content_block_stop","index":1}
+
+data: {"type":"message_delta"`, 1)
+	const plain = `{"type":"message","role":"assistant","content":[{"type":"text","text":"hello"}],"usage":{"input_tokens":4,"output_tokens":2}}`
+	for _, tc := range []exchange{
+		{"duplicate then fresh", 165, "pool", "pool", []string{duplicate, message("winner", "QkJC", 7)}, 7},
+		{"second retry", 165, "pool", "pool", []string{duplicate, duplicate, message("winner", "RERE", 6)}, 6},
+		{"one duplicate rejects the whole reply", 165, "pool", "pool", []string{mixed, message("winner", "RUVF", 7)}, 7},
+		{"exhausted", 165, "pool", "pool", []string{duplicate, duplicate, duplicate}, 0},
+		{"no unsigned downgrade", 165, "pool", "pool", []string{duplicate, plain, plain}, 0},
+		{"stream exhausted", 165, "pool", "pool", []string{duplicateStream, duplicateStream, duplicateStream}, 0},
+		{"truncated stream", 165, "pool", "pool", []string{strings.Split(duplicateStream, `data: {"type":"message_stop"}`)[0]}, 0},
+		{"unsigned", 165, "pool", "pool", []string{plain}, 2},
+		{"disabled", 165, "", "pool", []string{duplicate}, 99},
+		{"other group", 165, "pool", "other", []string{duplicate}, 99},
+		{"other channel", 166, "pool", "pool", []string{duplicate}, 99},
+		{"stream winner only", 165, "pool", "pool", []string{duplicateStream, events("winner", "Q0ND", 8)}, 8},
+		{"server tool not repeated", 165, "pool", "pool", []string{serverTool}, 0},
+		{"MCP tool not repeated", 165, "pool", "pool", []string{mcp}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) { relay(t, tc) })
+	}
+	cache.FastForward(24 * time.Hour)
+	relay(t, first)
+	t.Run("one concurrent winner", func(t *testing.T) {
+		var wg sync.WaitGroup
+		var wins atomic.Int32
+		for range 12 {
+			wg.Go(func() {
+				s := replySignatures{values: []string{"concurrent-signature"}}
+				ok, err := s.claim(t.Context(), 165)
+				assert.NoError(t, err)
+				if ok {
+					wins.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		assert.Equal(t, int32(1), wins.Load())
+	})
+	t.Run("ledger unavailable", func(t *testing.T) {
+		common.RedisEnabled = false
+		defer func() { common.RedisEnabled = true }()
+		relay(t, exchange{"no ledger", 165, "pool", "pool", []string{message("not released", "QUJD", 7)}, 0})
+	})
 }
 
 func TestClaudeMessageCreatedGroup(t *testing.T) {
