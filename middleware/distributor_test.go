@@ -16,8 +16,11 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
@@ -684,4 +687,253 @@ func TestSetupContextForSelectedChannelRejectsPinOnSingleKeyChannel(t *testing.T
 
 	require.NotNil(t, setupErr)
 	assert.Contains(t, setupErr.Error(), "not in multi-key mode")
+}
+
+func TestStrictClaudeDistribution(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db := setupChannelRoutingTestDB(t, "sqlite")
+	t.Setenv("CLAUDE_STRICT_GROUP", "dedicated")
+	t.Setenv("CLAUDE_STRICT_PREWARM", "")
+	t.Setenv("CLAUDE_STRICT_TOKEN_ID", "901")
+	const m = "claude-opus-5"
+	create := func(id int, group string, kind int) *model.Channel {
+		ch := &model.Channel{Id: id, Group: group, Type: kind, Key: "fixture", Status: common.ChannelStatusEnabled, Models: m,
+			BaseURL: lo.ToPtr("https://supplier.invalid/v1/")}
+		require.NoError(t, db.Create(ch).Error)
+		require.NoError(t, ch.AddAbilities(db))
+		return ch
+	}
+	fixed := create(177, "dedicated,shared", constant.ChannelTypeAnthropic)
+	require.NoError(t, db.Model(fixed).Update("settings", `{"claude_native_normalize":true,"claude_message_id_normalize":true,"web_search_channel_id":99999}`).Error)
+	alternate := create(0, "dedicated", constant.ChannelTypeAnthropic)
+	other := create(0, "ordinary", constant.ChannelTypeAnthropic)
+	for _, cache := range []bool{false, true} {
+		common.MemoryCacheEnabled = cache
+		model.InitChannelCache()
+		for _, tc := range []struct {
+			name, group, path string
+			id, status, want  int
+			deny              bool
+		}{
+			{"fixed", "dedicated", "/v1/messages", fixed.Id, 204, fixed.Id, false},
+			{"count", "dedicated", "/v1/messages/count_tokens", fixed.Id, 204, fixed.Id, false},
+			{"another eligible channel", "dedicated", "/v1/messages", alternate.Id, 503, 0, false},
+			{"count on another channel", "dedicated", "/v1/messages/count_tokens", alternate.Id, 503, 0, false},
+			{"missing", "dedicated", "/v1/messages", 99999, 503, 0, false},
+			{"wrong group", "dedicated", "/v1/messages", other.Id, 503, 0, false},
+			{"wrong path", "dedicated", "/v1/chat/completions", fixed.Id, 400, 0, false},
+			{"token denied", "dedicated", "/v1/messages", fixed.Id, 403, 0, true},
+			{"unaffected", "ordinary", "/v1/messages", fixed.Id, 204, other.Id, false},
+		} {
+			t.Run(fmt.Sprintf("%s/cache=%v", tc.name, cache), func(t *testing.T) {
+				t.Setenv("CLAUDE_STRICT_CHANNEL_ID", fmt.Sprint(tc.id))
+				router := gin.New()
+				router.POST(tc.path, func(c *gin.Context) {
+					common.SetContextKey(c, constant.ContextKeyUsingGroup, tc.group)
+					common.SetContextKey(c, constant.ContextKeyTokenGroup, tc.group)
+					common.SetContextKey(c, constant.ContextKeyTokenId, 901)
+					common.SetContextKey(c, constant.ContextKeyTokenModelLimitEnabled, tc.deny)
+				}, Distribute(), func(c *gin.Context) {
+					assert.Equal(t, tc.want, c.GetInt("channel_id"))
+					settings, ok := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting)
+					require.True(t, ok)
+					assert.Equal(t, tc.group == "dedicated", settings.PassThroughBodyEnabled)
+					if tc.group == "dedicated" {
+						other, ok := common.GetContextKeyType[dto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
+						require.True(t, ok)
+						assert.False(t, other.ClaudeNativeNormalize || other.ClaudeMessageIDNormalize)
+						original, err := model.CacheGetChannel(fixed.Id)
+						require.NoError(t, err)
+						assert.True(t, original.GetOtherSettings().ClaudeNativeNormalize)
+						assert.False(t, original.GetSetting().PassThroughBodyEnabled)
+						assert.Equal(t, "https://supplier.invalid", common.GetContextKeyString(c, constant.ContextKeyChannelBaseUrl))
+						for _, status := range []int{429, 503} {
+							failure := types.NewErrorWithStatusCode(errors.New("overload"), types.ErrorCodeBadResponseStatusCode, status)
+							assert.False(t, service.ShouldRetryRelayError(c, failure, 3))
+						}
+					}
+					c.Status(http.StatusNoContent)
+				})
+				req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(`{"model":"claude-opus-5","tools":[{"type":"web_search_20250305","name":"web_search"}]}`))
+				req.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, req)
+				require.Equal(t, tc.status, w.Code, w.Body.String())
+			})
+		}
+	}
+}
+
+// Keep each policy failure on the real target ID, so an ID mismatch
+// cannot make these tests pass before the actual rule is evaluated.
+func TestStrictClaudeTargetRestrictions(t *testing.T) {
+	db := setupChannelRoutingTestDB(t, "sqlite")
+	const m = "claude-opus-4-8"
+	ch := &model.Channel{Id: 177, Group: "dedicated", Type: constant.ChannelTypeAnthropic, Key: "fixture", Status: common.ChannelStatusEnabled, Models: m, BaseURL: lo.ToPtr("https://supplier.invalid")}
+	require.NoError(t, db.Create(ch).Error)
+	require.NoError(t, ch.AddAbilities(db))
+	// The cache indexes group names from abilities, not channel rows.
+	require.NoError(t, db.Create(&model.Ability{Group: "other", ChannelId: ch.Id, Model: m, Enabled: false}).Error)
+	t.Setenv("CLAUDE_STRICT_CHANNEL_ID", "177")
+	for _, tc := range []struct {
+		name, col     string
+		bad, original any
+	}{
+		{"mixed override", "param_override", `{"operations":[{"mode":"set","path":"stream","value":true},{"mode":"return_error","value":"deny"}]}`, ""},
+		{"incompatible policy", "settings", `{"claude_safety_refusal":true}`, ""},
+		{"disabled", "status", common.ChannelStatusManuallyDisabled, common.ChannelStatusEnabled},
+		{"insecure", "base_url", "http://supplier.invalid", "https://supplier.invalid"},
+		{"wrong group", "group", "other", "dedicated"},
+		{"wrong type", "type", constant.ChannelTypeOpenAI, constant.ChannelTypeAnthropic},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, cached := range []bool{false, true} {
+				common.MemoryCacheEnabled = cached
+				model.InitChannelCache()
+				require.NotNil(t, strictClaudeChannel("dedicated", m, nil))
+				require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", 177).Update(tc.col, tc.bad).Error)
+				model.InitChannelCache()
+				assert.Nil(t, strictClaudeChannel("dedicated", m, nil))
+				require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", 177).Update(tc.col, tc.original).Error)
+			}
+		})
+	}
+}
+
+// Use one existing channel for both arms. No second channel, token creation
+// or mutation of routing state should be needed for the canary.
+func TestStrictClaudeTokenCanary(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db := setupChannelRoutingTestDB(t, "sqlite")
+	const name = "claude-haiku-5-5"
+	const streamOverride = `{"operations":[{"mode":"set","path":"stream","value":true,"conditions":[{"path":"model","mode":"full","value":"claude-haiku-5-5"}]}]}`
+	ch := &model.Channel{Id: 177, Group: "dedicated", Type: constant.ChannelTypeAnthropic, Key: "fixture", Models: name, Status: common.ChannelStatusEnabled,
+		BaseURL: lo.ToPtr("https://supplier.invalid"), ParamOverride: lo.ToPtr(streamOverride),
+		OtherSettings: `{"claude_system_binding":true,"claude_client_version_check":true,"claude_signature_check":true,"claude_cache_session":true,"claude_computer_fallback":true,"claude_computer_toolset_channels":{"claude-haiku-5-5":999}}`}
+	require.NoError(t, db.Create(ch).Error)
+	require.NoError(t, ch.AddAbilities(db))
+	t.Setenv("CLAUDE_STRICT_GROUP", "dedicated")
+	t.Setenv("CLAUDE_STRICT_PREWARM", "")
+	t.Setenv("CLAUDE_STRICT_CHANNEL_ID", fmt.Sprint(ch.Id))
+	for _, cached := range []bool{false, true} {
+		common.MemoryCacheEnabled = cached
+		model.InitChannelCache()
+		for _, tc := range []struct {
+			name, configured, tokenGroup string
+			token                        int
+			strict                       bool
+		}{
+			{"selected", "901", "dedicated", 901, true},
+			{"control on same channel", "901", "dedicated", 902, false},
+			{"no cohort configured", "", "dedicated", 901, false},
+			{"invalid cohort", "901,902", "dedicated", 901, false},
+			{"no token ID", "901", "dedicated", 0, false},
+			{"implicit user group", "901", "", 901, false},
+			{"auto token", "901", "auto", 901, false},
+			{"selected again", "901", "dedicated", 901, true},
+		} {
+			t.Run(fmt.Sprintf("%s/cache=%v", tc.name, cached), func(t *testing.T) {
+				t.Setenv("CLAUDE_STRICT_TOKEN_ID", tc.configured)
+				router := gin.New()
+				router.POST("/v1/messages", func(c *gin.Context) {
+					common.SetContextKey(c, constant.ContextKeyUsingGroup, "dedicated")
+					common.SetContextKey(c, constant.ContextKeyTokenGroup, tc.tokenGroup)
+					common.SetContextKey(c, constant.ContextKeyTokenId, tc.token)
+				}, Distribute(), func(c *gin.Context) {
+					assert.Equal(t, ch.Id, common.GetContextKeyInt(c, constant.ContextKeyChannelId))
+					assert.Equal(t, tc.strict, common.GetContextKeyBool(c, constant.ContextKeyStrictClaude))
+					assert.Equal(t, tc.strict, service.GetChannelConstraints(c).SuppressesRetry())
+					settings, _ := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting)
+					other, _ := common.GetContextKeyType[dto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
+					assert.True(t, other.ClaudeSystemBinding && other.ClaudeClientVersionCheck && other.ClaudeSignatureCheck)
+					assert.False(t, other.ClaudeUpstreamRejections)
+					assert.Equal(t, tc.strict, settings.PassThroughBodyEnabled)
+					assert.Equal(t, !tc.strict, other.ClaudeComputerFallback)
+					assert.Equal(t, !tc.strict, other.ClaudeCacheSession)
+					assert.Equal(t, !tc.strict, len(other.ClaudeComputerToolsetChannels) > 0)
+					assert.Equal(t, !tc.strict, len(common.GetContextKeyStringMap(c, constant.ContextKeyChannelParamOverride)) > 0)
+					c.Status(http.StatusNoContent)
+				})
+				req := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(`{"model":"claude-haiku-5-5","metadata":{"user_id":"canary-fixture"},"tools":[{"type":"computer_toolset_20260801"}]}`))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-Token-Id", "901")
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				require.Equal(t, http.StatusNoContent, rec.Code)
+			})
+		}
+	}
+	t.Run("affinity constraints", func(t *testing.T) {
+		t.Setenv("CLAUDE_STRICT_TOKEN_ID", "901")
+		cfg := operation_setting.GetChannelAffinitySetting()
+		old := *cfg
+		t.Cleanup(func() { *cfg = old })
+		cfg.Enabled = true
+		cfg.Rules = []operation_setting.ChannelAffinityRule{{
+			Name: "strict fixture", ModelRegex: []string{"^claude-"}, SessionMode: "strict", IncludeUsingGroup: true,
+			KeySources: []operation_setting.ChannelAffinityKeySource{{Type: "request_header", Key: "X-Fixture-Session"}},
+		}}
+		session := common.GetUUID()
+		fresh := func() *gin.Context {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+			c.Request.Header.Set("X-Fixture-Session", session)
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, "dedicated")
+			common.SetContextKey(c, constant.ContextKeyTokenGroup, "dedicated")
+			common.SetContextKey(c, constant.ContextKeyTokenId, 901)
+			return c
+		}
+		cfg.Rules[0].ParamOverrideTemplate = map[string]any{"operations": []any{map[string]any{"mode": "return_error", "value": "blocked"}}}
+		c := fresh()
+		distributeStrictClaude(c, "dedicated", name)
+		require.Equal(t, 503, c.Writer.Status(), "a rejecting template cannot be discarded")
+		cfg.Rules[0].ParamOverrideTemplate = nil
+		seed := fresh()
+		_, bound := service.GetPreferredChannelByAffinity(seed, name, "dedicated")
+		require.False(t, bound)
+		service.RecordChannelAffinity(seed, 999)
+		defer service.ClearCurrentChannelAffinityCache(seed)
+		c = fresh()
+		distributeStrictClaude(c, "dedicated", name)
+		require.Equal(t, 503, c.Writer.Status(), "a conflicting binding must not move silently")
+		id, found := service.GetPreferredChannelByAffinity(fresh(), name, "dedicated")
+		assert.True(t, found)
+		assert.Equal(t, 999, id)
+	})
+	var saved model.Channel
+	require.NoError(t, db.First(&saved, ch.Id).Error)
+	require.NotNil(t, saved.ParamOverride)
+	assert.Equal(t, streamOverride, *saved.ParamOverride)
+	assert.Equal(t, ch.OtherSettings, saved.OtherSettings)
+}
+
+func TestStrictClaudePrewarmScope(t *testing.T) {
+	t.Setenv("CLAUDE_STRICT_GROUP", "dedicated")
+	t.Setenv("CLAUDE_STRICT_TOKEN_ID", "901")
+	t.Setenv("CLAUDE_STRICT_CHANNEL_ID", "177")
+	t.Setenv("CLAUDE_STRICT_PREWARM", "1")
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "dedicated")
+	common.SetContextKey(c, constant.ContextKeyTokenGroup, "dedicated")
+	common.SetContextKey(c, constant.ContextKeyTokenId, 901)
+	common.SetContextKey(c, constant.ContextKeyChannelId, 177)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://supplier.invalid")
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "fixture")
+	assert.Empty(t, service.StrictClaudeGroup(c))
+	scope, route := service.ClaudeHistoryRoute(c)
+	require.NotEmpty(t, scope)
+	require.NotEmpty(t, route)
+	t.Setenv("CLAUDE_STRICT_PREWARM", "")
+	assert.Equal(t, "dedicated", service.StrictClaudeGroup(c))
+	active, now := service.ClaudeHistoryRoute(c)
+	assert.Equal(t, scope, active)
+	assert.Equal(t, route, now)
+	common.SetContextKey(c, constant.ContextKeyChannelId, 999)
+	other, _ := service.ClaudeHistoryRoute(c)
+	assert.Empty(t, other)
+	common.SetContextKey(c, constant.ContextKeyChannelId, 177)
+	common.SetContextKey(c, constant.ContextKeyTokenId, 902)
+	control, _ := service.ClaudeHistoryRoute(c)
+	assert.Empty(t, control)
+	assert.Empty(t, service.StrictClaudeGroup(c))
 }

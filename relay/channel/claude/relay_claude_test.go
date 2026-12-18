@@ -961,6 +961,17 @@ func TestClaudeResponsePassesInputTransformationsThrough(t *testing.T) {
 		})
 	}
 
+	t.Run("strict channel preserves content but not private metadata", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+		common.SetContextKey(c, constant.ContextKeyStrictClaude, true)
+		info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 177, UpstreamModelName: "claude-opus-5-5"}}
+		info.ChannelSetting.PassThroughBodyEnabled = true
+		require.Nil(t, HandleClaudeResponseData(c, info, &ClaudeResponseInfo{}, &http.Response{StatusCode: 200}, []byte(routed)))
+		assert.Equal(t, message, w.Body.String())
+	})
+
 	info := &relaycommon.RelayInfo{
 		RelayFormat: types.RelayFormatClaude,
 		ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 177, UpstreamModelName: "claude-opus-5-5"},
@@ -972,6 +983,14 @@ func TestClaudeResponsePassesInputTransformationsThrough(t *testing.T) {
 		metadata + "," + transformations + `,"usage":{"input_tokens":5,"output_tokens":1}}}`
 	require.Nil(t, HandleStreamResponseData(c, info, &ClaudeResponseInfo{Usage: &dto.Usage{}}, event))
 	assert.Contains(t, w.Body.String(), "data: "+event+"\n")
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	common.SetContextKey(c, constant.ContextKeyStrictClaude, true)
+	info.ChannelSetting.PassThroughBodyEnabled = true
+	require.Nil(t, HandleStreamResponseData(c, info, &ClaudeResponseInfo{Usage: &dto.Usage{}}, event))
+	assert.NotContains(t, w.Body.String(), "private")
+	assert.Contains(t, w.Body.String(), transformations)
 }
 
 func TestClaudeMessageCreatedGroup(t *testing.T) {

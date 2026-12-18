@@ -66,7 +66,7 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 			logger.LogInfo(c, common.LogText("Claude request sets what the official API rejects for %s: %s", model, message))
 		}
 	}
-	if message := strictCheckRejection(c, info); message != "" {
+	if message := StrictCheckRejection(c, info); message != "" {
 		return nil, invalidRequestError(message)
 	}
 	// The official API takes a max_tokens of 0 and returns no output.
@@ -113,9 +113,9 @@ func invalidRequestError(message string) error {
 	return types.WithClaudeError(types.ClaudeError{Type: "invalid_request_error", Message: message}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 }
 
-// strictCheckRejection runs the checks the channel turned on, on the request as
+// StrictCheckRejection runs the checks the channel turned on, on the request as
 // the client sent it, and returns the message of the first that fails.
-func strictCheckRejection(c *gin.Context, info *relaycommon.RelayInfo) string {
+func StrictCheckRejection(c *gin.Context, info *relaycommon.RelayInfo) string {
 	request, ok := info.Request.(*dto.ClaudeRequest)
 	if !ok {
 		return ""
@@ -131,7 +131,8 @@ func strictCheckRejection(c *gin.Context, info *relaycommon.RelayInfo) string {
 			return message
 		}
 	}
-	if settings.ClaudeSignatureCheck {
+	// Non-HTTP converters, including the DeepSeek adaptor, also enter here.
+	if settings.ClaudeSignatureCheck || (c != nil && common.GetContextKeyBool(c, constant.ContextKeyStrictClaude)) {
 		return signatureRejection(c, info, request)
 	}
 	return ""
@@ -187,7 +188,9 @@ func CommonClaudeHeadersOperation(c *gin.Context, req *http.Header, info *relayc
 	if anthropicBeta != "" {
 		req.Set("anthropic-beta", anthropicBeta)
 	}
-	model_setting.GetClaudeSettings().WriteHeaders(info.OriginModelName, req)
+	if !common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
+		model_setting.GetClaudeSettings().WriteHeaders(info.OriginModelName, req)
+	}
 }
 
 func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *relaycommon.RelayInfo) error {
@@ -342,6 +345,19 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 		}
 		if resp, err = a.repairRejectedRequest(c, info, requestBody, resp, upload); err != nil {
 			return nil, err
+		}
+	}
+	// Never reconstruct a different response format (and its usage) on a
+	// fixed route. Do not consume a JSON error as if it were an SSE stream.
+	if common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) && resp.StatusCode == http.StatusOK {
+		mediaType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+		expected := "application/json"
+		if info.IsStream {
+			expected = "text/event-stream"
+		}
+		if !strings.EqualFold(strings.TrimSpace(mediaType), expected) {
+			_ = resp.Body.Close()
+			return nil, errors.New("unexpected Claude upstream response format")
 		}
 	}
 	// A channel param override can turn streaming on for a client that asked

@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 )
 
@@ -103,11 +104,18 @@ func (w *relayPrivacyWriter) prepareHeaders() {
 		}
 	}
 	// The local request ID is the only infrastructure trace exposed to clients,
-	// unless the channel shows its upstream's AWS request ID with an error.
+	// except for opt-in AWS IDs. Strict mode exposes only a UUID from the
+	// upstream response header; neither the body nor a client ID is evidence.
 	if id := w.ctx.GetString(common.RequestIdKey); id != "" {
 		w.Header().Set(common.RequestIdKey, id)
 	}
-	if id := common.GetContextKeyString(w.ctx, constant.ContextKeyPublicAwsRequestId); id != "" && w.Status() >= 400 {
+	id := common.GetContextKeyString(w.ctx, constant.ContextKeyPublicAwsRequestId)
+	if common.GetContextKeyBool(w.ctx, constant.ContextKeyStrictClaude) {
+		w.Header().Del("X-Amzn-Requestid")
+		if len(id) == 36 && uuid.Validate(id) == nil {
+			w.Header().Set("X-Amzn-Requestid", id)
+		}
+	} else if id != "" && w.Status() >= 400 {
 		w.Header().Set("Request-Id", id)
 		w.Header().Set("X-Amzn-Requestid", id)
 	}

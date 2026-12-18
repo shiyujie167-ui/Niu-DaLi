@@ -83,6 +83,9 @@ const (
 	// ContextKeyNegativeMaxTokens holds the negative max_tokens of a Claude request, as the client wrote it.
 	ContextKeyNegativeMaxTokens ContextKey = "negative_max_tokens"
 
+	// Set only after the dedicated group passed all fixed-route checks.
+	ContextKeyStrictClaude ContextKey = "strict_claude"
+
 	// ContextKeyPublicAwsRequestId holds the AWS request ID of the last upstream response, when the channel shows it to clients.
 	ContextKeyPublicAwsRequestId ContextKey = "public_aws_request_id"
 

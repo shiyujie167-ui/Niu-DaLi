@@ -290,7 +290,11 @@ func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
 	if source != gatewaySafetySource && claudeResponse.Type == "message_start" && claudeResponse.Message != nil {
+		rememberClaudeSession(c, info)
 		info.ObserveResponseModel(claudeResponse.Message.Model)
+	}
+	if info.GetChannelID() == aggregatedClaudeChannelID && common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
+		data = stripClaudeEnvelopeMetadata(data, claudeResponse.Type == "message_start")
 	}
 	data = normalizeNativeClaudeStreamChunk(info, &claudeResponse, data)
 	if claudeResponse.Type == "message_start" {
@@ -596,7 +600,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	resp.Body = body
 	// The upstream's model name replaces info.UpstreamModelName during the stream.
 	var thinking *thinkingRecorder
-	if info.ChannelOtherSettings.ClaudeSignatureCheck {
+	if source != gatewaySafetySource && trackThinking(c, info) {
 		thinking = &thinkingRecorder{model: info.UpstreamModelName, info: info, beta: bindingHeader(resp.Request), blocks: make(map[int64]*bufferedContentBlock)}
 	}
 	// Capped, so a mistyped setting cannot stall a stream.
@@ -724,7 +728,11 @@ func mergeClaudeDeltas(first, second string) (string, bool) {
 // members so duplicate metadata keys are all removed without re-encoding tool
 // inputs, large numbers or fields unknown to the Claude DTO.
 func stripClaudeMessageMetadata(data string) string {
-	if !gjson.Get(data, "metadata").Exists() {
+	return stripClaudeEnvelopeMetadata(data, false)
+}
+
+func stripClaudeEnvelopeMetadata(data string, nestedMessage bool) string {
+	if !nestedMessage && !gjson.Get(data, "metadata").Exists() {
 		return data
 	}
 	var body strings.Builder
@@ -737,7 +745,12 @@ func stripClaudeMessageMetadata(data string) string {
 		if body.Len() > 1 {
 			body.WriteByte(',')
 		}
-		body.WriteString(data[key.Index : value.Index+len(value.Raw)])
+		body.WriteString(data[key.Index:value.Index])
+		if nestedMessage && key.Str == "message" && value.IsObject() {
+			body.WriteString(stripClaudeMessageMetadata(value.Raw))
+		} else {
+			body.WriteString(value.Raw)
+		}
 		return true
 	})
 	body.WriteByte('}')
@@ -779,6 +792,9 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	}
 	source := claudeReplySource(c, info, httpResp)
 	if source != gatewaySafetySource {
+		if claudeResponse.Type == "message" {
+			rememberClaudeSession(c, info)
+		}
 		info.ObserveResponseModel(claudeResponse.Model)
 	}
 	var detailsType string
@@ -840,10 +856,13 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			return types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
 	case types.RelayFormatClaude:
-		body := fillClaudeRefusalStopDetails(info, string(data), "stop_reason", "stop_details")
-		body = normalizeClaudeMessageID(info, body, "id")
-		if claudeResponse.Type == "message" && claudeResponse.Error == nil && (httpResp == nil || httpResp.StatusCode == http.StatusOK) {
-			body = fillClaudeMessageCreated(info, body, "created")
+		body := string(data)
+		if !common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
+			body = fillClaudeRefusalStopDetails(info, body, "stop_reason", "stop_details")
+			body = normalizeClaudeMessageID(info, body, "id")
+			if claudeResponse.Type == "message" && claudeResponse.Error == nil && (httpResp == nil || httpResp.StatusCode == http.StatusOK) {
+				body = fillClaudeMessageCreated(info, body, "created")
+			}
 		}
 		if info.GetChannelID() == aggregatedClaudeChannelID && !info.IsStream && (httpResp == nil || httpResp.StatusCode == http.StatusOK) &&
 			claudeResponse.Error == nil && (claudeResponse.Type == "message" || claudeResponse.Type == "") {
@@ -871,11 +890,11 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	for i := range claudeResponse.Content {
 		block := &claudeResponse.Content[i]
 		countClaudeContentBlockTools(info, block)
-		if block.Type == "thinking" && info.ChannelOtherSettings.ClaudeSignatureCheck {
+		if block.Type == "thinking" && source != gatewaySafetySource && trackThinking(c, info) {
 			if binding == nil {
 				binding = issuedPrefix(info, httpResp != nil && bindingHeader(httpResp.Request))
 			}
-			recordIssuedThinking(c, info.UpstreamModelName, block.Signature, lo.FromPtr(block.Thinking), binding)
+			recordThinking(c, info.UpstreamModelName, block.Signature, lo.FromPtr(block.Thinking), binding, info.ChannelOtherSettings.ClaudeSignatureCheck)
 		}
 	}
 	if claudeResponse.Usage != nil {

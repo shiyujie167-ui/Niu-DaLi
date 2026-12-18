@@ -5,8 +5,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 )
 
 func TestClaudeBetaHeaderContains(t *testing.T) {
@@ -45,4 +48,24 @@ func TestNativeNormalizedClaudeRejection(t *testing.T) {
 	if got := nativeNormalizedClaudeRejection(c, &dto.ClaudeRequest{}); got == "" {
 		t.Fatal("unknown beta token must be rejected")
 	}
+}
+
+func TestStrictClaudeCompactionBeta(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+	const only = `{"edits":[{"type":"compact_20260112","trigger":{"type":"input_tokens","value":50000}}]}`
+	const mixed = `{"edits":[{"type":"compact_20260112"},{"type":"clear_tool_uses_20250919"}]}`
+	c.Request.Header.Set("anthropic-beta", "compact-2026-01-12")
+	assert.NotEmpty(t, claudeContextBetaRejection(c, []byte(only)))
+	common.SetContextKey(c, constant.ContextKeyStrictClaude, true)
+	assert.Empty(t, claudeContextBetaRejection(c, []byte(only)))
+	assert.NotEmpty(t, claudeContextBetaRejection(c, []byte(mixed)))
+	c.Request.Header.Set("anthropic-beta", "other")
+	c.Request.Header.Add("anthropic-beta", "compact-2026-01-12")
+	assert.Empty(t, claudeContextBetaRejection(c, []byte(only)))
+	assert.NotEmpty(t, claudeContextBetaRejection(c, []byte(`{"edits":[]}`)))
+	c.Request.Header.Del("anthropic-beta")
+	assert.Equal(t, "context_management requires the anthropic-beta header compact-2026-01-12", claudeContextBetaRejection(c, []byte(only)))
+	c.Request.Header.Set("anthropic-beta", "context-management-2025-06-27")
+	assert.Empty(t, claudeContextBetaRejection(c, []byte(mixed)))
 }

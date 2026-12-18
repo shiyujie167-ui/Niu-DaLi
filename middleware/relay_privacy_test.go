@@ -1110,3 +1110,218 @@ func TestClaudeUpstreamRejections(t *testing.T) {
 	engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/test", nil))
 	assert.Empty(t, recorder.Header().Get("X-Amzn-Requestid"), "only errors show the ID")
 }
+
+// A long continuation with a different model, sensitive tool declarations,
+// multiple beta lines and a signed block must reach the same endpoint unedited.
+func TestStrictClaudeContinuation(t *testing.T) {
+	withErrorPassthrough(t)
+	service.InitHttpClient()
+	const id = "9a95aa51-7349-4fc2-b838-297c50bdc927"
+	const rejection = "InvokeModel: operation error Bedrock Runtime: InvokeModel, https response error StatusCode: 400, RequestID: " + id + ", ValidationException: prefix mismatch"
+	const pair = `{"role":"user","content":"q"},{"role":"assistant","content":"a"},`
+	const tail = `{"role":"user","content":"q"},{"role":"assistant","content":[{"type":"thinking","thinking":"t","signature":"fixture.opaque"}]},{"role":"user","content":"continue"}`
+	const body = `{"model":"claude-opus-5-5", "max_tokens":64,"metadata":{"user_id":"fixture"},"tools":[{"name":"bash","type":"bash_20250124"}],"thinking":{"type":"adaptive","display":"omitted","block_binding":{"prefix_mismatch_behavior":"error"}},"context_management":{"edits":[{"type":"compact_20260112"}]},"messages":[`
+	wire := body + strings.Repeat(pair, 437) + tail + "]}"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.True(t, wire == string(got), "signed history changed")
+		assert.Equal(t, "/v1/messages", r.URL.Path)
+		assert.Equal(t, "thinking-binding-controls-2026-08-01,compact-2026-01-12", r.Header.Get("anthropic-beta"))
+		assert.Equal(t, "2023-06-01", r.Header.Get("anthropic-version"))
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Amzn-Requestid", id)
+		w.WriteHeader(400)
+		_, _ = fmt.Fprintf(w, `{"type":"error","error":{"type":"invalid_request_error","message":%q}}`, rejection)
+	}))
+	defer upstream.Close()
+	engine := privacyRouter(func(c *gin.Context) {
+		defer common.CleanupBodyStorage(c)
+		common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAnthropic)
+		common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+		common.SetContextKey(c, constant.ContextKeyStrictClaude, true)
+		common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: true})
+		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{ClaudeUpstreamRejections: true, ClaudeRequiredFields: true, ClaudeSignatureCheck: true, ClaudeSystemBinding: true, ClaudeClientVersionCheck: true})
+		common.SetContextKey(c, constant.ContextKeyOriginalModel, "claude-opus-5-5")
+		request, err := helper.GetAndValidateRequest(c, types.RelayFormatClaude)
+		require.NoError(t, err)
+		apiErr := relay.ClaudeHelper(c, relaycommon.GenRelayInfoClaude(c, request))
+		require.NotNil(t, apiErr)
+		c.JSON(apiErr.StatusCode, gin.H{"type": "error", "error": gin.H{"type": "invalid_request_error", "message": apiErr.Error()}})
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/test", strings.NewReader(wire))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("anthropic-version", "2023-06-01")
+	req.Header.Set("User-Agent", "claude-code/fixture")
+	req.Header.Add("anthropic-beta", "thinking-binding-controls-2026-08-01")
+	req.Header.Add("anthropic-beta", "compact-2026-01-12")
+	engine.ServeHTTP(rec, req)
+	require.Equal(t, 400, rec.Code)
+	assert.Equal(t, id, rec.Header().Get("X-Amzn-Requestid"))
+	assert.Equal(t, "prefix mismatch", gjson.Get(rec.Body.String(), "error.message").String())
+	rec = httptest.NewRecorder()
+	old := httptest.NewRequest(http.MethodPost, "/test", strings.NewReader(wire))
+	old.Header = req.Header.Clone()
+	old.Header.Set("User-Agent", "claude-cli/2.1.199")
+	engine.ServeHTTP(rec, old)
+	require.Equal(t, 400, rec.Code)
+	assert.Contains(t, rec.Body.String(), "claude_client_version_unsupported")
+	assert.Empty(t, rec.Header().Get("X-Amzn-Requestid"))
+}
+
+func TestStrictClaudeReply(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+	service.InitHttpClient()
+	const id = "9a95aa51-7349-4fc2-b838-297c50bdc927"
+	const answer = `{"id":"msg_original","type":"message","role":"assistant","model":"claude-opus-5","content":[{"type":"thinking","thinking":"t","signature":"fixture.opaque"}],"stop_reason":"end_turn","usage":{"input_tokens":17,"output_tokens":3,"cache_read_input_tokens":42},"input_transformations":[{"type":"sample"}]}`
+	const stream = "event: message_start\ndata: " + `{"type":"message_start","message":{"id":"msg_original","model":"claude-opus-5","usage":{"input_tokens":17,"output_tokens":1}}}` + "\n\n" +
+		"event: content_block_delta\ndata: " + `{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"fixture.opaque"}}` + "\n\n" +
+		"event: message_delta\ndata: " + `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}` + "\n\n" +
+		"event: message_stop\ndata: " + `{"type":"message_stop"}` + "\n\n"
+	for _, tc := range []struct {
+		name, header, want string
+		sse                bool
+	}{
+		{"json", id, id, false}, {"sse", id, id, true}, {"absent", "", "", false}, {"invalid", "private-provider", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.header != "" {
+					w.Header().Set("X-Amzn-Requestid", tc.header)
+				}
+				w.Header().Set("X-Provider", "private")
+				if tc.sse {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, stream)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, answer)
+			}))
+			defer srv.Close()
+			engine := privacyRouter(func(c *gin.Context) {
+				common.SetContextKey(c, constant.ContextKeyStrictClaude, true)
+				info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, IsStream: tc.sse, DisablePing: true, StartTime: time.Now(),
+					ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeAnthropic, ChannelBaseUrl: srv.URL, UpstreamModelName: "claude-opus-5"}}
+				info.ChannelSetting.PassThroughBodyEnabled = true
+				info.ChannelOtherSettings.ClaudeUpstreamRejections = true
+				adaptor := &claude.Adaptor{}
+				resp, err := adaptor.DoRequest(c, info, strings.NewReader("{}"))
+				require.NoError(t, err)
+				usage, apiErr := adaptor.DoResponse(c, resp.(*http.Response), info)
+				require.Nil(t, apiErr)
+				assert.Equal(t, 3, usage.(*dto.Usage).CompletionTokens)
+			})
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/test", nil)
+			req.Header.Set("X-Amzn-Requestid", id)
+			engine.ServeHTTP(rec, req)
+			require.Equal(t, 200, rec.Code)
+			assert.Equal(t, tc.want, rec.Header().Get("X-Amzn-Requestid"))
+			assert.Empty(t, rec.Header().Get("X-Provider"))
+			assert.Equal(t, "local-request", rec.Header().Get(common.RequestIdKey))
+			if !tc.sse {
+				assert.JSONEq(t, answer, rec.Body.String())
+				return
+			}
+			for _, fragment := range []string{`"id":"msg_original"`, `"signature":"fixture.opaque"`, `"usage":{"output_tokens":3}`, `"type":"message_stop"`} {
+				assert.Contains(t, rec.Body.String(), fragment)
+			}
+		})
+	}
+}
+
+func TestStrictClaudeMismatchedFormat(t *testing.T) {
+	service.InitHttpClient()
+	for _, stream := range []bool{false, true} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if stream {
+				w.Header().Set("Content-Type", "application/json")
+			} else {
+				w.Header().Set("Content-Type", "text/event-stream")
+			}
+			w.WriteHeader(200)
+		}))
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		common.SetContextKey(c, constant.ContextKeyStrictClaude, true)
+		info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, IsStream: stream, DisablePing: true,
+			ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: srv.URL}}
+		info.ChannelSetting.PassThroughBodyEnabled = true
+		_, err := (&claude.Adaptor{}).DoRequest(c, info, strings.NewReader("{}"))
+		srv.Close()
+		require.ErrorContains(t, err, "unexpected Claude upstream response format")
+	}
+}
+
+func TestStrictClaudeCountNoFallback(t *testing.T) {
+	service.InitHttpClient()
+	for _, tc := range []struct {
+		name, body string
+		status     int
+	}{
+		{"upstream", `{"input_tokens":123}`, 200}, {"redirect", "", 502}, {"missing", `{}`, 502}, {"overload", "", 429},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/v1/messages/count_tokens", r.URL.Path)
+				assert.Equal(t, "first,second", r.Header.Get("anthropic-beta"))
+				if tc.name == "overload" {
+					w.WriteHeader(429)
+					return
+				}
+				if tc.name == "redirect" {
+					http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
+					return
+				}
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer upstream.Close()
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			defer common.CleanupBodyStorage(c)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens", strings.NewReader(`{"model":"claude-opus-5","messages":[{"role":"user","content":"count me"}]}`))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Request.Header.Set("anthropic-version", "2023-06-01")
+			c.Request.Header.Add("anthropic-beta", "first")
+			c.Request.Header.Add("anthropic-beta", "second")
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, "claude-opus-5")
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+			common.SetContextKey(c, constant.ContextKeyChannelKey, "fixture")
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAnthropic)
+			common.SetContextKey(c, constant.ContextKeyStrictClaude, true)
+			controller.CountClaudeTokens(c)
+			require.Equal(t, tc.status, rec.Code)
+			if tc.status == 200 {
+				assert.JSONEq(t, tc.body, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestStrictClaudeCountGuards(t *testing.T) {
+	for _, tc := range []struct{ name, ua, extra, want string }{
+		{"client version", "claude-cli/2.1.199", "", "claude_client_version_unsupported"},
+		{"context beta", "claude-cli/2.1.300", `,"context_management":{"edits":[{"type":"compact_20260112"}]}`, "context_management requires"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			defer common.CleanupBodyStorage(c)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens", strings.NewReader(`{"model":"claude-opus-5-5","messages":[{"role":"user","content":"hi"}]`+tc.extra+"}"))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Request.Header.Set("anthropic-version", "2023-06-01")
+			c.Request.Header.Set("User-Agent", tc.ua)
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, "claude-opus-5-5")
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAnthropic)
+			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{ClaudeClientVersionCheck: true})
+			common.SetContextKey(c, constant.ContextKeyStrictClaude, true)
+			controller.CountClaudeTokens(c)
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.Contains(t, rec.Body.String(), tc.want)
+		})
+	}
+}
