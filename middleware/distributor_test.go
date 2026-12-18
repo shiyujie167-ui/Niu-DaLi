@@ -937,3 +937,95 @@ func TestStrictClaudePrewarmScope(t *testing.T) {
 	assert.Empty(t, control)
 	assert.Empty(t, service.StrictClaudeGroup(c))
 }
+
+// An account can have several credentials. Target the authenticated user and
+// the effective group, without merging sessions or granting model access.
+func TestStrictClaudeAccountGroup(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db := setupChannelRoutingTestDB(t, "sqlite")
+	t.Setenv("CLAUDE_STRICT_GROUP", "dedicated")
+	t.Setenv("CLAUDE_STRICT_CHANNEL_ID", "177")
+	t.Setenv("CLAUDE_STRICT_PREWARM", "")
+	t.Setenv("CLAUDE_STRICT_TOKEN_ID", "901") // a stale selector must not enroll another user
+	const m = "claude-opus-4-8"
+	ch := &model.Channel{Id: 177, Group: "dedicated,ordinary", Type: constant.ChannelTypeAnthropic, Key: "fixture", Status: common.ChannelStatusEnabled, Models: m, BaseURL: lo.ToPtr("https://supplier.invalid")}
+	require.NoError(t, db.Create(ch).Error)
+	require.NoError(t, ch.AddAbilities(db))
+	t.Run("selector without a token list", func(t *testing.T) {
+		t.Setenv("CLAUDE_STRICT_USER_ID", "42")
+		t.Setenv("CLAUDE_STRICT_TOKEN_ID", "")
+		contextFor := func(id int) *gin.Context {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, "dedicated")
+			common.SetContextKey(c, constant.ContextKeyUserGroup, "dedicated")
+			require.NoError(t, SetupContextForToken(c, &model.Token{UserId: 42, Id: id}))
+			return c
+		}
+		one, two := contextFor(501), contextFor(502)
+		for _, c := range []*gin.Context{one, two} {
+			selected := service.StrictClaudeGroup(c)
+			require.Equal(t, "dedicated", selected)
+			distributeStrictClaude(c, selected, m)
+			require.False(t, c.IsAborted())
+		}
+		first, route := service.ClaudeHistoryRoute(one)
+		second, sameRoute := service.ClaudeHistoryRoute(two)
+		require.NotEmpty(t, first)
+		require.NotEmpty(t, second)
+		assert.NotEqual(t, first, second)
+		assert.NotEmpty(t, route)
+		assert.Equal(t, route, sameRoute)
+		bad := contextFor(503)
+		common.SetContextKey(bad, constant.ContextKeyUsingGroup, "ordinary")
+		distributeStrictClaude(bad, service.StrictClaudeGroup(bad), m)
+		assert.Equal(t, http.StatusForbidden, bad.Writer.Status())
+	})
+	for _, cached := range []bool{false, true} {
+		common.MemoryCacheEnabled = cached
+		model.InitChannelCache()
+		for _, tc := range []struct {
+			name, configured, userGroup, tokenGroup, effective string
+			user, token                                        int
+			want                                               bool
+		}{
+			{"first key", "42", "ordinary", "dedicated", "dedicated", 42, 901, true},
+			{"second key", "42", "dedicated", "dedicated", "dedicated", 42, 902, true},
+			{"new key", "42", "dedicated", "dedicated", "dedicated", 42, 4905, true},
+			{"inherited group", "42", "dedicated", "", "dedicated", 42, 903, true},
+			{"other user", "42", "dedicated", "dedicated", "dedicated", 55, 901, false},
+			{"other group", "42", "dedicated", "ordinary", "ordinary", 42, 901, false},
+			{"other group inherited", "42", "ordinary", "", "ordinary", 42, 901, false},
+			{"auto is not an explicit group", "42", "dedicated", "auto", "dedicated", 42, 901, false},
+			{"missing user", "42", "dedicated", "dedicated", "dedicated", 0, 901, false},
+			{"not a token request", "42", "dedicated", "dedicated", "dedicated", 42, 0, false},
+			{"invalid account setting", "42,55", "dedicated", "dedicated", "dedicated", 42, 901, false},
+			{"explicitly empty account setting", "", "dedicated", "dedicated", "dedicated", 42, 901, false},
+		} {
+			t.Run(fmt.Sprintf("%s/cache=%t", tc.name, cached), func(t *testing.T) {
+				t.Setenv("CLAUDE_STRICT_USER_ID", tc.configured)
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+				c.Request.Header.Set("X-User-ID", "42")
+				common.SetContextKey(c, constant.ContextKeyUserGroup, tc.userGroup)
+				common.SetContextKey(c, constant.ContextKeyUsingGroup, tc.effective)
+				require.NoError(t, SetupContextForToken(c, &model.Token{UserId: tc.user, Id: tc.token, Group: tc.tokenGroup}))
+				selected := service.StrictClaudeGroup(c)
+				if tc.want {
+					require.Equal(t, "dedicated", selected)
+					distributeStrictClaude(c, selected, m)
+					require.False(t, c.IsAborted())
+					assert.Equal(t, 177, common.GetContextKeyInt(c, constant.ContextKeyChannelId))
+					assert.True(t, service.GetChannelConstraints(c).SuppressesRetry())
+				} else {
+					require.Empty(t, selected)
+					common.SetContextKey(c, constant.ContextKeyChannelId, 177)
+					common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://supplier.invalid")
+					common.SetContextKey(c, constant.ContextKeyChannelKey, "fixture")
+				}
+				scope, _ := service.ClaudeHistoryRoute(c)
+				assert.Equal(t, tc.want, scope != "")
+			})
+		}
+	}
+}
