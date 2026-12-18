@@ -107,7 +107,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if newAPIError != nil {
 			service.RecordRequestPolicyTermination(c, newAPIError)
 			logger.LogError(c, common.LogText("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
-			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
+			// Strict Messages errors keep the trace in the response header.
+			if !common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
+				newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
+			}
 			// The relay privacy writer masks the upstream's addresses and name in
 			// HTTP errors, including an error written into an event stream, so
 			// they carry the unmasked message: the client's own parameters stay
@@ -158,6 +161,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		return
 	}
 
+	if common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
+		for _, step := range ingressSteps {
+			if step.Effects != 0 || step.Action == "unchecked" {
+				newAPIError = types.NewErrorWithStatusCode(errors.New("Request transformation conflicts with dedicated route"), types.ErrorCodeInvalidRequest, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+				return
+			}
+		}
+	}
+
 	request, err := helper.GetAndValidateRequest(c, relayFormat)
 	if err != nil {
 		// Map "request body too large" to 413 so clients can handle it correctly
@@ -191,7 +203,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}()
 
 	generalSettings := operation_setting.GetGeneralSetting()
-	if relayFormat == types.RelayFormatClaude && relayInfo.IsStream && generalSettings.PingIntervalEnabled {
+	// A pre-response ping would commit HTTP 200 before an upstream 429
+	// or its request ID arrived.
+	if common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
+		relayInfo.DisablePing = true
+	} else if relayFormat == types.RelayFormatClaude && relayInfo.IsStream && generalSettings.PingIntervalEnabled {
 		stopKeepAlive := helper.StartStreamKeepAlive(c, time.Duration(generalSettings.PingIntervalSeconds)*time.Second)
 		defer stopKeepAlive()
 	}
@@ -337,8 +353,23 @@ func CountClaudeTokens(c *gin.Context) {
 	}
 
 	info := relaycommon.GenRelayInfoClaude(c, request)
-	if upstreamTokens, ok := countClaudeTokensUpstream(c); ok {
+	if common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
+		info.InitChannelMeta(c)
+		if message := relay.ClaudeWireRejection(c, info, request); message != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"type": "error", "error": gin.H{"type": "invalid_request_error", "message": message}})
+			return
+		}
+	}
+	upstreamTokens, status := countClaudeTokensUpstream(c)
+	if status == http.StatusOK {
 		c.JSON(http.StatusOK, gin.H{"input_tokens": upstreamTokens})
+		return
+	}
+	if common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
+		if status < 400 || status > 599 {
+			status = http.StatusBadGateway
+		}
+		c.JSON(status, gin.H{"type": "error", "error": gin.H{"type": "api_error", "message": "Upstream token count unavailable"}})
 		return
 	}
 	inputTokens, err := service.CountRequestToken(c, request.GetTokenCountMeta(), info)
@@ -360,28 +391,29 @@ func CountClaudeTokens(c *gin.Context) {
 // channel to count the unchanged request. Its tokenizer is authoritative for
 // the input_tokens that the subsequent messages call will report, including
 // account/model-side formatting that a local approximation cannot reproduce.
-// Non-Anthropic channels and unavailable utility endpoints fall back to the
-// local counter in the caller.
-func countClaudeTokensUpstream(c *gin.Context) (int, bool) {
+// Return the count and HTTP status (zero for an unavailable count). Only
+// non-strict requests may fall back to a local estimate or a generation probe.
+func countClaudeTokensUpstream(c *gin.Context) (int, int) {
 	channelType, ok := common.GetContextKeyType[int](c, constant.ContextKeyChannelType)
 	if !ok || channelType != constant.ChannelTypeAnthropic {
-		return 0, false
+		return 0, 0
 	}
 	base := strings.TrimRight(strings.TrimSpace(common.GetContextKeyString(c, constant.ContextKeyChannelBaseUrl)), "/")
 	key := strings.TrimSpace(common.GetContextKeyString(c, constant.ContextKeyChannelKey))
 	if base == "" || key == "" {
-		return 0, false
+		return 0, 0
 	}
 	storage, err := common.GetBodyStorage(c)
 	if err != nil {
-		return 0, false
+		return 0, 0
 	}
 	body, err := storage.Bytes()
 	if err != nil || len(body) == 0 {
-		return 0, false
+		return 0, 0
 	}
 	otherSettings, _ := common.GetContextKeyType[dto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
-	probeUsage := otherSettings.ClaudeNativeNormalize
+	strict := common.GetContextKeyBool(c, constant.ContextKeyStrictClaude)
+	probeUsage := otherSettings.ClaudeNativeNormalize && !strict
 	endpoint := base
 	if !strings.HasSuffix(endpoint, "/v1") {
 		endpoint += "/v1"
@@ -389,7 +421,7 @@ func countClaudeTokensUpstream(c *gin.Context) (int, bool) {
 	endpoint += "/messages/count_tokens"
 	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return 0, false
+		return 0, 0
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -402,7 +434,11 @@ func countClaudeTokensUpstream(c *gin.Context) (int, bool) {
 		version = "2023-06-01"
 	}
 	req.Header.Set("anthropic-version", version)
-	if beta := c.GetHeader("anthropic-beta"); beta != "" {
+	beta := c.GetHeader("anthropic-beta")
+	if strict {
+		beta = strings.Join(c.Request.Header.Values("anthropic-beta"), ",")
+	}
+	if beta != "" {
 		req.Header.Set("anthropic-beta", beta)
 	}
 	if ua := c.GetHeader("User-Agent"); ua != "" {
@@ -412,29 +448,48 @@ func countClaudeTokensUpstream(c *gin.Context) (int, bool) {
 	if client == nil {
 		client = http.DefaultClient
 	}
+	if strict {
+		fixed := *client
+		fixed.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &fixed
+	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, false
+		return 0, 0
+	}
+	if strict {
+		common.SetContextKey(c, constant.ContextKeyPublicAwsRequestId, resp.Header.Get("X-Amzn-Requestid"))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		if probeUsage {
-			return probeClaudeInputTokens(c, base, key, body)
+			if count, ok := probeClaudeInputTokens(c, base, key, body); ok {
+				return count, http.StatusOK
+			}
 		}
-		return 0, false
+		return 0, resp.StatusCode
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return 0, false
+		return 0, 0
 	}
 	var result struct {
-		InputTokens int `json:"input_tokens"`
+		InputTokens *int `json:"input_tokens"`
 	}
-	if json.Unmarshal(raw, &result) != nil || result.InputTokens < 0 {
-		return 0, false
+	if common.Unmarshal(raw, &result) != nil {
+		return 0, 0
 	}
-	return result.InputTokens, true
+	if result.InputTokens == nil {
+		if strict {
+			return 0, 0
+		}
+		return 0, http.StatusOK
+	}
+	if *result.InputTokens < 0 {
+		return 0, 0
+	}
+	return *result.InputTokens, http.StatusOK
 }
 
 // probeClaudeInputTokens obtains the authoritative input token count from the

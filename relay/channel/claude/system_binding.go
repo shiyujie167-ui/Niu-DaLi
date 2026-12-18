@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/pkg/cachex"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -41,6 +42,15 @@ func newClaudeCache[V any](namespace cachex.Namespace, codec cachex.ValueCodec[V
 	})
 }
 
+// Isolate new canary records from the control token. A conversation started
+// before enrollment can still use its original binding and tamper checks.
+func claudeCheckKey(c *gin.Context, key string) string {
+	if c == nil || !common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
+		return key
+	}
+	return common.GenerateHMAC(fmt.Sprintf("strict claude token %d\n%s", common.GetContextKeyInt(c, constant.ContextKeyTokenId), key))
+}
+
 // systemBindingRejection returns the message for a request whose system prompt
 // differs from the one its session started with, and "" for every other
 // request. A session starts with the first request that the upstream accepts,
@@ -50,7 +60,11 @@ func systemBindingRejection(c *gin.Context, info *relaycommon.RelayInfo, request
 	if key == "" {
 		return ""
 	}
-	bound, found, err := sessionSystems().Get(key)
+	scoped := claudeCheckKey(c, key)
+	bound, found, err := sessionSystems().Get(scoped)
+	if err == nil && !found && scoped != key {
+		bound, found, err = sessionSystems().Get(key)
+	}
 	if err != nil {
 		logger.LogWarn(c, common.LogText("failed to read the system prompt of a Claude session: %v", err))
 	}
@@ -71,7 +85,7 @@ func bindSessionSystem(c *gin.Context, info *relaycommon.RelayInfo) {
 	if key == "" {
 		return
 	}
-	if err := sessionSystems().SetWithTTL(key, systemHash(request), sessionSystemTTL); err != nil {
+	if err := sessionSystems().SetWithTTL(claudeCheckKey(c, key), systemHash(request), sessionSystemTTL); err != nil {
 		logger.LogWarn(c, common.LogText("failed to save the system prompt of a Claude session: %v", err))
 	}
 }

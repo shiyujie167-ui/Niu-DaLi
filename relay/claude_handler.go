@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/relay/channel/claude"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
@@ -18,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/model_setting"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -37,16 +39,8 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		return types.NewError(fmt.Errorf("failed to copy request to ClaudeRequest: %w", err), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 	}
 
-	// context_management is a beta-gated Messages field. Some compatible
-	// upstreams silently accept it without the declaring beta; reject it at
-	// the gateway so clients see the documented contract consistently and do
-	// not accidentally depend on an ungated extension.
-	if len(request.ContextManagement) > 0 && strings.TrimSpace(string(request.ContextManagement)) != "null" &&
-		!claudeBetaHeaderContains(c.GetHeader("anthropic-beta"), "context-management-2025-06-27") {
-		return types.WithClaudeError(types.ClaudeError{
-			Type:    "invalid_request_error",
-			Message: "context_management requires the anthropic-beta header context-management-2025-06-27",
-		}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	if message := ClaudeWireRejection(c, info, request); message != "" {
+		return types.WithClaudeError(types.ClaudeError{Type: "invalid_request_error", Message: message}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 	if info.ChannelMeta != nil && info.ChannelOtherSettings.ClaudeNativeNormalize {
 		if message := nativeNormalizedClaudeRejection(c, request); message != "" {
@@ -115,6 +109,13 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 		if newAPIError = requestplugin.PassThrough(c, info, storage); newAPIError != nil {
 			return newAPIError
+		}
+		if common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
+			for _, step := range info.RequestPluginSteps {
+				if step.Action == "unchecked" || step.Effects != 0 {
+					return types.NewErrorWithStatusCode(fmt.Errorf("Request policy incompatible with dedicated route"), types.ErrorCodeInvalidRequest, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+				}
+			}
 		}
 		requestBody = common.NewReplayableBodyReader(storage)
 	} else {
@@ -186,6 +187,9 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	var httpResp *http.Response
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
+		if common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
+			return types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusBadGateway)
+		}
 		return types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
 	}
 
@@ -194,6 +198,9 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		info.IsStream = info.IsStream || strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
 		if httpResp.StatusCode != http.StatusOK {
 			newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+			if common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
+				unwrapClaudeValidationError(newAPIError, httpResp.Header.Get("X-Amzn-Requestid"))
+			}
 			// reset status code 重置状态码
 			service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 			return newAPIError
@@ -216,6 +223,69 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 
 	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
 	return nil
+}
+
+// Strip only the known SDK envelope, and only when it names the same
+// request as the upstream header. Ordinary error redaction still applies.
+func unwrapClaudeValidationError(apiErr *types.NewAPIError, id string) {
+	if apiErr == nil || apiErr.StatusCode != http.StatusBadRequest || len(id) != 36 || uuid.Validate(id) != nil {
+		return
+	}
+	for _, op := range []string{"InvokeModel", "InvokeModelWithResponseStream"} {
+		prefix := "operation error Bedrock Runtime: " + op + ", https response error StatusCode: 400, RequestID: " + id + ", ValidationException: "
+		msg := strings.TrimPrefix(apiErr.Error(), op+": ")
+		if detail, ok := strings.CutPrefix(msg, prefix); ok && detail != "" {
+			apiErr.SetMessage(detail)
+			return
+		}
+	}
+}
+
+// ClaudeWireRejection is shared by Messages and strict token counting.
+// The raw-body path bypasses ConvertClaudeRequest, not its channel checks.
+func ClaudeWireRejection(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ClaudeRequest) string {
+	if len(request.ContextManagement) > 0 && strings.TrimSpace(string(request.ContextManagement)) != "null" {
+		if message := claudeContextBetaRejection(c, request.ContextManagement); message != "" {
+			return message
+		}
+	}
+	if common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
+		return claude.StrictCheckRejection(c, info)
+	}
+	return ""
+}
+
+// A compact-only edit list has its own beta. Never silently add a beta,
+// remove an edit, or extend this exception to unrelated mixed edits.
+func claudeContextBetaRejection(c *gin.Context, management []byte) string {
+	const general = "context-management-2025-06-27"
+	const compact = "compact-2026-01-12"
+	const missing = "context_management requires the anthropic-beta header " + general
+	if !common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
+		if claudeBetaHeaderContains(c.GetHeader("anthropic-beta"), general) {
+			return ""
+		}
+		return missing
+	}
+	flags := strings.Join(c.Request.Header.Values("anthropic-beta"), ",")
+	edits := gjson.GetBytes(management, "edits")
+	onlyCompact := edits.IsArray() && edits.Get("0").Exists()
+	if onlyCompact {
+		edits.ForEach(func(_, edit gjson.Result) bool {
+			onlyCompact = edit.Get("type").String() == "compact_20260112"
+			return onlyCompact
+		})
+	}
+	if onlyCompact && claudeBetaHeaderContains(flags, compact) {
+		return ""
+	}
+	if claudeBetaHeaderContains(flags, general) {
+		return ""
+	}
+	if onlyCompact {
+		return "context_management requires the anthropic-beta header " + compact
+	}
+	return missing
 }
 
 // claudeBetaHeaderContains checks a comma-separated anthropic-beta header.

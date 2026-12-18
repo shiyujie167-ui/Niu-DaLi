@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -302,6 +304,60 @@ type ChannelSelectError struct {
 	NoAvailableChannel bool
 }
 
+// StrictClaudeChannelID is the only permitted transport in this rollout.
+// A configured ID is an assertion, never authority to redirect a token.
+const StrictClaudeChannelID = 177
+
+// Collect pre-enrollment markers only for the selected token. A group name
+// on its own must not opt unrelated traffic into tracking.
+func claudeTrackingGroup(c *gin.Context) string {
+	group := strings.TrimSpace(os.Getenv("CLAUDE_STRICT_GROUP"))
+	if c == nil || group == "" || group == "auto" || group == "default" ||
+		common.GetContextKeyString(c, constant.ContextKeyTokenGroup) != group {
+		return ""
+	}
+	id := common.GetContextKeyInt(c, constant.ContextKeyTokenId)
+	if id <= 0 || strconv.Itoa(id) != os.Getenv("CLAUDE_STRICT_TOKEN_ID") {
+		return ""
+	}
+	return group
+}
+
+// ClaudeHistoryRoute identifies the last transport, not the billing channel.
+// The fingerprint never stores the supplier address or key in the cache.
+func ClaudeHistoryRoute(c *gin.Context) (scope, route string) {
+	group := claudeTrackingGroup(c)
+	if group == "" || group != common.GetContextKeyString(c, constant.ContextKeyUsingGroup) ||
+		common.GetContextKeyInt(c, constant.ContextKeyChannelId) != StrictClaudeChannelID ||
+		os.Getenv("CLAUDE_STRICT_CHANNEL_ID") != strconv.Itoa(StrictClaudeChannelID) {
+		return "", ""
+	}
+	token := common.GetContextKeyInt(c, constant.ContextKeyTokenId)
+	id := c.GetInt(computerToolsetUpstreamKey)
+	if id == 0 {
+		id = common.GetContextKeyInt(c, constant.ContextKeyChannelId)
+	}
+	base := strings.TrimSuffix(strings.TrimRight(common.GetContextKeyString(c, constant.ContextKeyChannelBaseUrl), "/"), "/v1")
+	key := common.GetContextKeyString(c, constant.ContextKeyChannelKey)
+	scope = common.GenerateHMAC(fmt.Sprintf("claude history v1\n%d\n%d\n%s", common.GetContextKeyInt(c, constant.ContextKeyUserId), token, group))
+	if id <= 0 || base == "" || key == "" {
+		return scope, ""
+	}
+	return scope, common.GenerateHMAC(fmt.Sprintf("claude transport v1\n%d\n%s\n%s", id, base, key))
+}
+
+// StrictClaudeGroup selects just one authenticated token in an explicit
+// group. Blank or malformed cohort settings never enroll an entire group.
+// The distributor also verifies the effective group before sending anything.
+func StrictClaudeGroup(c *gin.Context) string {
+	// During an explicitly requested warm-up, observe the old route without
+	// changing selection. Existing sessions may otherwise lack origin proof.
+	if os.Getenv("CLAUDE_STRICT_PREWARM") == "1" {
+		return ""
+	}
+	return claudeTrackingGroup(c)
+}
+
 // SelectChannelForRequest resolves the channel for one attempt with the rules
 // shared by the HTTP distributor and the Responses WebSocket relay: a pinned
 // channel wins, then session affinity (first attempt only), then a random
@@ -309,6 +365,11 @@ type ChannelSelectError struct {
 // filters. The group the channel was chosen from is returned for auto-group
 // callers. The caller still applies SetupContextForSelectedChannel.
 func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam) (*model.Channel, string, *ChannelSelectError) {
+	// The dedicated group is handled only by the Messages distributor. In
+	// particular the Responses WebSocket entry must not select a fallback.
+	if StrictClaudeGroup(c) != "" {
+		return nil, "", &ChannelSelectError{StatusCode: http.StatusBadRequest, Code: types.ErrorCodeInvalidRequest, Message: "This group requires the Claude Messages endpoint"}
+	}
 	constraints := GetChannelConstraints(c)
 	if pin, found, overridden := constraints.ResolvedPin(); found {
 		for _, lost := range overridden {

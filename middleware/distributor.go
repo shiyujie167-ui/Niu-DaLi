@@ -97,6 +97,10 @@ func Distribute() func(c *gin.Context) {
 				}
 			}
 		}
+		if group := service.StrictClaudeGroup(c); group != "" {
+			distributeStrictClaude(c, group, modelRequest.Model)
+			return
+		}
 		if pinned || shouldSelectChannel {
 			usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 			var selectErr *service.ChannelSelectError

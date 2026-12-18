@@ -411,6 +411,11 @@ func unmarshalNegativeMaxTokens(c *gin.Context, parseErr error) (*dto.ClaudeRequ
 }
 
 func GetAndValidateClaudeRequest(c *gin.Context) (*dto.ClaudeRequest, error) {
+	if common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
+		settings, _ := common.GetContextKeyType[dto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
+		settings.ClaudeRequiredFields = false // count_tokens has no output budget.
+		return getClaudeRequest(c, settings)
+	}
 	return getClaudeRequest(c, dto.ChannelOtherSettings{})
 }
 
@@ -435,6 +440,11 @@ func missingClaudeFieldRejection(c *gin.Context, request *dto.ClaudeRequest) str
 // error and request ID. One with claude_required_fields gets the official
 // rejection for what the relay otherwise fills in.
 func getClaudeRequest(c *gin.Context, settings dto.ChannelOtherSettings) (textRequest *dto.ClaudeRequest, err error) {
+	if common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
+		if err := checkStrictClaudeRequest(c, settings); err != nil {
+			return nil, err
+		}
+	}
 	upstreamRejects := settings.ClaudeUpstreamRejections
 	textRequest = &dto.ClaudeRequest{}
 	err = common.UnmarshalBodyReusableNoCopy(c, textRequest)

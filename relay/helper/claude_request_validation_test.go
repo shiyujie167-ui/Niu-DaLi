@@ -200,3 +200,50 @@ func TestClaudeRequiredFields(t *testing.T) {
 	_, err := GetAndValidateClaudeRequest(newContext(t, noMaxTokens, "", on))
 	require.NoError(t, err, "token counting")
 }
+
+func TestStrictClaudeWireValidation(t *testing.T) {
+	const valid = `{"model":"claude-opus-5","messages":[{"role":"user","content":"hi"}],"max_tokens":16}`
+	add := func(extra string) string { return strings.TrimSuffix(valid, "}") + "," + extra + "}" }
+	for _, tc := range []struct{ name, body, want string }{
+		{"valid", valid, ""},
+		{"no version", valid, "anthropic-version: header is required"},
+		{"no budget", strings.Replace(valid, `,"max_tokens":16`, "", 1), "max_tokens: Field required"},
+		{"zero", strings.Replace(valid, "16", "0", 1), "max_tokens: Input should be greater than or equal to 1"},
+		{"negative", strings.Replace(valid, "16", "-1", 1), "max_tokens: Input should be greater than or equal to 1"},
+		{"excessive", strings.Replace(valid, "16", "2147483647", 1), "max_tokens is invalid"},
+		{"unknown", add(`"bogus_field":true`), "bogus_field: Extra inputs are not permitted"},
+		{"object", strings.Replace(valid, `[{"role":"user","content":"hi"}]`, "{}", 1), "messages: Input should be a valid list"},
+		{"temperature", add(`"temperature":0.2`), "`temperature` is deprecated for this model."},
+		{"top_p", add(`"top_p":0.5`), "`top_p` is deprecated for this model."},
+		{"top_k", add(`"top_k":1`), "`top_k` is deprecated for this model."},
+		{"duplicate", add(`"model":"claude-opus-5"`), "Duplicate request field"},
+		{"residency", add(`"inference_geo":"us"`), "inference_geo: not enabled for this channel"},
+		{"tier", add(`"service_tier":"auto"`), "service_tier: not enabled for this channel"},
+		{"speed", add(`"speed":"fast"`), "speed: not enabled for this channel"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newClaudeValidationContext(t, tc.body)
+			defer common.CleanupBodyStorage(c)
+			if tc.name != "no version" {
+				c.Request.Header.Set("anthropic-version", "2023-06-01")
+			}
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, "claude-opus-5")
+			common.SetContextKey(c, constant.ContextKeyStrictClaude, true)
+			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{ClaudeRequiredFields: true, ClaudeUpstreamRejections: true})
+			_, err := GetAndValidateRequest(c, types.RelayFormatClaude)
+			if tc.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			var apiErr *types.NewAPIError
+			if tc.name == "excessive" {
+				require.EqualError(t, err, tc.want)
+				return
+			}
+			require.ErrorAs(t, err, &apiErr)
+			require.Equal(t, 400, apiErr.StatusCode)
+			require.Equal(t, types.ClaudeError{Type: "invalid_request_error", Message: tc.want}, apiErr.ToClaudeError())
+			require.True(t, common.GetContextKeyBool(c, constant.ContextKeyPublicRequestValidationError))
+		})
+	}
+}

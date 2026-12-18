@@ -1,19 +1,24 @@
 package claude
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/cachex"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -345,6 +350,158 @@ func TestClaudeRequiredFieldsKeepsZeroMaxTokens(t *testing.T) {
 			require.NoError(t, common.Unmarshal(body, &sent))
 			require.NotNil(t, sent.MaxTokens)
 			assert.Equal(t, on, *sent.MaxTokens == 0)
+		})
+	}
+}
+
+func TestStrictClaudeCanaryChecks(t *testing.T) {
+	const origin = "claude-opus-4-8"
+	const target = "claude-opus-5-5"
+	ctx := func(canary bool) *gin.Context {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		c.Request.Header.Set("X-Session-Id", common.GenerateHMAC(t.Name()))
+		common.SetContextKey(c, constant.ContextKeyStrictClaude, canary)
+		if canary {
+			common.SetContextKey(c, constant.ContextKeyTokenId, 901)
+		}
+		return c
+	}
+	trial, control := ctx(true), ctx(false)
+	req := &dto.ClaudeRequest{Model: target, System: "system A"}
+	info := &relaycommon.RelayInfo{UserId: 81, OriginModelName: target, Request: req, RelayFormat: types.RelayFormatClaude,
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 177, ChannelType: constant.ChannelTypeAnthropic, UpstreamModelName: target,
+			ChannelOtherSettings: dto.ChannelOtherSettings{ClaudeSystemBinding: true, ClaudeClientVersionCheck: true, ClaudeSignatureCheck: true}}}
+	trial.Request.Header.Set("User-Agent", "claude-cli/2.1.199")
+	assert.Contains(t, StrictCheckRejection(trial, info), "claude_client_version_unsupported")
+	trial.Request.Header.Set("User-Agent", "claude-cli/2.1.300")
+	bindSessionSystem(trial, info)
+	req.System = "system B"
+	assert.Contains(t, StrictCheckRejection(trial, info), "session_system_changed")
+	assert.Empty(t, StrictCheckRejection(control, info), "canary must not bind the control session")
+	req.System = "system A"
+	signed := strings.Repeat(common.GenerateHMAC(t.Name()), 12)
+	const text = "original"
+	recordThinking(control, origin, signed, text, nil, true)
+	block := map[string]any{"type": "thinking", "signature": signed, "thinking": text}
+	req.Messages = []dto.ClaudeMessage{{Role: "assistant", Content: []any{block}}}
+	assert.Contains(t, StrictCheckRejection(control, info), "the block was made by")
+	assert.Empty(t, StrictCheckRejection(trial, info), "provider judges the original cross-model replay")
+	block["thinking"] = "altered"
+	assert.Contains(t, StrictCheckRejection(trial, info), "thinking_signature_modified", "pre-canary records remain protected")
+	block["thinking"] = text
+	recordThinking(trial, target, signed, text, nil, true)
+	assert.Contains(t, StrictCheckRejection(control, info), "the block was made by", "control record must remain unchanged")
+	block["signature"] = signed[:len(signed)-1] + "!"
+	assert.Contains(t, StrictCheckRejection(trial, info), "thinking_signature_modified")
+}
+
+func TestStrictClaudeExactHistoryAndOrigin(t *testing.T) {
+	t.Setenv("CLAUDE_STRICT_CHANNEL_ID", "177")
+	t.Setenv("CLAUDE_STRICT_TOKEN_ID", "701")
+	t.Setenv("CLAUDE_STRICT_GROUP", "dedicated")
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+	common.SetContextKey(c, constant.ContextKeyTokenGroup, "dedicated")
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "dedicated")
+	common.SetContextKey(c, constant.ContextKeyTokenId, 701)
+	common.SetContextKey(c, constant.ContextKeyChannelId, 177)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://primary.invalid")
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "fixture")
+	common.SetContextKey(c, constant.ContextKeyStrictClaude, true)
+	salt := common.GetUUID()
+	const text = "fixture"
+	block := map[string]any{"type": "thinking", "thinking": text}
+	req := &dto.ClaudeRequest{Model: "claude-opus-5-5", Messages: []dto.ClaudeMessage{{Role: "assistant", Content: []any{block}}}}
+	info := &relaycommon.RelayInfo{Request: req, RelayFormat: types.RelayFormatClaude, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 177, UpstreamModelName: req.Model}}
+	for _, tc := range []struct{ name, a, b string }{
+		{"shared head", strings.Repeat("A", 192), ""},
+		{"shared tail", "", strings.Repeat("B", 192)},
+		{"shared both", strings.Repeat("C", 192), strings.Repeat("D", 192)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := tc.a + strings.Repeat(salt+"f", 12) + tc.b
+			second := tc.a + strings.Repeat(salt+"s", 12) + tc.b
+			recordThinking(c, "claude-opus-4-8", first, text, nil, true)
+			recordThinking(c, "claude-opus-4-8", second, text, nil, true)
+			block["signature"] = first
+			assert.Empty(t, StrictCheckRejection(c, info))
+			block["thinking"] = "altered"
+			assert.Contains(t, StrictCheckRejection(c, info), "thinking_signature_modified")
+			block["thinking"] = text
+			block["signature"] = second
+			assert.Empty(t, StrictCheckRejection(c, info))
+		})
+	}
+	t.Run("a partial match in the global pool is not proof", func(t *testing.T) {
+		prefix := strings.Repeat(salt, 8)
+		other, _ := gin.CreateTestContext(httptest.NewRecorder())
+		recordThinking(other, req.Model, prefix+strings.Repeat("R", 256), text, nil, true)
+		block["signature"] = prefix + strings.Repeat("S", 256)
+		assert.Empty(t, StrictCheckRejection(c, info))
+	})
+	common.SetContextKey(c, constant.ContextKeyStrictClaude, false)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://alternate.invalid")
+	signed := strings.Repeat(salt+"alternate", 13)
+	recordThinking(c, req.Model, signed, text, nil, false)
+	c.Request.Header.Set("X-Session-Id", salt)
+	rememberClaudeSession(c, info)
+	common.SetContextKey(c, constant.ContextKeyStrictClaude, true)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://primary.invalid")
+	block["signature"] = signed
+	c.Request.Header.Del("X-Session-Id")
+	assert.Equal(t, historyRouteMismatch, StrictCheckRejection(c, info), "signed history without a session header")
+	req.Messages[0].Content = "plain response"
+	c.Request.Header.Set("X-Session-Id", salt)
+	assert.Equal(t, historyRouteMismatch, StrictCheckRejection(c, info), "a session cannot switch even without a signature")
+	c.Request.Header.Set("X-Session-Id", salt+"-new")
+	req.Messages = []dto.ClaudeMessage{{Role: "user", Content: "hello"}}
+	assert.Empty(t, StrictCheckRejection(c, info))
+}
+
+func TestClaudeHistoryConcurrentOrigins(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shared=%t", shared), func(t *testing.T) {
+			oldEnabled, oldClient, oldCache := common.RedisEnabled, common.RDB, claudeHistoryRecords
+			t.Cleanup(func() { common.RedisEnabled, common.RDB, claudeHistoryRecords = oldEnabled, oldClient, oldCache })
+			common.RedisEnabled = shared
+			if shared {
+				server := miniredis.RunT(t)
+				client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+				t.Cleanup(func() { _ = client.Close() })
+				common.RDB = client
+			}
+			claudeHistoryRecords = sync.OnceValue(func() *cachex.HybridCache[issuedThinking] {
+				return newClaudeCache("test_history:v1", cachex.JSONCodec[issuedThinking]{}, issuedThinkingTTL)
+			})
+			key := common.GenerateHMAC(t.Name())
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			cache := claudeHistoryRecords()
+			rememberRoute(c, key, issuedThinking{Origin: "first"})
+			rememberRoute(c, key, issuedThinking{Origin: "first"})
+			record, ok, err := cache.Get(key)
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.Equal(t, "first", record.Origin)
+			mixedKey := key + "2"
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			for _, origin := range []string{"first", "other"} {
+				wg.Go(func() {
+					<-start
+					rememberRoute(c, mixedKey, issuedThinking{Origin: origin})
+				})
+			}
+			close(start)
+			wg.Wait()
+			rememberRoute(c, mixedKey, issuedThinking{Origin: "first"})
+			record, ok, err = cache.Get(mixedKey)
+			require.NoError(t, err)
+			require.True(t, ok)
+			assert.Equal(t, "mixed", record.Origin)
+			if shared {
+				assert.Positive(t, common.RDB.PTTL(context.Background(), cache.FullKey(mixedKey)).Val())
+			}
 		})
 	}
 }
