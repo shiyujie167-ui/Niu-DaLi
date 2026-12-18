@@ -308,16 +308,33 @@ type ChannelSelectError struct {
 // A configured ID is an assertion, never authority to redirect a token.
 const StrictClaudeChannelID = 177
 
-// Collect pre-enrollment markers only for the selected token. A group name
-// on its own must not opt unrelated traffic into tracking.
+// Use only the identity and group resolved by TokenAuth. An explicit
+// token group overrides the account's group; auto-pool selection does not
+// enroll a request. The distributor rejects conflicting effective groups.
 func claudeTrackingGroup(c *gin.Context) string {
 	group := strings.TrimSpace(os.Getenv("CLAUDE_STRICT_GROUP"))
-	if c == nil || group == "" || group == "auto" || group == "default" ||
-		common.GetContextKeyString(c, constant.ContextKeyTokenGroup) != group {
+	if c == nil || group == "" || group == "auto" || group == "default" {
 		return ""
 	}
-	id := common.GetContextKeyInt(c, constant.ContextKeyTokenId)
-	if id <= 0 || strconv.Itoa(id) != os.Getenv("CLAUDE_STRICT_TOKEN_ID") {
+	token := common.GetContextKeyInt(c, constant.ContextKeyTokenId)
+	if token <= 0 {
+		return ""
+	}
+	requestGroup := common.GetContextKeyString(c, constant.ContextKeyTokenGroup)
+	if configured, ok := os.LookupEnv("CLAUDE_STRICT_USER_ID"); ok {
+		// Never fall back to a stale canary if the account setting is invalid.
+		user := common.GetContextKeyInt(c, constant.ContextKeyUserId)
+		if user <= 0 || strconv.Itoa(user) != configured {
+			return ""
+		}
+		if requestGroup == "" {
+			requestGroup = common.GetContextKeyString(c, constant.ContextKeyUserGroup)
+		}
+	} else if strconv.Itoa(token) != os.Getenv("CLAUDE_STRICT_TOKEN_ID") {
+		// Retain the old opt-in only for installations without the new selector.
+		return ""
+	}
+	if requestGroup != group {
 		return ""
 	}
 	return group
@@ -325,6 +342,8 @@ func claudeTrackingGroup(c *gin.Context) string {
 
 // ClaudeHistoryRoute identifies the last transport, not the billing channel.
 // The fingerprint never stores the supplier address or key in the cache.
+// Route selection can cover an account, but history remains isolated by
+// token: one client must not bind another client's conversation.
 func ClaudeHistoryRoute(c *gin.Context) (scope, route string) {
 	group := claudeTrackingGroup(c)
 	if group == "" || group != common.GetContextKeyString(c, constant.ContextKeyUsingGroup) ||
@@ -346,9 +365,8 @@ func ClaudeHistoryRoute(c *gin.Context) (scope, route string) {
 	return scope, common.GenerateHMAC(fmt.Sprintf("claude transport v1\n%d\n%s\n%s", id, base, key))
 }
 
-// StrictClaudeGroup selects just one authenticated token in an explicit
-// group. Blank or malformed cohort settings never enroll an entire group.
-// The distributor also verifies the effective group before sending anything.
+// StrictClaudeGroup requires an account or legacy canary selector. A group
+// name alone never activates strict routing.
 func StrictClaudeGroup(c *gin.Context) string {
 	// During an explicitly requested warm-up, observe the old route without
 	// changing selection. Existing sessions may otherwise lack origin proof.
