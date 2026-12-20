@@ -17,14 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link, createFileRoute, redirect } from '@tanstack/react-router'
-import { Loader2, MessageCircleWarning } from 'lucide-react'
+import { ExternalLink, Loader2, MessageCircleWarning } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { useActiveChatKey } from '@/features/chat/hooks/use-active-chat-key'
-import { useChatPresets } from '@/features/chat/hooks/use-chat-presets'
+import { useServerChatPresets } from '@/features/chat/hooks/use-chat-presets'
 import {
   chatLinkRequiresApiKey,
   resolveChatUrl,
@@ -39,10 +39,34 @@ export const Route = createFileRoute('/_authenticated/chat/$chatId')({
   component: ChatRouteComponent,
 })
 
+// Pin both sides of template substitution to a separate, static HTTPS origin.
+function chatOrigin(value: string): string {
+  try {
+    const url = new URL(value)
+    if (
+      url.protocol !== 'https:' ||
+      url.origin === window.location.origin ||
+      url.username ||
+      url.password ||
+      url.hostname.includes('{') ||
+      url.hostname.includes('}')
+    ) {
+      return ''
+    }
+    return url.origin
+  } catch {
+    return ''
+  }
+}
+
 function ChatRouteComponent() {
   const { t } = useTranslation()
   const { chatId } = Route.useParams()
-  const { chatPresets, serverAddress } = useChatPresets()
+  const {
+    chatPresets,
+    serverAddress,
+    isPending: loadingPresets,
+  } = useServerChatPresets()
   const preset = useMemo(() => {
     const index = Number(chatId)
     if (!Number.isInteger(index)) return undefined
@@ -51,27 +75,39 @@ function ChatRouteComponent() {
 
   const isWebLink = preset?.type === 'web'
 
-  const requiresActiveKey = useMemo(() => {
-    if (!preset || !isWebLink) return false
-    return chatLinkRequiresApiKey(preset.url ?? '')
-  }, [isWebLink, preset])
+  const origin = isWebLink ? chatOrigin(preset.url) : ''
+  const requiresActiveKey = Boolean(
+    preset && origin && chatLinkRequiresApiKey(preset.url)
+  )
 
   const {
     data: activeKey,
     isPending,
     isError,
     error,
-  } = useActiveChatKey(Boolean(preset && requiresActiveKey))
+  } = useActiveChatKey(requiresActiveKey)
 
   const iframeSrc = useMemo(() => {
-    if (!preset || !isWebLink) return ''
+    if (!preset || !origin) return ''
     if (requiresActiveKey && !activeKey) return ''
-    return resolveChatUrl({
+    const resolved = resolveChatUrl({
       template: preset.url,
       apiKey: requiresActiveKey ? activeKey : undefined,
       serverAddress,
     })
-  }, [activeKey, isWebLink, preset, requiresActiveKey, serverAddress])
+    return chatOrigin(resolved) === origin ? resolved : ''
+  }, [activeKey, origin, preset, requiresActiveKey, serverAddress])
+
+  if (loadingPresets || (requiresActiveKey && isPending)) {
+    return (
+      <div className='flex h-full flex-col items-center justify-center gap-4'>
+        <Loader2 className='text-muted-foreground h-8 w-8 animate-spin' />
+        <p className='text-muted-foreground text-sm'>
+          {t('Preparing your chat link…')}
+        </p>
+      </div>
+    )
+  }
 
   if (!preset) {
     return (
@@ -112,17 +148,6 @@ function ChatRouteComponent() {
     )
   }
 
-  if (requiresActiveKey && isPending) {
-    return (
-      <div className='flex h-full flex-col items-center justify-center gap-4'>
-        <Loader2 className='text-muted-foreground h-8 w-8 animate-spin' />
-        <p className='text-muted-foreground text-sm'>
-          {t('Preparing your chat link…')}
-        </p>
-      </div>
-    )
-  }
-
   if (requiresActiveKey && (isError || !activeKey || !iframeSrc)) {
     const message =
       error instanceof Error
@@ -153,13 +178,34 @@ function ChatRouteComponent() {
     )
   }
 
+  // The sandbox has an opaque origin. Sessions, storage and media access
+  // require a separate top-level page. Open only the origin so neither an
+  // injected key nor static preset parameters enter the new tab's history.
   return (
-    <iframe
-      src={iframeSrc}
-      key={iframeSrc}
-      className='h-full w-full border-0'
-      allow='camera; microphone'
-      title={`Chat preset: ${preset.name}`}
-    />
+    <div className='flex h-full min-h-0 flex-col'>
+      <div className='flex items-center justify-end gap-2 p-2'>
+        <span className='text-muted-foreground truncate text-xs'>{origin}</span>
+        <Button
+          type='button'
+          variant='outline'
+          size='sm'
+          onClick={() =>
+            window.open(`${origin}/`, '_blank', 'noopener,noreferrer')
+          }
+        >
+          <ExternalLink aria-hidden='true' />
+          {t('Open in new tab')}
+        </Button>
+      </div>
+      <iframe
+        src={iframeSrc}
+        key={preset.id}
+        className='min-h-0 w-full flex-1 border-0'
+        sandbox='allow-scripts allow-forms allow-popups'
+        referrerPolicy='no-referrer'
+        allow='camera; microphone'
+        title={`Chat preset: ${preset.name}`}
+      />
+    </div>
   )
 }
