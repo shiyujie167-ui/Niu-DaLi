@@ -1036,7 +1036,9 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
       formData.claude_refusal_stop_details === true
     settingsObj.claude_safety_refusal = formData.claude_safety_refusal === true
     settingsObj.claude_safety_refusal_keywords =
-      formData.claude_safety_refusal_keywords?.trim() ? formData.claude_safety_refusal_keywords : ''
+      formData.claude_safety_refusal_keywords?.trim()
+        ? formData.claude_safety_refusal_keywords
+        : ''
     settingsObj.claude_json_keep_alive =
       formData.claude_json_keep_alive === true
     settingsObj.claude_cache_session = formData.claude_cache_session === true

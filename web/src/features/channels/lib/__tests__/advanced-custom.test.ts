@@ -119,9 +119,9 @@ describe('advanced custom Responses to Anthropic Messages converter', () => {
         (option) => option.value
       )
     ).toContain(converter)
-    expect(isAdvancedCustomIncomingPathAllowed('/v1/responses', converter)).toBe(
-      true
-    )
+    expect(
+      isAdvancedCustomIncomingPathAllowed('/v1/responses', converter)
+    ).toBe(true)
     for (const path of ['/v1/messages', '/v1/chat/completions']) {
       expect(isAdvancedCustomIncomingPathAllowed(path, converter)).toBe(false)
     }
