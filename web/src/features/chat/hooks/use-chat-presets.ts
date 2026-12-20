@@ -16,10 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
 
 import type { SystemStatus } from '@/features/auth/types'
 import { useStatus } from '@/hooks/use-status'
+import { statusQueryOptions } from '@/lib/status-query'
 
 import {
   type ChatPreset,
@@ -61,7 +63,7 @@ function extractChats(status: SystemStatus | null): RawChatConfig {
   const raw =
     status?.Chats ?? status?.chats ?? status?.data?.Chats ?? status?.data?.chats
 
-  return (raw as RawChatConfig) ?? getStoredStatusChats()
+  return raw as RawChatConfig
 }
 
 export function useChatPresets(): {
@@ -73,12 +75,30 @@ export function useChatPresets(): {
   const serverAddress = useMemo(() => extractServerAddress(status), [status])
 
   const chatPresets = useMemo(() => {
-    const raw = extractChats(status)
+    const raw = extractChats(status) ?? getStoredStatusChats()
     return parseChatConfig(raw)
   }, [status])
 
   return {
     chatPresets,
     serverAddress,
+  }
+}
+
+// A locally persisted placeholder may populate menus, but must never select
+// the destination for an automatically embedded URL containing a key.
+export function useServerChatPresets() {
+  const query = useQuery(statusQueryOptions)
+  const status: SystemStatus | null = query.isError
+    ? null
+    : (query.data ?? null)
+  const chatPresets = useMemo(
+    () => parseChatConfig(extractChats(status)),
+    [status]
+  )
+  return {
+    chatPresets,
+    serverAddress: extractServerAddress(status),
+    isPending: query.isPending,
   }
 }
