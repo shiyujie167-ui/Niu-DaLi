@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"math/bits"
 	"net/http"
 	"net/http/httptest"
@@ -881,6 +882,58 @@ func TestRunSurvivesPanics(t *testing.T) {
 	for _, id := range []string{"iq", "injection", "sig_fresh", "betas"} {
 		assert.Equal(t, StatusUnknown, r.checks[id].Status, id)
 	}
+}
+
+type waitingReply struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (w waitingReply) Read(buf []byte) (int, error) {
+	close(w.started)
+	<-w.release
+	return copy(buf, "abcdefgh"), nil
+}
+
+func TestReplyReaderSharesOneBudgetAcrossInFlightReads(t *testing.T) {
+	var budget atomic.Int64
+	budget.Store(5)
+	body := waitingReply{started: make(chan struct{}), release: make(chan struct{})}
+	first := replyReader{body: body, unread: &budget}
+	second := replyReader{body: strings.NewReader("abcdefgh"), unread: &budget}
+	done := make(chan int, 1)
+	go func() {
+		n, _ := first.Read(make([]byte, 3))
+		done <- n
+	}()
+	<-body.started
+	n, err := second.Read(make([]byte, 8))
+	close(body.release)
+	total := n + <-done
+	require.NoError(t, err)
+	assert.Equal(t, 5, total)
+	assert.Equal(t, int64(0), budget.Load())
+	n, err = second.Read(make([]byte, 1))
+	assert.Zero(t, n)
+	assert.Error(t, err)
+}
+
+func TestReplyReaderReturnsUnusedReservation(t *testing.T) {
+	var budget atomic.Int64
+	budget.Store(5)
+	short := replyReader{body: strings.NewReader("xy"), unread: &budget}
+	n, err := short.Read(make([]byte, 8))
+	require.NoError(t, err)
+	require.Equal(t, 2, n)
+	require.Equal(t, int64(3), budget.Load())
+	_, err = short.Read(make([]byte, 8))
+	require.ErrorIs(t, err, io.EOF)
+	require.Equal(t, int64(3), budget.Load())
+	last := replyReader{body: strings.NewReader("abcd"), unread: &budget}
+	n, err = last.Read(make([]byte, 8))
+	require.NoError(t, err)
+	assert.Equal(t, 3, n)
+	assert.Zero(t, budget.Load())
 }
 
 func TestRunReadsNoMoreThanItsLimit(t *testing.T) {
