@@ -24,6 +24,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/testfixture"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -880,6 +881,7 @@ func TestProductionPluginNativeQueryTraversesInnerRouter(t *testing.T) {
 	previousDB := model.DB
 	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	require.NoError(t, testfixture.USDGuard(database))
 	require.NoError(t, database.AutoMigrate(&model.Task{}))
 	model.DB = database
 	t.Cleanup(func() { model.DB = previousDB })
@@ -903,7 +905,7 @@ func TestProductionPluginNativeQueryTraversesInnerRouter(t *testing.T) {
 		group jsplugin.RouteGroup,
 	) []gin.HandlerFunc {
 		production := productionPluginRouteHandlers(generation, group)
-		return []gin.HandlerFunc{
+		return append([]gin.HandlerFunc{
 			production[0],
 			func(c *gin.Context) {
 				common.SetContextKey(c, constant.ContextKeyUserId, 91)
@@ -911,12 +913,7 @@ func TestProductionPluginNativeQueryTraversesInnerRouter(t *testing.T) {
 				common.SetContextKey(c, constant.ContextKeyTokenGroup, "default")
 				c.Next()
 			},
-			production[3],
-			production[4],
-			production[5],
-			production[6],
-			production[7],
-		}
+		}, production[3:]...)
 	}
 	outer, registry := newPluginRouterTest(t, []*jsplugin.LoadedPlugin{kling}, authenticatedProductionHandlers)
 	outer.NoRoute((&pluginRouteDispatcher{registry: registry}).dispatch)

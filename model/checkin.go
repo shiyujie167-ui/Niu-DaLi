@@ -52,6 +52,9 @@ func HasCheckedInToday(userId int) (bool, error) {
 // MySQL 和 PostgreSQL 使用事务保证原子性
 // SQLite 不支持嵌套事务，使用顺序操作 + 手动回滚
 func UserCheckin(userId int) (*Checkin, error) {
+	if err := CheckLegacyWallet(DB, userId); err != nil {
+		return nil, err
+	}
 	setting := operation_setting.GetCheckinSetting()
 	if !setting.Enabled {
 		return nil, common.NewMessage("Check-in feature is not enabled")
@@ -100,8 +103,8 @@ func userCheckinWithTransaction(checkin *Checkin, userId int, quotaAwarded int) 
 		}
 
 		// 步骤2: 在事务中增加用户额度
-		if err := tx.Model(&User{}).Where("id = ?", userId).
-			Update("quota", gorm.Expr("quota + ?", quotaAwarded)).Error; err != nil {
+		result := legacyQuotaRow(tx, userId).Update("quota", gorm.Expr("quota + ?", quotaAwarded))
+		if result.Error != nil || result.RowsAffected != 1 {
 			return common.NewMessage("Check-in failed: quota update error")
 		}
 

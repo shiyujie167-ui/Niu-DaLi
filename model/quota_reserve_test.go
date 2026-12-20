@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/testfixture"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -258,4 +259,42 @@ func TestTokenCacheInitPreservesLiveQuotaAndFenceBlocksStaleSnapshot(t *testing.
 	cached, err = cacheGetTokenByKey(token.Key)
 	require.NoError(t, err)
 	assert.Equal(t, 100, cached.RemainQuota)
+}
+
+func TestUSDGuardRefusesUnmigratedStartup(t *testing.T) {
+	originalDB, originalPath, originalMaster := DB, common.SQLitePath, common.IsMasterNode
+	originalMainType, originalLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	t.Cleanup(func() {
+		DB, common.SQLitePath, common.IsMasterNode = originalDB, originalPath, originalMaster
+		common.SetDatabaseTypes(originalMainType, originalLogType)
+		initCol()
+	})
+	t.Setenv("SQL_DSN", "local")
+	t.Setenv("LOG_SQL_DSN", "")
+	common.SQLitePath, common.IsMasterNode = t.TempDir()+"/unmigrated.db", false
+
+	require.ErrorIs(t, InitDB(), ErrWalletGuardUnavailable)
+	conn, err := DB.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, conn.Close()) })
+	assert.False(t, DB.Migrator().HasTable("usd_accounts"))
+	assert.False(t, DB.Migrator().HasTable("usd_entries"))
+
+	require.NoError(t, DB.Exec("CREATE TABLE usd_accounts (user_id BIGINT PRIMARY KEY)").Error)
+	require.ErrorIs(t, CheckUSDGuardReady(), ErrWalletGuardUnavailable)
+	require.ErrorIs(t, CheckLegacyWallet(DB, 7), ErrWalletGuardUnavailable)
+	require.NoError(t, testfixture.USDGuard(DB))
+	require.NoError(t, CheckUSDGuardReady())
+	require.NoError(t, CheckLegacyWallet(DB, 7))
+}
+
+func TestUSDAccountWithoutEntriesCannotReserveLegacyQuota(t *testing.T) {
+	truncateTables(t)
+	user := createReserveTestUser(t, 100)
+	require.NoError(t, DB.Exec("INSERT INTO usd_accounts (user_id) VALUES (?)", user.Id).Error)
+	t.Cleanup(func() { require.NoError(t, DB.Exec("DELETE FROM usd_accounts WHERE user_id = ?", user.Id).Error) })
+	ok, err := TryReserveUserQuota(user.Id, 10)
+	require.ErrorIs(t, err, ErrUSDWalletPaused)
+	assert.False(t, ok)
+	assert.Equal(t, 100, getUserQuotaFromDB(t, user.Id))
 }

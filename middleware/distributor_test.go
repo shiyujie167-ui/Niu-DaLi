@@ -400,6 +400,7 @@ func TestDistributeModelAvailability(t *testing.T) {
 						path := common.GetStringIfEmpty(tc.path, "/v1/chat/completions")
 						router := gin.New()
 						router.POST(path, func(c *gin.Context) {
+							common.SetContextKey(c, constant.ContextKeyUserId, 7)
 							common.SetContextKey(c, constant.ContextKeyUsingGroup, tc.group)
 							common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
 							if tc.tokenGroups != nil {
@@ -468,6 +469,7 @@ func TestDistributeHidesTaskPluginDetailsButLogsDiagnostics(t *testing.T) {
 
 				router := gin.New()
 				router.POST("/v1/responses", RequestId(), func(c *gin.Context) {
+					common.SetContextKey(c, constant.ContextKeyUserId, 7)
 					common.SetContextKey(c, constant.ContextKeyUsingGroup, group)
 					c.Set("resolved_task_model", "task-model")
 					c.Set("expected_task_plugin_key", keys[0])
@@ -729,6 +731,7 @@ func TestStrictClaudeDistribution(t *testing.T) {
 				t.Setenv("CLAUDE_STRICT_CHANNEL_ID", fmt.Sprint(tc.id))
 				router := gin.New()
 				router.POST(tc.path, func(c *gin.Context) {
+					common.SetContextKey(c, constant.ContextKeyUserId, 7)
 					common.SetContextKey(c, constant.ContextKeyUsingGroup, tc.group)
 					common.SetContextKey(c, constant.ContextKeyTokenGroup, tc.group)
 					common.SetContextKey(c, constant.ContextKeyTokenId, 901)
@@ -836,6 +839,7 @@ func TestStrictClaudeTokenCanary(t *testing.T) {
 				t.Setenv("CLAUDE_STRICT_TOKEN_ID", tc.configured)
 				router := gin.New()
 				router.POST("/v1/messages", func(c *gin.Context) {
+					common.SetContextKey(c, constant.ContextKeyUserId, 7)
 					common.SetContextKey(c, constant.ContextKeyUsingGroup, "dedicated")
 					common.SetContextKey(c, constant.ContextKeyTokenGroup, tc.tokenGroup)
 					common.SetContextKey(c, constant.ContextKeyTokenId, tc.token)

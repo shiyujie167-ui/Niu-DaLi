@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/testfixture"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
 	"github.com/QuantumNous/new-api/service"
@@ -377,6 +378,7 @@ func TestTelegramOAuthConfigurationAndLegacyEndpoints(t *testing.T) {
 	var stored model.Option
 	require.NoError(t, model.DB.Where(&model.Option{Key: "telegram.client_id"}).First(&stored).Error)
 	assert.Equal(t, "12345", stored.Value)
+	require.NoError(t, testfixture.USDGuard(model.DB))
 	status := securityEnrollmentRequest("GET", "/api/status", "", "", fixture.identity, GetStatus)
 	assert.Contains(t, status.Body.String(), `"telegram_oauth_configured":true`)
 	assert.NotContains(t, status.Body.String(), "telegram-client-secret")

@@ -801,6 +801,9 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 		if err := lockForUpdate(tx).Where("id = ?", userId).First(&user).Error; err != nil {
 			return err
 		}
+		if err := CheckLegacyWallet(tx, userId); err != nil {
+			return err
+		}
 		if requiredQuota > 0 && user.Quota < requiredQuota {
 			return common.NewMessage("Insufficient balance")
 		}
@@ -1314,6 +1317,9 @@ func maybeResetUserSubscriptionWithPlanTx(tx *gorm.DB, sub *UserSubscription, pl
 
 // PreConsumeUserSubscription pre-consumes from any active subscription total quota.
 func PreConsumeUserSubscription(requestId string, userId int, modelName string, quotaType int, amount int64) (*SubscriptionPreConsumeResult, error) {
+	if err := CheckLegacyWallet(DB, userId); err != nil {
+		return nil, err
+	}
 	if userId <= 0 {
 		return nil, errors.New("invalid userId")
 	}

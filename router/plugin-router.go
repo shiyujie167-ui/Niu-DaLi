@@ -148,7 +148,7 @@ func productionPluginRouteHandlers(generation *jsplugin.RoutingGeneration, group
 	return []gin.HandlerFunc{
 		pinRoute,
 		middleware.NativeRouteCredential(keys...),
-		middleware.TokenAuth(),
+		middleware.TokenAuth(), middleware.RequireLegacyWallet,
 		middleware.SystemPerformanceCheck(),
 		middleware.ModelRequestRateLimit(),
 		middleware.PrepareTaskPluginRoute(),

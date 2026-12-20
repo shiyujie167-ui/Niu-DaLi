@@ -603,6 +603,9 @@ func (user *User) TransferAffQuotaToQuota(quota int) error {
 		return err
 	}
 
+	if err := CheckLegacyWallet(tx, user.Id); err != nil {
+		return err
+	}
 	// 再次检查用户的AffQuota是否足够
 	if user.AffQuota < quota {
 		return common.NewMessage("Invitation quota is insufficient!")
@@ -1354,6 +1357,9 @@ func GetUserSetting(id int, fromDB bool) (settingMap dto.UserSetting, err error)
 }
 
 func IncreaseUserQuota(id int, quota int, db bool) (err error) {
+	if err := CheckLegacyWallet(DB, id); err != nil {
+		return err
+	}
 	if quota < 0 {
 		return errors.New("quota cannot be negative")
 	}
@@ -1381,8 +1387,8 @@ func IncreaseUserQuota(id int, quota int, db bool) (err error) {
 }
 
 func increaseUserQuota(id int, quota int) (err error) {
-	result := DB.Model(&User{}).
-		Where("id = ? AND quota <= ?", id, common.MaxWalletQuota-quota).
+	result := legacyQuotaRow(DB, id).
+		Where("quota <= ?", common.MaxWalletQuota-quota).
 		Update("quota", gorm.Expr("quota + ?", quota))
 	if result.Error != nil {
 		return result.Error
@@ -1401,6 +1407,9 @@ func increaseUserQuota(id int, quota int) (err error) {
 }
 
 func DecreaseUserQuota(id int, quota int, db bool) (err error) {
+	if err := CheckLegacyWallet(DB, id); err != nil {
+		return err
+	}
 	if quota < 0 {
 		return errors.New("quota cannot be negative")
 	}
@@ -1418,7 +1427,7 @@ func DecreaseUserQuota(id int, quota int, db bool) (err error) {
 }
 
 func decreaseUserQuota(id int, quota int) (err error) {
-	err = DB.Model(&User{}).Where("id = ?", id).Update("quota", gorm.Expr("quota - ?", quota)).Error
+	err = legacyQuotaRow(DB, id).Update("quota", gorm.Expr("quota - ?", quota)).Error
 	if err != nil {
 		return err
 	}
@@ -1490,7 +1499,7 @@ func updateUserQuotaUsedQuotaAndRequestCount(id int, quota int, usedQuota int, r
 		return
 	}
 
-	err := DB.Model(&User{}).Where("id = ?", id).Updates(
+	err := legacyQuotaRow(DB, id).Updates(
 		map[string]any{
 			"quota":         gorm.Expr("quota + ?", quota),
 			"used_quota":    gorm.Expr("used_quota + ?", usedQuota),

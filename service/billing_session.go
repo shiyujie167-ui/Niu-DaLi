@@ -50,6 +50,12 @@ func (s *BillingSession) Settle(actualQuota int) error {
 	if s.settled {
 		return nil
 	}
+	if s.relayInfo == nil {
+		return model.ErrWalletGuardUnavailable
+	}
+	if err := model.CheckLegacyWallet(model.DB, s.relayInfo.UserId); err != nil {
+		return err
+	}
 	delta := actualQuota - s.preConsumedQuota
 	if delta == 0 {
 		s.settled = true
@@ -167,11 +173,15 @@ func (s *BillingSession) ReserveBeforeSubmit(targetQuota int) error {
 func (s *BillingSession) reserve(targetQuota int, requireAvailableQuota bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	if s.relayInfo != nil {
-		_, imageRequest := s.relayInfo.Request.(*dto.ImageRequest)
-		requireAvailableQuota = requireAvailableQuota || imageRequest || s.relayInfo.ImageRequestCount > 0
+	if s.relayInfo == nil {
+		return model.ErrWalletGuardUnavailable
 	}
+	if err := model.CheckLegacyWallet(model.DB, s.relayInfo.UserId); err != nil {
+		return err
+	}
+
+	_, imageRequest := s.relayInfo.Request.(*dto.ImageRequest)
+	requireAvailableQuota = requireAvailableQuota || imageRequest || s.relayInfo.ImageRequestCount > 0
 	if s.settled || s.refunded || s.trusted && !requireAvailableQuota || targetQuota <= s.preConsumedQuota {
 		return nil
 	}
@@ -391,6 +401,9 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 		return nil, types.NewError(fmt.Errorf("relayInfo is nil"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 	}
 
+	if err := model.CheckLegacyWallet(model.DB, relayInfo.UserId); err != nil {
+		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeModelPriceError, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+	}
 	pref := common.NormalizeBillingPreference(relayInfo.UserSetting.BillingPreference)
 
 	// 钱包路径需要先检查用户额度

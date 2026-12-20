@@ -447,6 +447,12 @@ func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQu
 }
 
 func postConsumeQuotaWithResult(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool) (result postConsumeQuotaResult, err error) {
+	if relayInfo == nil {
+		return result, model.ErrWalletGuardUnavailable
+	}
+	if err = model.CheckLegacyWallet(model.DB, relayInfo.UserId); err != nil {
+		return result, err
+	}
 
 	// 1) Consume from wallet quota OR subscription item
 	if relayInfo != nil && relayInfo.BillingSource == BillingSourceSubscription {

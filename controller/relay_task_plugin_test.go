@@ -545,6 +545,10 @@ func openTaskDialectDatabase(t *testing.T, models ...any) (*gorm.DB, common.Data
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	require.NoError(t, db.AutoMigrate(models...))
+	// The guard reads literal names. Keep them private to this single
+	// connection instead of writing unprefixed tables in the shared database.
+	require.NoError(t, db.Exec("CREATE TEMPORARY TABLE usd_accounts (user_id BIGINT PRIMARY KEY)").Error)
+	require.NoError(t, db.Exec("CREATE TEMPORARY TABLE usd_entries (user_id BIGINT NOT NULL)").Error)
 	t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(models...)) })
 	var version string
 	if dialect == common.DatabaseTypeSQLite {

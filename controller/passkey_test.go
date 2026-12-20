@@ -49,6 +49,7 @@ type passkeyDomainBegin struct {
 }
 
 func TestGetStatusDoesNotExposePasskeyOrigins(t *testing.T) {
+	setupStatusTestDB(t)
 	settings := system_setting.GetPasskeySettings()
 	originalSettings := *settings
 	originalOptionMap := common.OptionMap

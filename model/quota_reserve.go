@@ -8,6 +8,52 @@ import (
 	"gorm.io/gorm"
 )
 
+// This rollback build only reads enrollment. An empty rate map, zero balance,
+// disabled token or a missing catalog must never select the legacy wallet.
+// The joined lookup also fails closed if either migrated table is missing;
+// both user_id columns are indexed. Never consult or populate Redis here.
+var ErrUSDWalletPaused = errors.New("USD billing is paused")
+var ErrWalletGuardUnavailable = errors.New("billing account check unavailable")
+
+func CheckLegacyWallet(db *gorm.DB, userID int) error {
+	if db == nil || userID <= 0 {
+		return ErrWalletGuardUnavailable
+	}
+	var row struct{ UserID int }
+	result := db.Table("usd_accounts AS a").Select("a.user_id").
+		Joins("LEFT JOIN usd_entries AS e ON e.user_id = a.user_id").
+		Where("a.user_id = ?", userID).Limit(1).Find(&row)
+	if result.Error != nil {
+		return ErrWalletGuardUnavailable
+	}
+	if result.RowsAffected != 0 {
+		return ErrUSDWalletPaused
+	}
+	return nil
+}
+
+// Probe real reads instead of HasTable: lack of SELECT permission must also
+// prevent startup and readiness.
+func CheckUSDGuardReady() error {
+	if DB == nil {
+		return ErrWalletGuardUnavailable
+	}
+	var rows []struct{ UserID int }
+	for _, table := range []string{"usd_accounts", "usd_entries"} {
+		if err := DB.Table(table).Select("user_id").Limit(1).Find(&rows).Error; err != nil {
+			return ErrWalletGuardUnavailable
+		}
+	}
+	return nil
+}
+
+// Recheck enrollment inside the UPDATE, including delayed batch writes.
+// Never enable new enrollment on another node while draining legacy traffic.
+func legacyQuotaRow(db *gorm.DB, userID int) *gorm.DB {
+	enrolled := db.Table("usd_accounts").Select("1").Where("user_id = ?", userID)
+	return db.Model(&User{}).Where("id = ?", userID).Where("NOT EXISTS (?)", enrolled)
+}
+
 type cacheQuotaResult int
 
 const (
@@ -109,7 +155,7 @@ func persistUserQuotaDelta(id int, delta int) error {
 		addNewRecord(BatchUpdateTypeUserQuota, id, delta)
 		return nil
 	}
-	result := DB.Model(&User{}).Where("id = ?", id).Update("quota", gorm.Expr("quota + ?", delta))
+	result := legacyQuotaRow(DB, id).Update("quota", gorm.Expr("quota + ?", delta))
 	if result.Error != nil {
 		return result.Error
 	}
@@ -141,8 +187,8 @@ func persistTokenQuotaDelta(id int, delta int) error {
 }
 
 func reserveUserQuotaDB(id int, quota int) (bool, error) {
-	result := DB.Model(&User{}).
-		Where("id = ? AND quota >= ?", id, quota).
+	result := legacyQuotaRow(DB, id).
+		Where("quota >= ?", quota).
 		Update("quota", gorm.Expr("quota - ?", quota))
 	return result.RowsAffected == 1, result.Error
 }
@@ -162,6 +208,9 @@ func reserveTokenQuotaDB(id int, quota int) (bool, error) {
 // 缓存命中时以缓存余额为准（避免批量模式下过期的数据库余额放大并发超扣）；
 // Redis 异常或水合失败时降级为数据库条件更新，保证服务可用。
 func TryReserveUserQuota(id int, quota int) (bool, error) {
+	if err := CheckLegacyWallet(DB, id); err != nil {
+		return false, err
+	}
 	if quota < 0 {
 		return false, errors.New("quota cannot be negative")
 	}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/testfixture"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -208,6 +209,7 @@ func TestPerformanceAggregationAndFlush(t *testing.T) {
 				common.SetDatabaseTypes(oldType, oldLogType)
 				hotBuckets.Clear()
 			})
+			testfixture.OpenUSDGuard(t, common.SQLitePath, dsn)
 			require.NoError(t, model.InitDB())
 			db := model.DB
 			sqlDB, err := db.DB()
