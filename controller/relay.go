@@ -838,6 +838,12 @@ func executeTaskSubmissionWith(
 	relayInfo *relaycommon.RelayInfo,
 	submit taskSubmitAttempt,
 ) (*taskSubmissionOutcome, *taskdto.TaskError) {
+	// A URL check cannot distinguish an ordinary /v1/responses relay from
+	// a task plugin on that same endpoint. Stop before task reservations or
+	// retries until polling and refunds can use the USD journal.
+	if err := service.PrepareUSDProfile(c, relayInfo); err != nil || relayInfo.USD != nil || relayInfo.BillingSource == service.BillingSourceUSD {
+		return nil, service.TaskErrorWrapperLocal(errors.New(i18n.T(c, i18n.MsgRelayRequestRejected)), "task_billing_unavailable", http.StatusForbidden)
+	}
 	policy := service.RequestPolicy(c)
 	diagnostics := newTaskPluginSubmitDiagnostics(c)
 	diagnostics.start(relayInfo)

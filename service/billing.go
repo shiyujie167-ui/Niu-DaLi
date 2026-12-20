@@ -15,6 +15,7 @@ import (
 const (
 	BillingSourceWallet       = "wallet"
 	BillingSourceSubscription = "subscription"
+	BillingSourceUSD          = "usd"
 )
 
 // PreConsumeBilling 根据用户计费偏好创建 BillingSession 并执行预扣费。
@@ -39,6 +40,9 @@ func PreConsumeBilling(c *gin.Context, preConsumedQuota int, relayInfo *relaycom
 		)
 	}
 	if relayInfo != nil && relayInfo.Billing != nil {
+		if relayInfo.USD != nil && relayInfo.BillingSource != BillingSourceUSD {
+			return types.NewErrorWithStatusCode(errors.New("unexpected funding source for USD billing"), types.ErrorCodeModelPriceError, http.StatusConflict, types.ErrOptionWithSkipRetry())
+		}
 		if err := relayInfo.Billing.ReserveBeforeSubmit(preConsumedQuota); err != nil {
 			var apiErr *types.NewAPIError
 			if errors.As(err, &apiErr) {
@@ -63,6 +67,21 @@ func PreConsumeBilling(c *gin.Context, preConsumedQuota int, relayInfo *relaycom
 // SettleBilling 执行计费结算。如果 RelayInfo 上有 BillingSession 则通过 session 结算，
 // 否则回退到旧的 PostConsumeQuota 路径（兼容按次计费等场景）。
 func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuota int) error {
+	// USD has its own journal and denomination. Never send legacy balance
+	// reminders or fall through to the ordinary wallet on a missing session.
+	if relayInfo.USD != nil || relayInfo.BillingSource == BillingSourceUSD {
+		if relayInfo.Billing == nil {
+			if actualQuota == 0 && relayInfo.FinalPreConsumedQuota == 0 {
+				return nil
+			}
+			return errors.New("missing USD billing session")
+		}
+		if relayInfo.BillingSource != BillingSourceUSD {
+			return errors.New("unexpected funding source for USD billing")
+		}
+		return relayInfo.Billing.Settle(actualQuota)
+	}
+
 	if relayInfo.Billing != nil {
 		preConsumed := relayInfo.Billing.GetPreConsumedQuota()
 		delta := actualQuota - preConsumed

@@ -56,6 +56,7 @@ import {
   getSuccessRateTextClass,
 } from '@/features/performance-metrics/lib/format'
 import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
+import { UsdPricingNotice } from '@/features/usd-billing/components/UsdPricingNotice'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
@@ -1649,6 +1650,7 @@ export function ModelDetailsDrawer(props: ModelDetailsDrawerProps) {
           <SheetDescription>{t('Model details')}</SheetDescription>
         </SheetHeader>
         <div className='flex-1 overflow-y-auto px-4 pt-11 pb-5 sm:px-6 sm:pt-12 sm:pb-6'>
+          <UsdPricingNotice />
           <ModelDetailsContent {...contentProps} />
         </div>
       </SheetContent>
@@ -1741,6 +1743,7 @@ export function ModelDetails() {
           {t('Back')}
         </Button>
 
+        <UsdPricingNotice />
         <ModelDetailsContent
           model={model}
           groupRatio={groupRatio || {}}

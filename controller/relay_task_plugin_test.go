@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -174,6 +175,83 @@ func TestPresentTaskSubmissionUsesHostOpenAIVideoCreateReceipt(t *testing.T) {
 
 	assert.JSONEq(t, `{"id":"task_public","object":"video","model":"video-model","status":"queued","progress":0,"created_at":456}`, recorder.Body.String())
 	assert.NotContains(t, recorder.Body.String(), "task_id")
+}
+
+// /v1/responses is also an ordinary synchronous relay. A task plugin may
+// claim that same path after the URL check, even for a non-background client.
+func TestUSDTaskSubmissionRejectsSharedResponsesAndNativeRoutes(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	t.Setenv("TEST_TASK_DB_DIALECT", string(common.DatabaseTypeSQLite))
+	t.Cleanup(service.PreserveUSDBilling())
+	db, _ := openTaskDialectDatabase(t, &model.USDAccount{}, &model.USDEntry{}, &model.Task{})
+	previous := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = previous })
+	c, _ := newPluginProtocolTestContext(false, false)
+	user := common.GetContextKeyInt(c, constant.ContextKeyUserId)
+	account := model.USDAccount{UserID: user, Balance: 5000, Rates: map[string]int{"default": 2500}, Version: 1}
+	require.NoError(t, db.Create(&account).Error)
+	path := filepath.Join(t.TempDir(), "prices.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"status":"approved","currency":"USD","version":"test","models":{"video-model":"tier(\"base\", p * 1 + c * 2)"}}`), 0600))
+	require.NoError(t, service.InitUSDBilling(path))
+	account.PriceVersion, _ = service.USDCatalogInfo()
+	require.NoError(t, db.Model(&account).Update("price_version", account.PriceVersion).Error)
+	t.Cleanup(func() {
+		require.NoError(t, db.Delete(&account).Error)
+		require.NoError(t, service.InitUSDBilling(""))
+	})
+
+	pinned := compilePluginProtocolTestEndpoint(t, "usd-video", "export const protocols = {};")
+	attempts := 0
+	submit := func(*gin.Context, *relaycommon.RelayInfo) (*relay.TaskSubmitResult, *dto.TaskError) {
+		attempts++
+		return nil, service.TaskErrorWrapperLocal(errors.New("fixture reached submit"), "invalid_request", http.StatusBadRequest)
+	}
+	deps := pluginProtocolTestDeps()
+	deps.submit = func(c *gin.Context, info *relaycommon.RelayInfo) (*taskSubmissionOutcome, *dto.TaskError) {
+		info.LockedChannel = taskSubmissionRelayInfo(nil).LockedChannel
+		return executeTaskSubmissionWith(c, info, submit)
+	}
+	for _, mode := range []string{"sync", "stream", "background"} {
+		c, w := newPluginProtocolTestContext(mode == "stream", mode == "stream")
+		require.NoError(t, service.CheckUSDRoute(c, user))
+		c.Set(pluginruntime.ContextKeyPinnedEndpoint, pinned)
+		setProtocolRequestBackground(c, mode == "background")
+		serveTaskPluginProtocol(c, pinned, deps)
+		assert.Equal(t, http.StatusForbidden, w.Code, mode)
+		assert.Contains(t, w.Body.String(), "permission_denied")
+	}
+	assert.Zero(t, attempts)
+	// The same task and plugin still reach submission on a legacy account.
+	common.SetContextKey(c, constant.ContextKeyUserId, user+1)
+	c.Set(pluginruntime.ContextKeyPinnedEndpoint, pinned)
+	serveTaskPluginProtocol(c, pinned, deps)
+	assert.Equal(t, http.StatusBadRequest, c.Writer.Status())
+	assert.Equal(t, 1, attempts)
+
+	// Exercise the native path without the distributor, and after restart
+	// without the catalog. Neither case can switch the account to quota.
+	for _, tc := range []struct{ route, catalog string }{{"/v1/videos", path}, {"/plugin/submit", ""}} {
+		require.NoError(t, service.InitUSDBilling(tc.catalog))
+		c := taskSubmissionTestContext()
+		c.Request.URL.Path = tc.route
+		info := taskSubmissionRelayInfo(nil)
+		info.UserId = user
+		outcome, taskErr := executeTaskSubmissionWith(c, info, submit)
+		require.Nil(t, outcome)
+		require.NotNil(t, taskErr)
+		assert.Equal(t, http.StatusForbidden, taskErr.StatusCode)
+		assert.True(t, taskErr.LocalError)
+	}
+	assert.Equal(t, 1, attempts)
+	after, err := model.GetUSDAccount(user)
+	require.NoError(t, err)
+	assert.Equal(t, &account, after)
+	for _, table := range []any{&model.Task{}, &model.USDEntry{}} {
+		var count int64
+		require.NoError(t, db.Model(table).Count(&count).Error)
+		assert.Zero(t, count)
+	}
 }
 
 func TestExecuteTaskSubmissionRefundsWhenInsertFails(t *testing.T) {

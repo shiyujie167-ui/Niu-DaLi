@@ -19,10 +19,15 @@ For commercial licensing, please contact support@quantumnous.com
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
+import { LoadingState } from '@/components/loading-state'
+import { Button } from '@/components/ui/button'
+import { useWalletOwner } from '@/features/usd-billing/api'
+import { UsdAccountPanel } from '@/features/usd-billing/components/UsdAccountPanel'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
-import { getSelf } from '@/lib/api'
+import { formatQuotaWithCurrency } from '@/lib/currency'
 
 import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
 import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
@@ -61,8 +66,66 @@ interface WalletProps {
 
 export function Wallet(props: WalletProps) {
   const { t } = useTranslation()
-  const [user, setUser] = useState<UserWalletData | null>(null)
-  const [userLoading, setUserLoading] = useState(true)
+  const owner = useWalletOwner(true)
+  const { status, loading: statusLoading } = useStatus()
+  const [history, setHistory] = useState(false)
+  const usdSite =
+    status?.usd_billing_enabled === true ||
+    status?.usd_billing_readonly === true
+  if (statusLoading || (usdSite && !owner.data)) {
+    if (owner.isError) {
+      return <ErrorState onRetry={() => void owner.refetch()} />
+    }
+    return <LoadingState />
+  }
+  if (!usdSite || owner.data?.usd_billing !== true) {
+    return (
+      <OriginalWallet
+        {...props}
+        user={owner.data ?? null}
+        userLoading={owner.isFetching}
+        fetchUser={owner.refetch}
+      />
+    )
+  }
+  return (
+    <SectionPageLayout>
+      <SectionPageLayout.Title>{t('USD wallet')}</SectionPageLayout.Title>
+      <SectionPageLayout.Content>
+        <div className='mx-auto w-full max-w-5xl space-y-5'>
+          <UsdAccountPanel key={owner.data.id} id={owner.data.id} />
+          <div className='text-muted-foreground space-y-2 border-t pt-4 text-sm'>
+            <p>
+              {t(
+                'The original wallet stays separate. Funds will not be converted.'
+              )}
+            </p>
+            <div className='flex flex-wrap items-center gap-3'>
+              <span>
+                {t('Original wallet')}:{' '}
+                {formatQuotaWithCurrency(owner.data.quota)}
+              </span>
+              <Button variant='outline' onClick={() => setHistory(true)}>
+                {t('Billing History')}
+              </Button>
+            </div>
+            {history && <BillingHistoryDialog open onOpenChange={setHistory} />}
+          </div>
+        </div>
+      </SectionPageLayout.Content>
+    </SectionPageLayout>
+  )
+}
+
+interface OriginalWalletProps extends WalletProps {
+  user: UserWalletData | null
+  userLoading: boolean
+  fetchUser: () => Promise<unknown>
+}
+
+function OriginalWallet(props: OriginalWalletProps) {
+  const { t } = useTranslation()
+  const { user, userLoading, fetchUser } = props
   const [topupAmount, setTopupAmount] = useState(0)
   const [selectedPreset, setSelectedPreset] = useState<number | null>(null)
   const [selectedPaymentMethod, setSelectedPaymentMethod] =
@@ -108,26 +171,6 @@ export function Wallet(props: WalletProps) {
   const { processing: waffoProcessing, processWaffoPayment } = useWaffoPayment()
   const { processing: pancakeProcessing, processWaffoPancakePayment } =
     useWaffoPancakePayment()
-
-  // Fetch and refresh user data
-  const fetchUser = useCallback(async () => {
-    try {
-      setUserLoading(true)
-      const response = await getSelf()
-      if (response.success && response.data) {
-        setUser(response.data as UserWalletData)
-      }
-    } catch (error) {
-      // eslint-disable-next-line no-console
-      console.error('Failed to fetch user data:', error)
-    } finally {
-      setUserLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    fetchUser()
-  }, [fetchUser])
 
   useEffect(() => {
     if (props.initialShowHistory) {
@@ -335,7 +378,9 @@ export function Wallet(props: WalletProps) {
                 topupInfo={topupInfo}
                 onAvailabilityChange={handleSubscriptionAvailabilityChange}
                 userQuota={user?.quota}
-                onPurchaseSuccess={fetchUser}
+                onPurchaseSuccess={async () => {
+                  await fetchUser()
+                }}
               />
             </div>
 

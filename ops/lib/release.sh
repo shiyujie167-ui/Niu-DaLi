@@ -247,13 +247,13 @@ recreate_app() {
   local ref="$1"
   log "重建 app 服务：compose up -d --no-deps $APP_SERVICE"
   # 备用实例不在生产 compose 文件里，会被当成孤儿容器提示；这里是预期的。
-  APP_IMAGE="$ref" COMPOSE_IGNORE_ORPHANS=true compose up -d --no-deps "$APP_SERVICE"
+  APP_IMAGE="$ref" COMPOSE_IGNORE_ORPHANS=true compose up -d --no-deps --no-build --pull never --force-recreate "$APP_SERVICE"
   if [ "$SKIP_HEALTH" -eq 1 ]; then
     warn "已跳过健康检查（--skip-health）。请人工确认服务正常。"
   else
     wait_app_ready || die "重建后的 app 没有通过健康检查。"
   fi
-  # 通过健康检查后才写 .env：它始终是最近一个跑通的版本，发布失败时就是回滚目标。
+  # 通过健康检查后才写 .env：它是最近一个跑通的版本，不代表一定可以安全回滚。
   rewrite_app_image "$ref"
 }
 
@@ -276,7 +276,7 @@ replace_app() {
   else
     remove_spare "$DRAIN_SECONDS"
     log "启动备用实例：$ref"
-    if ! compose_spare "$ref" up -d --no-deps "$SPARE_SERVICE" || ! wait_healthy "$SPARE_CONTAINER"; then
+    if ! compose_spare "$ref" up -d --no-deps --no-build --pull never "$SPARE_SERVICE" || ! wait_healthy "$SPARE_CONTAINER"; then
       docker logs --tail 20 "$SPARE_CONTAINER" >&2 || true
       remove_spare 10
       die "新镜像没能在备用实例上跑起来，已放弃发布；app 没有动过。"
@@ -309,50 +309,98 @@ explain_failure() {
     docker ps -a --filter "name=^${APP_CONTAINER}\$" --filter "name=^${SPARE_CONTAINER}\$" --format '  {{.Names}}  {{.Image}}  {{.Status}}'
     echo "接着走完：重新执行刚才的命令。"
     if [ "$target" = "$APP_SERVICE" ] && [ "$(docker inspect --format '{{.Config.Image}}' "$APP_CONTAINER")" = "$PREV_REF" ]; then
-      echo "app 仍是原来的版本，不需要回滚。"
+      echo "app 镜像引用未变；请核对实际接流版本及 USD 钱包保护。"
     else
-      echo "回到换版本之前（先核对数据库 schema 兼容性；着急时加 --drain 0，不等进行中的请求）："
-      echo "  /srv/new-api/ops/rollback.sh ${PREV_REF:-<旧版本>}"
+      echo "需回滚时，先核对授权、备份及数据库兼容性，只选支持 USD 钱包保护的回退镜像："
+      echo "  /srv/new-api/ops/rollback.sh <兼容版本完整SHA> --image-digest <核准摘要>"
     fi
     echo "备份标识：$BACKUP_ID"
     echo "------------------------------------------------------------------------"
   } >&2
 }
 
-# release_image <sha> <image-ref> <期望 digest，可为空> <台账文件名> —— 换到指定镜像（在发布锁内执行）。
-release_image() {
-  local sha="$1" ref="$2" expect_digest="$3" ledger="$4"
+# 一份镜像可能有多个仓库或 manifest 摘要。只认团队仓库；有歧义必须显式指定。
+release_digest() {
+  local ref="$1" expected="$2" refs candidate digest=""
+  refs="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref")" \
+    || die "无法读取本地镜像 digest；请先核实 CI 镜像并用 pull-image.sh 拉取。"
+  while IFS= read -r candidate; do
+    [[ "$candidate" == "$GHCR_PREFIX@"* ]] || continue
+    candidate="${candidate#*@}"
+    [[ "$candidate" =~ ^sha256:[0-9a-f]{64}$ ]] || continue
+    [ -z "$expected" ] || [ "$expected" = "$candidate" ] || continue
+    [ -z "$digest" ] || [ "$digest" = "$candidate" ] || die "多个镜像 digest；请用 --image-digest 指定 CI 摘要。"
+    digest="$candidate"
+  done <<< "$refs"
+  [ -n "$digest" ] || die "团队镜像 digest 缺失或不匹配；请核对目标与 CI 摘要。"
+  printf '%s\n' "$digest"
+}
 
-  # 取锁之后、备份之前完成全部环境与目标校验（含 compose project/服务/容器，
-  # 以便在「选错 project 会另起并行容器」时大声失败，绝不允许改完 .env 才发现）。
+# 仅检查目标服务；不可把其他服务引用 APP_IMAGE 误认成 app 正在使用它。
+# Compose 配置可能含敏感信息，仅经管道读取，不打印或保存。
+check_service_image() {
+  python3 -I -c '
+import json, sys
+service = json.load(sys.stdin)["services"][sys.argv[1]]
+if service.get("image") != sys.argv[2] or service.get("platform", "linux/amd64") != "linux/amd64":
+    sys.exit(1)
+' "$1" "$2"
+}
+
+# release_image <image-ref> <期望 digest，可为空> <台账文件名> —— 在发布锁内执行。
+release_image() {
+  local ref="$1" expect_digest="$2" ledger="$3" requested_sha="" digest pinned metadata sha
+  if [[ "$ref" == "$GHCR_PREFIX:sha-"* ]]; then
+    requested_sha="${ref#*:sha-}"
+    [[ "$requested_sha" =~ ^[0-9a-f]{7,40}$ ]] || die "无效的团队镜像 SHA。"
+  elif [[ "$ref" == "$GHCR_PREFIX@"* ]]; then
+    digest="${ref#*@}"
+    [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die "无效的镜像 digest。"
+    [ -z "$expect_digest" ] || [ "$expect_digest" = "$digest" ] || die "镜像 digest 不匹配。"
+    expect_digest="$digest"
+  else
+    die "仅可使用团队仓库 $GHCR_PREFIX 的 SHA 或 digest 镜像。"
+  fi
+  [[ -z "$expect_digest" || "$expect_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die "无效的 --image-digest。"
+
+  require_cmd python3
+  # 在发布锁的子进程内统一多平台镜像选择；显式 platform 另由 check_service_image 校验。
+  export DOCKER_DEFAULT_PLATFORM=linux/amd64
   ensure_env_ready
   [ "$STOP_FIRST" -eq 1 ] || ensure_spare_ready "$ref"
   PREV_REF="$(read_current_app_image)"
-  log "当前 APP_IMAGE（回滚锚点）：${PREV_REF:-<空>}"
+  log "当前 APP_IMAGE（不代表可安全回滚）：${PREV_REF:-<空>}"
+  if [ "$CHECK_ONLY" -eq 0 ]; then
+    run_backup
+    log "拉取镜像（linux/amd64）：$ref"
+    docker pull --platform linux/amd64 "$ref"
+  fi
+
+  # 从此只用不可变摘要，防止校验后 tag 改指旧版。校验镜像本身，不信任容器附加标签。
+  digest="$(release_digest "$ref" "$expect_digest")"
+  pinned="$GHCR_PREFIX@$digest"
+  metadata="$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{json (index .Config.Labels "io.niudali.usd-wallet-guard")}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$pinned")" \
+    || die "无法验证 USD 钱包保护能力，已中止。"
+  [[ "$metadata" == 'linux/amd64 "1" '* ]] || die "目标镜像没有通过 linux/amd64 USD 钱包保护校验，禁止直接回退旧版。"
+  sha="${metadata#linux/amd64 \"1\" }"
+  [[ "$sha" =~ ^[0-9a-f]{40}$ && "$sha" == "$requested_sha"* ]] || die "镜像 OCI revision 缺失或与请求的 SHA 不匹配。"
+  APP_IMAGE="$pinned" compose config --format json | check_service_image "$APP_SERVICE" "$pinned" \
+    || die "$APP_SERVICE 未使用校验过的 linux/amd64 镜像。"
+  if [ "$STOP_FIRST" -eq 0 ]; then
+    compose_spare "$pinned" --profile spare config --format json | check_service_image "$SPARE_SERVICE" "$pinned" \
+      || die "$SPARE_SERVICE 未使用校验过的 linux/amd64 镜像。"
+  fi
+  ok "USD 钱包保护校验通过：$pinned revision=$sha"
   if [ "$CHECK_ONLY" -eq 1 ]; then
-    ok "前提检查通过（--check），没有改动任何东西。"
+    ok "--check 仅检查环境与本地镜像；未拉取、备份、验证运行健康或切换版本。"
     return
   fi
 
-  run_backup
-
-  log "拉取镜像（linux/amd64）：$ref"
-  docker pull --platform linux/amd64 "$ref"
-  local digest
-  digest="$(image_digest "$ref")"
-  if [ -n "$expect_digest" ] && [ "$digest" != "$expect_digest" ]; then
-    die "镜像 digest 不匹配！
-  期望：$expect_digest
-  实际：$digest
-修复：确认 GHCR 上的 tag 与期望 digest 一致后重试；不要带着不一致的 digest 继续发布。"
-  fi
-  log "digest：${digest:-<未获取到>}"
-
   trap explain_failure EXIT
   if [ "$STOP_FIRST" -eq 1 ]; then
-    replace_app_stop_first "$ref"
+    replace_app_stop_first "$pinned"
   else
-    replace_app "$ref"
+    replace_app "$pinned"
   fi
   trap - EXIT
 

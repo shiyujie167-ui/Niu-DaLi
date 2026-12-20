@@ -36,6 +36,7 @@ import { OverviewDashboard } from '../overview-dashboard'
 const storageKey = 'dashboard_overview_setup_guide_expanded'
 let client: QueryClient
 let keyLookupError: Error | null
+let usdEnabled: boolean
 
 beforeEach(() => {
   window.localStorage.clear()
@@ -52,6 +53,7 @@ beforeEach(() => {
     defaultOptions: { queries: { retry: false } },
   })
   keyLookupError = null
+  usdEnabled = false
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     switch (url) {
       case '/api/token/?p=1&size=10':
@@ -68,11 +70,19 @@ beforeEach(() => {
         return {
           data: {
             data: {
+              usd_billing_enabled: usdEnabled,
               api_info_enabled: false,
               announcements_enabled: false,
               faq_enabled: false,
               uptime_kuma_enabled: false,
             },
+          },
+        }
+      case '/api/user/self':
+        return {
+          data: {
+            success: true,
+            data: { id: 1, usd_billing: usdEnabled, usd_balance: '15.123456' },
           },
         }
       case '/api/user/models':
@@ -107,6 +117,18 @@ async function renderOverview() {
 }
 
 describe('overview setup guide', () => {
+  it('links an enrolled user to the USD ledger instead of showing the old quota or prices', async () => {
+    usdEnabled = true
+    await renderOverview()
+    await screen.findByText('15.123456 USD')
+    expect(screen.getByText('USD ledger').closest('a')).toHaveAttribute(
+      'href',
+      '/wallet'
+    )
+    expect(screen.queryByText('Credit remaining')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Pricing' })).toBeNull()
+  })
+
   it('shows usage first and only a header entry when setup is complete', async () => {
     await renderOverview()
 
@@ -115,6 +137,11 @@ describe('overview setup guide', () => {
     expect(
       screen.getAllByRole('heading').map((heading) => heading.textContent)
     ).toEqual(['Overview', 'Usage at a glance'])
+    expect(api.get).not.toHaveBeenCalledWith(
+      '/api/user/self',
+      expect.anything()
+    )
+    expect(screen.queryByText('USD ledger')).toBeNull()
     expect(screen.queryByText('Setup guide complete')).not.toBeInTheDocument()
     expect(screen.queryByText('Setup progress: 3/3')).not.toBeInTheDocument()
     for (const name of ['API Keys', 'Channels', 'Usage Logs', 'Pricing']) {

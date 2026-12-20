@@ -1003,6 +1003,28 @@ func TestRefundTaskQuota_NoToken(t *testing.T) {
 	assert.Zero(t, getTaskQuota(t, task.ID))
 }
 
+func TestUSDTaskDoesNotPostLegacyAdjustments(t *testing.T) {
+	truncate(t)
+	const user, token, channel, reserved = 79, 79, 79, 1000
+	seedUser(t, user, 9000)
+	seedToken(t, token, user, "local-fixture", 7000)
+	seedChannel(t, channel)
+	task := makeTask(user, channel, reserved, token, BillingSourceUSD, 0)
+	require.NoError(t, model.DB.Create(task).Error)
+	var restored model.Task
+	require.NoError(t, model.DB.First(&restored, task.ID).Error)
+	require.Equal(t, BillingSourceUSD, restored.PrivateData.BillingSource)
+
+	RecalculateTaskQuota(t.Context(), &restored, 2000, common.NewMessage("task completion"))
+	assert.Equal(t, reserved, restored.Quota)
+	assert.False(t, RefundTaskQuota(t.Context(), &restored, "task failure"))
+	assert.Equal(t, reserved, getTaskQuota(t, task.ID))
+	assert.Equal(t, 9000, getUserQuota(t, user))
+	assert.Equal(t, 7000, getTokenRemainQuota(t, token))
+	assert.Zero(t, getChannelUsedQuota(t, channel))
+	assert.Zero(t, countLogs(t))
+}
+
 func TestRefundTaskQuota_FundingFailureKeepsAccountingAndPendingMarker(t *testing.T) {
 	truncate(t)
 	ctx := context.Background()

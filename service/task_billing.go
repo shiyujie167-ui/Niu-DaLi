@@ -118,6 +118,11 @@ func taskIsSubscription(task *model.Task) bool {
 
 // taskAdjustFunding 调整任务的资金来源（钱包或订阅），delta > 0 表示扣费，delta < 0 表示退还。
 func taskAdjustFunding(task *model.Task, delta int) error {
+	// Never reinterpret a restored USD task as a legacy wallet charge or
+	// refund. Older tasks still belong to their original funding source.
+	if task.PrivateData.BillingSource == BillingSourceUSD {
+		return fmt.Errorf("legacy task adjustment cannot process USD billing")
+	}
 	if taskIsSubscription(task) {
 		return model.PostConsumeUserSubscriptionDelta(task.PrivateData.SubscriptionId, int64(delta))
 	}

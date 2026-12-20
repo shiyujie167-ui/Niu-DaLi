@@ -41,6 +41,13 @@ const (
 // defaults and model-prefix overrides) into the destination. The source is
 // constants, not a mutable package map or operator configuration.
 func seedHardcodedToolPrices(prices map[string]float64) {
+	seedUSDToolPrices(prices)
+	seedCNYToolPrices(prices)
+}
+
+// Keep the currency boundary at the source: only USD-native prices are
+// eligible on the separate dollar ledger, regardless of retail overrides.
+func seedUSDToolPrices(prices map[string]float64) {
 	prices["web_search"] = defaultWebSearchToolPrice
 	prices["web_search_preview"] = defaultWebSearchPreviewToolPrice
 	prices["file_search"] = defaultFileSearchToolPrice
@@ -73,14 +80,6 @@ func seedHardcodedToolPrices(prices map[string]float64) {
 	// (https://www.microsoft.com/en-us/bing/apis), and xAI web search $5 per
 	// 1K calls, x_search $5 per 1K posts and $10 per 1K profiles
 	// (https://docs.x.ai/developers/pricing).
-	prices["search_std"] = 10
-	prices["search_pro"] = 30
-	prices["search_pro_sogou"] = 50
-	prices["search_pro_quark"] = 50
-	prices["search_strategy_turbo"] = 3
-	prices["search_strategy_max"] = 4
-	prices["search_strategy_agent"] = 4
-	prices["search_strategy_agent_max"] = 4
 	prices["bing_web_search"] = 14
 	prices["web_search:grok*"] = 5
 	prices["x_search_posts"] = 5
@@ -93,6 +92,17 @@ func seedHardcodedToolPrices(prices map[string]float64) {
 	// deepseek-search and deepseek-fetch model prices instead.
 	prices["deepseek_search"] = 0.75
 	prices["deepseek_fetch"] = 0.75
+}
+
+func seedCNYToolPrices(prices map[string]float64) {
+	prices["search_std"] = 10
+	prices["search_pro"] = 30
+	prices["search_pro_sogou"] = 50
+	prices["search_pro_quark"] = 50
+	prices["search_strategy_turbo"] = 3
+	prices["search_strategy_max"] = 4
+	prices["search_strategy_agent"] = 4
+	prices["search_strategy_agent_max"] = 4
 }
 
 // ToolPriceSetting is managed by config.GlobalConfig.Register.
@@ -218,6 +228,20 @@ func RebuildToolPriceIndex() {
 		merged[k] = v
 	}
 
+	currentIndex.Store(newToolPriceIndex(merged))
+}
+
+var officialToolPrices = func() *toolPriceIndex {
+	prices := make(map[string]float64)
+	seedUSDToolPrices(prices)
+	return newToolPriceIndex(prices)
+}()
+
+func GetOfficialToolPriceForModel(toolName, modelName string) float64 {
+	return officialToolPrices.lookup(toolName, modelName)
+}
+
+func newToolPriceIndex(merged map[string]float64) *toolPriceIndex {
 	idx := &toolPriceIndex{
 		defaults: make(map[string]float64),
 		prefixes: make(map[string][]prefixEntry),
@@ -246,7 +270,7 @@ func RebuildToolPriceIndex() {
 		idx.prefixes[tool] = entries
 	}
 
-	currentIndex.Store(idx)
+	return idx
 }
 
 // GetToolPriceForModel returns the price ($/1K calls) for a tool given a model name.
@@ -261,6 +285,10 @@ func GetToolPriceForModel(toolName, modelName string) float64 {
 		}
 	}
 
+	return idx.lookup(toolName, modelName)
+}
+
+func (idx *toolPriceIndex) lookup(toolName, modelName string) float64 {
 	if entries, ok := idx.prefixes[toolName]; ok && modelName != "" {
 		for _, e := range entries {
 			if strings.HasPrefix(modelName, e.prefix) {

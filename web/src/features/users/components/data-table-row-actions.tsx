@@ -30,6 +30,7 @@ import {
   ShieldAlert,
   Link2,
   CreditCard,
+  Wallet,
 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -37,6 +38,7 @@ import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTableRowActionMenu } from '@/components/data-table/core/row-action-menu'
+import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenuItem,
@@ -50,6 +52,8 @@ import {
 } from '@/components/ui/tooltip'
 import type { AdminUserManageAction } from '@/features/auth/secure-verification'
 import { UserSubscriptionsDialog } from '@/features/subscriptions/components/dialogs/user-subscriptions-dialog'
+import { UsdAccountPanel } from '@/features/usd-billing/components/UsdAccountPanel'
+import { useStatus } from '@/hooks/use-status'
 import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { useAuthStore } from '@/stores/auth-store'
@@ -94,6 +98,8 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   )
   const [resetPasskeyOpen, setResetPasskeyOpen] = useState(false)
   const [resetTwoFAOpen, setResetTwoFAOpen] = useState(false)
+  const { status } = useStatus()
+  const [usdOpen, setUsdOpen] = useState(false)
   const [bindingDialogOpen, setBindingDialogOpen] = useState(false)
   const [subscriptionsDialogOpen, setSubscriptionsDialogOpen] = useState(false)
 
@@ -197,6 +203,12 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const isRoot = user.role === USER_ROLE.ROOT
   const isViewer = user.role === USER_ROLE.VIEWER
   const isCommonUser = user.role === USER_ROLE.USER
+
+  const canManageUsd =
+    operatorIsRoot &&
+    status?.usd_billing_enabled === true &&
+    isCommonUser &&
+    user.status === USER_STATUS.ENABLED
 
   if (isUserDeleted(user)) {
     return null
@@ -303,6 +315,15 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           </DropdownMenuShortcut>
         </DropdownMenuItem>
 
+        {canManageUsd && (
+          <DropdownMenuItem onClick={() => setUsdOpen(true)}>
+            {t('USD billing')}
+            <DropdownMenuShortcut>
+              <Wallet size={16} />
+            </DropdownMenuShortcut>
+          </DropdownMenuItem>
+        )}
+
         <DropdownMenuSeparator />
 
         <DropdownMenuItem
@@ -368,6 +389,22 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         confirmText={t('Reset 2FA')}
         handleConfirm={handleResetTwoFA}
       />
+
+      {canManageUsd && usdOpen && (
+        <Dialog
+          open
+          onOpenChange={setUsdOpen}
+          title={t('USD billing')}
+          description={`${user.username} (ID: ${user.id})`}
+          contentClassName='sm:max-w-3xl'
+        >
+          <UsdAccountPanel
+            key={user.id}
+            id={user.id}
+            adminUsername={user.username}
+          />
+        </Dialog>
+      )}
 
       <UserBindingDialog
         open={bindingDialogOpen}

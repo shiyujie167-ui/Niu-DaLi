@@ -3,12 +3,59 @@ package controller
 import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 )
 
+// Existing dashboard endpoints expose either account totals or token-limited
+// totals. Do not include pre-enrollment usage, or reveal the full account to
+// callers restricted to one token. OpenAI usage is expressed in cents.
+func answerUSDBilling(c *gin.Context, usage bool) bool {
+	id := c.GetInt("id")
+	account, err := service.USDAccountForUser(id)
+	if err != nil {
+		usdError(c, err)
+		return true
+	}
+	if account == nil {
+		return false
+	}
+	var limit, spent, expires int64
+	if common.DisplayTokenStatEnabled {
+		t, e := model.GetTokenById(c.GetInt("token_id"))
+		if e != nil || t == nil || t.UserId != id {
+			usdError(c, model.ErrUSDInvalid)
+			return true
+		}
+		expires = max(t.ExpiredTime, 0)
+		spent, err = model.USDTokenSpent(id, t.Id)
+		limit = spent + int64(t.RemainQuota)
+		if t.UnlimitedQuota {
+			limit = 100000000 * relaycommon.USDQuotaPerUnit
+		}
+	} else {
+		limit, spent, err = model.USDAccountTotals(id)
+	}
+	if err != nil {
+		usdError(c, err)
+		return true
+	}
+	if usage {
+		c.JSON(200, OpenAIUsageResponse{Object: "list", TotalUsage: float64(spent) * 100 / relaycommon.USDQuotaPerUnit})
+	} else {
+		amount := float64(limit) / relaycommon.USDQuotaPerUnit
+		c.JSON(200, OpenAISubscriptionResponse{Object: "billing_subscription", HasPaymentMethod: true, SoftLimitUSD: amount, HardLimitUSD: amount, SystemHardLimitUSD: amount, AccessUntil: expires})
+	}
+	return true
+}
+
 func GetSubscription(c *gin.Context) {
+	if answerUSDBilling(c, false) {
+		return
+	}
 	var remainQuota int
 	var usedQuota int
 	var err error
@@ -69,6 +116,9 @@ func GetSubscription(c *gin.Context) {
 }
 
 func GetUsage(c *gin.Context) {
+	if answerUSDBilling(c, true) {
+		return
+	}
 	var quota int
 	var err error
 	var token *model.Token

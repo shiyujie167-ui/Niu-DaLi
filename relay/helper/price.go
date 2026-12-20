@@ -47,6 +47,15 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 		relayInfo.UsingGroup = autoGroup.(string)
 	}
 
+	// USD is an account contract, never a multiplier on top of the retail ratio.
+	if usd := relayInfo.USD; usd != nil {
+		usd.RateBPS = usd.Rates[relayInfo.UsingGroup]
+		groupRatioInfo.GroupRatio = float64(usd.RateBPS) / 10000
+		groupRatioInfo.GroupSpecialRatio = groupRatioInfo.GroupRatio
+		groupRatioInfo.HasSpecialRatio = true
+		return groupRatioInfo
+	}
+
 	// check user group special ratio
 	userGroupRatio, ok := ratio_setting.GetGroupGroupRatio(relayInfo.UserGroup, relayInfo.UsingGroup)
 	if ok {
@@ -63,6 +72,19 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 }
 
 func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta) (hosttypes.PriceData, error) {
+	if info != nil && info.USD != nil {
+		// Price the exact client-facing model, not a retail alias or an upstream mapping.
+		name := info.GetOriginModelName()
+		info.BillingModelName = name
+		ratio := HandleGroupRatio(c, info)
+		if info.USD.RateBPS <= 0 || info.USD.RateBPS > 10000 {
+			return hosttypes.PriceData{}, errors.New("No USD discount for this group")
+		}
+		if info.USD.Expressions[name] == "" {
+			return hosttypes.PriceData{}, errors.New("No approved USD price for this model")
+		}
+		return modelPriceHelperTiered(c, info, name, promptTokens, ratio)
+	}
 	if info != nil {
 		if matched := resolveBillingModelName(info.GetOriginModelName()); matched != "" && matched != info.OriginModelName {
 			info.BillingModelName = matched
@@ -342,7 +364,15 @@ func resolveBillingModelName(origin string) string {
 }
 
 func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billingModelName string, promptTokens int, groupRatioInfo hosttypes.GroupRatioInfo) (hosttypes.PriceData, error) {
-	exprStr, ok := billing_setting.GetBillingExpr(billingModelName)
+	var exprStr string
+	var ok bool
+	unit := common.QuotaPerUnit
+	if info.USD != nil {
+		exprStr, ok = info.USD.Expressions[billingModelName]
+		unit = relaycommon.USDQuotaPerUnit
+	} else {
+		exprStr, ok = billing_setting.GetBillingExpr(billingModelName)
+	}
 	if !ok {
 		return hosttypes.PriceData{}, fmt.Errorf("model %s is configured as tiered_expr but has no billing expression", billingModelName)
 	}
@@ -403,7 +433,7 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 	}
 
 	// Expression coefficients are $/1M tokens prices; convert to quota the same way per-call billing does.
-	quotaBeforeGroup := rawCost / 1_000_000 * common.QuotaPerUnit
+	quotaBeforeGroup := rawCost / 1_000_000 * unit
 	// Scale the reservation, preserving the expression's context-length tier
 	// and leaving actual settlement and fixed request prices unchanged.
 	if trace.BillingUnit != billingexpr.BillingUnitRequest {
@@ -437,7 +467,7 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 		EstimatedTier:             trace.MatchedTier,
 		EstimatedBillingUnit:      trace.BillingUnit,
 		EstimatedFixedPrice:       trace.FixedPrice,
-		QuotaPerUnit:              common.QuotaPerUnit,
+		QuotaPerUnit:              unit,
 		ExprVersion:               billingexpr.ExprVersion(exprStr),
 	}
 	info.TieredBillingSnapshot = snapshot

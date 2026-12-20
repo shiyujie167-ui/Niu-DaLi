@@ -7,7 +7,7 @@
 # 硬边界与 deploy.sh 相同。
 #
 # 用法：
-#   rollback.sh <prev-sha|image-ref> [--stop-first] [--drain <秒>] [--check] [--no-backup]
+#   rollback.sh <prev-sha|image-ref> [--image-digest <sha256:...>] [--stop-first] [--drain <秒>] [--check] [--no-backup]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,14 +17,16 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/lib/release.sh"
 
 ARG_REF=""
+ARG_DIGEST=""
 
 usage() {
   cat <<'USAGE'
 用法：rollback.sh <prev-sha|image-ref> [options]
 
 参数：
-  <prev-sha|image-ref>   要回滚到的旧版本：完整40位sha | 7-39位短sha | ghcr.io/<owner>/niu-dali:sha-<sha>
-  --check                只检查前提，不改动任何东西
+  <prev-sha|image-ref>   要回滚到的旧版本：完整40位sha | 7-39位短sha | 团队镜像 :sha-<sha> 或 @sha256:<digest>
+  --image-digest <sha256:..> 期望的镜像 digest；不一致则中止
+  --check                取锁并检查环境及本地镜像；不拉取、不回滚
   --drain <秒>           停旧实例前，最多等它把请求做完多久（默认 900；0 = 不等，最快）
   --stop-first           先停当前版本再起旧版本，服务会中断；只在两个版本不能同时连一个数据库时用
   --no-backup            跳过备份（谨慎使用；回滚默认也先备份）
@@ -40,6 +42,9 @@ parse_args() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       -h|--help) usage; exit 0 ;;
+      --image-digest)
+        [ -n "${2:-}" ] && [ -z "$ARG_DIGEST" ] || die "--image-digest 需要且仅接受一个值"
+        ARG_DIGEST="$2"; shift 2 ;;
       --no-backup) NO_BACKUP=1; shift ;;
       --stop-first) STOP_FIRST=1; shift ;;
       --check) CHECK_ONLY=1; shift ;;
@@ -58,12 +63,9 @@ main() {
 
   warn "回滚前请务必核对：旧应用（${ARG_REF}）与当前数据库 schema 的兼容性。本脚本**不回滚数据库**。"
 
-  local ref sha
+  local ref
   ref="$(resolve_image_ref "$ARG_REF")"
-  sha="$(printf '%s' "$ref" | awk -F':sha-' 'NF>1{print $2; exit}')"
-  [ -n "$sha" ] || sha="unknown"
-
-  with_publish_lock release_image "$sha" "$ref" "" rollbacks.log
+  with_publish_lock release_image "$ref" "$ARG_DIGEST" rollbacks.log
 }
 
 main "$@"

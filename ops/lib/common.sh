@@ -72,7 +72,6 @@ LOCK_WAIT_SECONDS="${LOCK_WAIT_SECONDS:-600}"
 
 RELEASES_DIR="${RELEASES_DIR:-/srv/new-api/releases}"
 BACKUP_SCRIPT="${BACKUP_SCRIPT:-/srv/new-api/ops/backup.sh}"
-LEGACY_BUILD_SCRIPT="${LEGACY_BUILD_SCRIPT:-/srv/new-api/ops/build-image.sh}"
 GC_MAINTENANCE_SCRIPT="${GC_MAINTENANCE_SCRIPT:-/srv/new-api/ops/build-cache-maintenance.sh}"
 
 KEEP_IMAGES="${KEEP_IMAGES:-3}"

@@ -76,7 +76,9 @@ func GetStatus(c *gin.Context) {
 		"quota_per_unit":              common.QuotaPerUnit,
 		// 兼容旧前端：保留 display_in_currency，同时提供新的 quota_display_type
 		"display_in_currency":           operation_setting.IsCurrencyDisplay(),
+		"usd_billing_readonly":          service.USDBillingReadOnly(),
 		"quota_display_type":            operation_setting.GetQuotaDisplayType(),
+		"usd_billing_enabled":           service.USDBillingEnabled(),
 		"custom_currency_symbol":        operation_setting.GetGeneralSetting().CustomCurrencySymbol,
 		"custom_currency_exchange_rate": operation_setting.GetGeneralSetting().CustomCurrencyExchangeRate,
 		"enable_batch_update":           common.BatchUpdateEnabled,

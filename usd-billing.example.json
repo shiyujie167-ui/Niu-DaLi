@@ -1,0 +1,10 @@
+{
+  "status": "example",
+  "version": "example-builtins-v1",
+  "currency": "USD",
+  "models": {
+    "deepseek-v4-flash": "builtin",
+    "deepseek-v4-pro": "builtin",
+    "gpt-6-astra": "builtin"
+  }
+}
