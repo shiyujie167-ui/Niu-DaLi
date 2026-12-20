@@ -33,6 +33,10 @@ type ModelRequest struct {
 
 func Distribute() func(c *gin.Context) {
 	return func(c *gin.Context) {
+		if err := service.CheckUSDRoute(c, c.GetInt("id")); err != nil {
+			abortWithOpenAiMessage(c, http.StatusForbidden, err.Error())
+			return
+		}
 		var channel *model.Channel
 		defer func() {
 			if c.Writer.Status() >= 400 {

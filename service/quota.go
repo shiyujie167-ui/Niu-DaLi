@@ -97,6 +97,9 @@ func addChannelUsedQuota(relayInfo *relaycommon.RelayInfo, quota int) {
 // PreWssConsumeQuota charges the usage of one Realtime response and returns
 // the quota it charged.
 func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage) (int, error) {
+	if relayInfo.USD != nil {
+		return 0, errors.New("Realtime is not available for USD billing")
+	}
 	if relayInfo.UsePrice {
 		return 0, nil
 	}
@@ -241,7 +244,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		logContent = append(logContent, common.NewMessage("Possibly an upstream timeout"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d",
 			relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, modelName, relayInfo.FinalPreConsumedQuota))
-	} else {
+	} else if relayInfo.USD == nil {
 		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, quota)
 		addChannelUsedQuota(relayInfo, quota)
 	}
@@ -264,7 +267,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		CompletionTokens: usage.OutputTokens,
 		ModelName:        logModel,
 		TokenName:        tokenName,
-		Quota:            quota,
+		Quota:            legacyLogQuota(relayInfo, other, quota),
 		Content:          logContent,
 		TokenId:          relayInfo.TokenId,
 		UseTimeSeconds:   int(useTimeSeconds),
@@ -380,11 +383,12 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		logContent = append(logContent, common.NewMessage("Possibly an upstream timeout"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d",
 			relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, billingModelName, relayInfo.FinalPreConsumedQuota))
-	} else {
+	} else if relayInfo.USD == nil {
 		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, quota)
 		addChannelUsedQuota(relayInfo, quota)
+	} else {
+		setUSDListPrice(relayInfo, tieredResult, nil)
 	}
-
 	if err := SettleBilling(ctx, relayInfo, quota); err != nil {
 		logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
 	}
@@ -403,7 +407,7 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		CompletionTokens: usage.CompletionTokens,
 		ModelName:        logModel,
 		TokenName:        tokenName,
-		Quota:            quota,
+		Quota:            legacyLogQuota(relayInfo, other, quota),
 		Content:          logContent,
 		TokenId:          relayInfo.TokenId,
 		UseTimeSeconds:   int(useTimeSeconds),
@@ -448,6 +452,9 @@ func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQu
 
 func postConsumeQuotaWithResult(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool) (result postConsumeQuotaResult, err error) {
 
+	if relayInfo != nil && (relayInfo.USD != nil || relayInfo.BillingSource == BillingSourceUSD) {
+		return result, errors.New("USD requires a billing session")
+	}
 	// 1) Consume from wallet quota OR subscription item
 	if relayInfo != nil && relayInfo.BillingSource == BillingSourceSubscription {
 		if relayInfo.SubscriptionId == 0 {

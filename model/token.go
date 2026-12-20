@@ -321,6 +321,22 @@ func (token *Token) Update() (err error) {
 		"allow_user_quota_query").Updates(token).Error
 }
 
+// UpdateStatusOnly does not write a previously read remaining quota over
+// a concurrent reservation. Fence both sides of the write; a failing cache
+// must not keep the database from disabling a token.
+func (token *Token) UpdateStatusOnly() error {
+	if token.Id <= 0 || token.UserId <= 0 {
+		return errors.New("invalid token identity")
+	}
+	if err := invalidateTokenCacheForMutation(token.Key); err != nil {
+		common.SysLog(common.LogText("failed to invalidate token cache before status update: %s", err.Error()))
+	}
+	if err := DB.Model(&Token{}).Where("id = ? AND user_id = ?", token.Id, token.UserId).Update("status", token.Status).Error; err != nil {
+		return err
+	}
+	return invalidateTokenCacheForMutation(token.Key)
+}
+
 func (token *Token) SelectUpdate() (err error) {
 	if cacheErr := invalidateTokenCacheForMutation(token.Key); cacheErr != nil {
 		common.SysLog(common.LogText("failed to invalidate token cache before status update: %s", cacheErr.Error()))

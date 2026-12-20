@@ -143,3 +143,55 @@ func TestPrepareResponsesRequestEgressReadsTheFinalizedBody(t *testing.T) {
 	require.NotNil(t, apiErr, "egress must read the reasoning item the finalizer added")
 	assert.Equal(t, types.ErrorCodeRequestRejected, apiErr.GetErrorCode())
 }
+
+func TestUSDResponsesRejectUnpricedModesAfterOverrides(t *testing.T) {
+	settings := model_setting.GetGlobalSettings()
+	old := settings.PassThroughRequestEnabled
+	t.Cleanup(func() { settings.PassThroughRequestEnabled = old })
+	settings.PassThroughRequestEnabled = false
+	for _, tc := range []struct {
+		name                        string
+		suffix                      string
+		override, pass, usd, reject bool
+	}{
+		{"ordinary USD", `,"background":false`, false, true, true, false},
+		{"background passthrough", `,"background":true`, false, true, true, true},
+		{"duplicate field", `,"background":false,"background":true`, false, true, true, true},
+		{"premium tier", `,"service_tier":"priority"`, false, true, true, true},
+		{"background via channel override", "", true, false, true, true},
+		{"legacy background unchanged", `,"background":true`, false, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `{"model":"gpt-6.3-astra","input":"fixture"` + tc.suffix + "}"
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(raw))
+			c.Request.Header.Set("Content-Type", "application/json")
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-6.3-astra")
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://example.invalid")
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: tc.pass})
+			if tc.override {
+				common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"operations": []any{map[string]any{"path": "background", "mode": "set", "value": true}}})
+			}
+			var req dto.OpenAIResponsesRequest
+			require.NoError(t, common.Unmarshal([]byte(raw), &req))
+			info := relaycommon.GenRelayInfoResponses(c, &req)
+			if tc.usd {
+				info.USD = &relaycommon.USDPricing{}
+			}
+			_, body, closer, err := PrepareResponsesRequest(c, info, &req)
+			if closer != nil {
+				defer closer.Close()
+			}
+			if tc.reject {
+				require.NotNil(t, err)
+				require.Equal(t, http.StatusBadRequest, err.StatusCode)
+				require.Nil(t, body)
+			} else {
+				require.Nil(t, err)
+				require.NotNil(t, body)
+			}
+		})
+	}
+}

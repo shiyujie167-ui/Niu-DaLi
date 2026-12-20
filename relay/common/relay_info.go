@@ -83,7 +83,21 @@ type TokenCountMeta struct {
 	estimatePromptTokens int
 }
 
+// USDPricing is an immutable account/catalog snapshot apart from the rate
+// selected for the current attempt. A nil profile retains legacy billing.
+type USDPricing struct {
+	ListUSD      string // populated by final usage evaluation, not inferred from the debit
+	Version      int
+	PriceVersion string
+	Rates        map[string]int
+	RateBPS      int
+	Expressions  map[string]string
+}
+
+const USDQuotaPerUnit = 500_000 // stable wallet denomination; not a display exchange rate
+
 type RelayInfo struct {
+	USD               *USDPricing `json:"-"`
 	TokenId           int
 	TokenKey          string
 	TokenGroup        string

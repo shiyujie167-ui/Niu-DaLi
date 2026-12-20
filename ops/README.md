@@ -17,8 +17,8 @@
 | `pull-image.sh` | `pull-image.sh <sha\|image-ref> [--record]` | 从 GHCR 拉取镜像（linux/amd64），可选记录到 `pulled.log` |
 | `lib/release.sh` | 被 source | `deploy.sh` 与 `rollback.sh` 共用的换版本流程（备用实例顶班） |
 | `compose.spare.yaml` | 由 `lib/release.sh` 叠加使用 | 备用实例 `app-spare` 的定义，继承生产 compose 的 `app` |
-| `deploy.sh` | `deploy.sh <sha\|image-ref> [--image-digest <sha256:..>] [--check] [--drain <秒>] [--stop-first] [--build-local] [--no-backup] [--skip-health]` | **发布核心**：备份 → 拉取 → 备用实例顶班 → 重建 app → 切回 app → 记录 |
-| `rollback.sh` | `rollback.sh <prev-sha\|image-ref> [--check] [--drain <秒>] [--stop-first] [--no-backup]` | 回滚到旧镜像（**不回滚数据库**），流程与发布相同 |
+| `deploy.sh` | `deploy.sh <sha\|image-ref> [--image-digest <sha256:..>] [--check] [--drain <秒>] [--stop-first] [--no-backup] [--skip-health]` | **发布核心**：备份 → 拉取 → 备用实例顶班 → 重建 app → 切回 app → 记录 |
+| `rollback.sh` | `rollback.sh <prev-sha\|image-ref> [--image-digest <sha256:..>] [--check] [--drain <秒>] [--stop-first] [--no-backup]` | 回滚到旧镜像（**不回滚数据库**），流程与发布相同 |
 | `prune-images.sh` | `prune-images.sh [preview\|cleanup] [--apply] [--keep N]` | 安全清理旧镜像（**仅** `$GHCR_PREFIX`，按显式镜像 ID） |
 | `healthcheck.sh` | `healthcheck.sh [local\|public]` | **只读**健康巡检 |
 
@@ -42,7 +42,6 @@
 | `LOCK_WAIT_SECONDS` | `600` | 获取发布锁的最长等待秒数 |
 | `RELEASES_DIR` | `/srv/new-api/releases` | 发布台账目录 |
 | `BACKUP_SCRIPT` | `/srv/new-api/ops/backup.sh` | 备份脚本（发布/回滚前置） |
-| `LEGACY_BUILD_SCRIPT` | `/srv/new-api/ops/build-image.sh` | 遗留本机构建入口（仅 `--build-local` 用） |
 | `GC_MAINTENANCE_SCRIPT` | `/srv/new-api/ops/build-cache-maintenance.sh` | 只做 `docker buildx prune` 的维护脚本 |
 | `KEEP_IMAGES` | `3` | `prune-images.sh` 保留最新的 N 个 `sha-*` |
 | `APP_PORT` | `3000` | 应用端口 |
@@ -89,14 +88,24 @@ SPARE_FRONTEND_IP=<frontend 网段内没人用的地址>
 
 ## 4. 发布 / 回滚步骤
 
+### USD 钱包兼容性（发布和回滚共用）
+
+- **回退前先冻结开户和改价，按账号排空。** 在仍使用正确价表的实例上暂停 USD 账户（费率清空），停止新请求、充值和套餐变更，等待同步及异步在途请求、支付回调、批量写和令牌补偿全部结束。暂停已写库但准备检查失败时仍然保持暂停；刷新版本重查，不要继续切流。
+- 每个账户须同时满足 `open_reservations=0`（包含零额预扣）、冻结额为零、累计实收减实扣等于可用余额。确认已清除目标用户及全部令牌的缓存；批量写未排空、Redis 操作失败、账目不平或无法核实均停止。不要只修改数据库的令牌状态、清空整个缓存或删除美元表。
+- 发布入口校验镜像能力，不代替以上逐账户准备检查。回退前还需在所有入口验证已开户用户确实被拒绝且无新增扣费，普通客户原价/特价/订阅对照正常。再升级时必须先保证主备价表版本一致，核账完毕后才逐户恢复原实付比例。
+
+- **不能直接回到未实现钱包保护的旧镜像（包括原版 #145）**，即使当前实例没有 USD 账户也不例外。先准备并演练保留保护逻辑的回退版本，记录已审核的完整 SHA 和 CI digest，并将 `仓库@sha256:...` 加入 `$RELEASES_DIR/rollback-keep.txt` 保留。没有可用的兼容回退版本时不要启用 USD 账户。
+- 在所有发布入口同步本版脚本；确认共享数据库的旧实例、备用实例及后台任务全部退出后，才能启用 USD 账户。旧脚本、手动运行容器和其他主机不受此入口保护。标签是团队 CI 声明的能力，不是来源或业务正确性的证明，不可给旧镜像补标签代替实现。
+- 在停实例、切流和更新 `.env` 前，脚本按团队仓库 digest 校验 linux/amd64 镜像的 `io.niudali.usd-wallet-guard=1` 和 OCI revision。主备 Compose 必须解析出通过验证的 `仓库@sha256:...`；启动和 `.env` 都固定该摘要。需要 Python 3 解析 Compose JSON。`--stop-first` 也检查主实例；`--build-local` 已禁用。
+- `--check` **会取发布锁**，只查环境和本地镜像；缺镜像、摘要不明或校验失败均中止。不会拉取镜像，不代表已经备份、已检查运行健康或验证了远端 tag。生产操作仍须核定授权、备份、数据兼容性及健康检查，不能跳过。
+- 离线回归：`bash ops/tests/usd-wallet-guard.sh`（临时目录及模拟命令，不连接 Docker 或数据库）。
+
 ### 发布（唯一发布操作人执行）
 ```sh
-# 1) CI 在 main 上构建并推送 GHCR；从 Actions 的 Job Summary 拿到完整 40 位 sha
+# 1) CI 在 main 上构建并推送 GHCR；从 Actions 的 Job Summary 拿到完整 40 位 sha 和 digest
 # 2) 在 tmux 里执行（可能要半小时，见下）：
 tmux new -s release
-/srv/new-api/ops/deploy.sh <full-40-sha>
-#    可选：--check                     （先只检查前提，不改任何东西）
-#    可选：--image-digest sha256:...   （比对 digest，防拉错）
+/srv/new-api/ops/deploy.sh <full-40-sha> --image-digest <CI-digest>
 # 3) 查看可回收镜像（先预览，再确认执行）：
 /srv/new-api/ops/prune-images.sh preview
 /srv/new-api/ops/prune-images.sh cleanup --apply --keep 3
@@ -107,8 +116,7 @@ tmux new -s release
 ### 回滚
 ```sh
 # ⚠️ 先人工核对：旧应用与当前数据库 schema 的兼容性（本脚本不回滚数据库）
-/srv/new-api/ops/rollback.sh <prev-40-sha>
-#    着急时加 --drain 0（不等进行中的请求，它们会断）和 --no-backup（省掉约 1 分钟备份）
+/srv/new-api/ops/rollback.sh <兼容回退版本完整SHA> --image-digest <CI-digest>
 ```
 
 ### 换版本的过程（备用实例顶班）
@@ -140,7 +148,7 @@ git diff <线上sha> <新sha> -- model/
 
 ### 关键行为
 - 只重建 `app`，以及创建、删除备用实例 `app-spare`；都带 `--no-deps`，不动其它服务。
-- 新版本的 `app` 通过健康检查后才改 `.env`，所以 `.env` 里始终是最近一个跑通的版本，发布失败时就是回滚目标。
+- 新版本的 `app` 通过健康检查后才改 `.env`，前一个镜像仅供追溯，不等于可安全回滚的目标。
 - 改 `.env` 前先备份 `.env.bak.<UTC ts>`，再用**临时文件 + `mv` 原子替换**只改 `APP_IMAGE=` 一行。`.env` 位于 `/srv/new-api/production/.env`。
 - 改 Caddyfile 时只改 `reverse_proxy app:3000` / `reverse_proxy app-spare:3000` 里的服务名，**原地写入**（它是单文件挂载，用 `mv` 换文件容器看不到），改之前的内容留在 `Caddyfile.before-switch`。
 - 取锁后、备份前完成 `ensure_env_ready` 与 `ensure_spare_ready`（见下）。
@@ -191,7 +199,7 @@ docker compose ls        # 必须能看到 project = newapi-prod 的编排
 /srv/new-api/ops/pull-image.sh <full-40-sha> --record
 
 # ⑦ 首次以新方式发布（内部会在取锁后校验 project/服务/容器）
-/srv/new-api/ops/deploy.sh <full-40-sha>
+/srv/new-api/ops/deploy.sh <full-40-sha> --image-digest <CI-digest>
 ```
 
 **生产真实坐标（务必对齐）**：编排文件 `/srv/new-api/production/compose.yaml`、compose project `newapi-prod`、
@@ -218,8 +226,8 @@ echo 'SPARE_FRONTEND_IP=<选好的地址>' >> /srv/new-api/ops/ops.env
 #      SHUTDOWN_TIMEOUT_SECONDS: "900"
 #    下一次发布重建 app 时生效，所以第一次发布停旧实例仍只等 120 秒。stop_grace_period 保持 60s 不变。
 
-# ④ 只检查，不改动
-/srv/new-api/ops/deploy.sh <线上正在用的 sha> --check
+# ④ 取锁并检查已拉取的兼容镜像，不切换版本
+/srv/new-api/ops/deploy.sh <已拉取的完整SHA> --image-digest <CI-digest> --check
 ```
 
 可选：在 Caddyfile 的两处 `reverse_proxy app:3000 {` 里加下面两行并 reload，让 `--stop-first` 期间的新请求排队等新版本，而不是立刻 502：

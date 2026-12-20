@@ -41,16 +41,21 @@ import { useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
+import { LoadingState } from '@/components/loading-state'
 import {
   CardStaggerContainer,
   CardStaggerItem,
 } from '@/components/page-transition'
 import { Button } from '@/components/ui/button'
+import { Card, CardHeader, CardTitle, CardAction } from '@/components/ui/card'
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { fetchTokenKey, getApiKeys } from '@/features/keys/api'
 import type { ApiKey } from '@/features/keys/types'
+import { useWalletOwner } from '@/features/usd-billing/api'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
+import { useStatus } from '@/hooks/use-status'
 import { getUserModels } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { MOTION_TRANSITION } from '@/lib/motion'
@@ -477,8 +482,15 @@ export function OverviewDashboard() {
   >(() => getSavedSetupGuideExpanded())
 
   const requestCount = Number(user?.request_count ?? 0)
-  const remainQuota = Number(user?.quota ?? 0)
-  const usedQuota = Number(user?.used_quota ?? 0)
+  const { status } = useStatus()
+  const usdEnabled =
+    status?.usd_billing_enabled === true ||
+    status?.usd_billing_readonly === true
+  const owner = useWalletOwner(usdEnabled)
+  const usdAccount = usdEnabled && owner.data?.usd_billing === true
+  const funded = usdAccount
+    ? Number(owner.data?.usd_balance) > 0
+    : Number(user?.quota ?? 0) > 0 || Number(user?.used_quota ?? 0) > 0
   const isAdmin = Boolean(user?.role && user.role >= ROLE.ADMIN)
 
   const apiKeysQuery = useQuery({
@@ -518,7 +530,7 @@ export function OverviewDashboard() {
         description: t('Keep enough balance before production traffic'),
         to: '/wallet',
         icon: CreditCard,
-        completed: remainQuota > 0 || usedQuota > 0,
+        completed: funded,
       },
       {
         title: t('Send a request'),
@@ -528,7 +540,7 @@ export function OverviewDashboard() {
         completed: requestCount > 0,
       },
     ],
-    [preferredKey, remainQuota, requestCount, t, usedQuota]
+    [preferredKey, funded, requestCount, t]
   )
 
   const quickActions = useMemo<QuickAction[]>(
@@ -553,13 +565,13 @@ export function OverviewDashboard() {
         icon: FileText,
       },
       {
-        title: t('Pricing'),
+        title: usdAccount ? t('USD billing') : t('Pricing'),
         description: t('Review model rates before scaling traffic'),
-        to: '/pricing',
+        to: usdAccount ? '/wallet' : '/pricing',
         icon: BookOpen,
       },
     ],
-    [t]
+    [t, usdAccount]
   )
 
   const visibleQuickActions = useMemo(
@@ -787,7 +799,27 @@ export function OverviewDashboard() {
             </CardStaggerContainer>
           )}
 
-          <SummaryCards />
+          {usdEnabled && owner.isPending && <LoadingState />}
+          {usdEnabled && owner.isError && !owner.data && (
+            <ErrorState onRetry={() => void owner.refetch()} />
+          )}
+          {usdAccount && (
+            <Card>
+              <CardHeader>
+                <h3 className='text-muted-foreground'>{t('USD wallet')}</h3>
+                <CardTitle className='text-2xl font-semibold tabular-nums'>
+                  {owner.data?.usd_balance} USD
+                </CardTitle>
+                <CardAction>
+                  <Button render={<Link to='/wallet' />}>
+                    {t('USD ledger')}
+                    <ArrowRight data-icon='inline-end' />
+                  </Button>
+                </CardAction>
+              </CardHeader>
+            </Card>
+          )}
+          {(!usdEnabled || (owner.data && !usdAccount)) && <SummaryCards />}
 
           {showContentPanels && (
             <CardStaggerContainer

@@ -473,6 +473,13 @@ func GetSelf(c *gin.Context) {
 		return
 	}
 	responseData := buildSelfUserData(user)
+	if usd, e := service.USDAccountForUser(id); e != nil {
+		usdError(c, e)
+		return
+	} else if usd != nil {
+		responseData["usd_billing"] = true
+		responseData["usd_balance"] = formatUSD(usd.Balance)
+	}
 	// The authenticated role is loaded from GetUserCache. It should equal the
 	// row role, but use it for capabilities so GetSelf and login/refresh remain
 	// consistent with the authorization decision made for this request.

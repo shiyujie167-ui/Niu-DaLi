@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 import { PublicLayout } from '@/components/layout'
 import { PageTransition } from '@/components/page-transition'
+import { UsdPricingNotice } from '@/features/usd-billing/components/UsdPricingNotice'
 
 import {
   LoadingSkeleton,
@@ -226,6 +227,7 @@ export function Pricing() {
             />
 
             <main className='min-w-0 space-y-4'>
+              <UsdPricingNotice />
               <PricingToolbar
                 filteredCount={filteredModels.length}
                 totalCount={models?.length}

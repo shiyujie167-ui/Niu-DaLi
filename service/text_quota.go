@@ -104,11 +104,15 @@ func isLegacyClaudeDerivedOpenAIUsage(relayInfo *relaycommon.RelayInfo, usage *d
 	return usage.ClaudeCacheCreation5mTokens > 0 || usage.ClaudeCacheCreation1hTokens > 0
 }
 
-func collectToolSurchargeItem(items []ToolSurchargeItem, name string, count int, modelName string) []ToolSurchargeItem {
+func collectToolSurchargeItem(items []ToolSurchargeItem, name string, count int, modelName string, usd bool) []ToolSurchargeItem {
 	if count <= 0 {
 		return items
 	}
-	price := operation_setting.GetToolPriceForModel(name, modelName)
+	lookup := operation_setting.GetToolPriceForModel
+	if usd {
+		lookup = operation_setting.GetOfficialToolPriceForModel
+	}
+	price := lookup(name, modelName)
 	if price <= 0 || math.IsNaN(price) || math.IsInf(price, 0) {
 		return items
 	}
@@ -152,6 +156,9 @@ func mergeToolSurchargeItems(items []ToolSurchargeItem) []ToolSurchargeItem {
 func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, summary *textQuotaSummary) decimal.Decimal {
 	dGroupRatio := decimal.NewFromFloat(summary.GroupRatio)
 	dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
+	if relayInfo.USD != nil {
+		dQuotaPerUnit = decimal.NewFromInt(relaycommon.USDQuotaPerUnit)
+	}
 
 	var items []ToolSurchargeItem
 
@@ -165,12 +172,12 @@ func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.Rel
 				logger.LogWarn(ctx, common.LogText("tool surcharge call count clamped: tool=%s count=%d", name, count))
 				count = relaycommon.MaxBillableToolCallCount
 			}
-			items = collectToolSurchargeItem(items, name, count, summary.ModelName)
+			items = collectToolSurchargeItem(items, name, count, summary.ModelName, relayInfo.USD != nil)
 		}
 	}
 	if relayInfo.RelayMode != relayconstant.RelayModeResponses &&
 		strings.HasSuffix(summary.ModelName, "search-preview") {
-		items = collectToolSurchargeItem(items, dto.BuildInToolWebSearchPreview, 1, summary.ModelName)
+		items = collectToolSurchargeItem(items, dto.BuildInToolWebSearchPreview, 1, summary.ModelName, relayInfo.USD != nil)
 	}
 
 	summary.ToolSurchargeItems = mergeToolSurchargeItems(items)
@@ -473,11 +480,14 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if !summary.hasBillableUsage() {
 		extraContent = append(extraContent, common.NewMessage("Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
-	} else {
+	} else if relayInfo.USD == nil {
 		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, summary.Quota)
 		addChannelUsedQuota(relayInfo, summary.Quota)
 	}
 
+	if relayInfo.USD != nil && summary.hasBillableUsage() && !(textStreamCutShort && summary.CompletionTokens == 0 && summary.ToolCallSurchargeQuota.IsZero()) {
+		setUSDListPrice(relayInfo, tieredResult, summary.ToolSurchargeItems)
+	}
 	if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
 		logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
 	}
@@ -563,7 +573,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		CompletionTokens: summary.CompletionTokens,
 		ModelName:        logModel,
 		TokenName:        summary.TokenName,
-		Quota:            summary.Quota,
+		Quota:            legacyLogQuota(relayInfo, other, summary.Quota),
 		Content:          extraContent,
 		TokenId:          relayInfo.TokenId,
 		UseTimeSeconds:   int(summary.UseTimeSeconds),
@@ -572,4 +582,17 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		Other:            other,
 	})
 	relayInfo.PerformanceOutputTokens = int64(summary.CompletionTokens)
+}
+
+// Preserve the pre-discount list amount before rounding the debit to wallet
+// units. If an estimate was retained after evaluation failed, omit this field.
+func setUSDListPrice(info *relaycommon.RelayInfo, result *billingexpr.TieredResult, tools []ToolSurchargeItem) {
+	if result == nil || result.Clamp != nil || math.IsInf(result.ActualQuotaBeforeGroup, 0) || math.IsNaN(result.ActualQuotaBeforeGroup) || result.ActualQuotaBeforeGroup < 0 {
+		return
+	}
+	amount := decimal.NewFromFloat(result.ActualQuotaBeforeGroup).Div(decimal.NewFromInt(relaycommon.USDQuotaPerUnit))
+	for _, item := range tools {
+		amount = amount.Add(decimal.NewFromFloat(item.Price).Mul(decimal.NewFromInt(int64(item.Count))).Div(decimal.NewFromInt(1000)))
+	}
+	info.USD.ListUSD = amount.String()
 }
