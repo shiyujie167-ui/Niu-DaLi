@@ -27,7 +27,7 @@ field() {
 }
 json_string() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n\t' '  '; }
 
-sid=$(field session_id | tr -c 'A-Za-z0-9_-' '_')
+sid=$(field session_id | tr -d '\n' | tr -c 'A-Za-z0-9_-' '_')
 sid=${sid:-unknown}
 
 # Identifies the working tree: HEAD, tracked edits and untracked files (ignored files don't count).
