@@ -195,6 +195,13 @@ export const WebPreviewUrl = ({
   )
 }
 
+const previewPermissions = [
+  'allow-scripts',
+  'allow-forms',
+  'allow-popups',
+  'allow-presentation',
+]
+
 export type WebPreviewBodyProps = ComponentProps<'iframe'> & {
   loading?: ReactNode
 }
@@ -203,16 +210,22 @@ export const WebPreviewBody = ({
   className,
   loading,
   src,
+  sandbox,
   ...props
 }: WebPreviewBodyProps) => {
   const { t } = useTranslation()
   const { url } = useWebPreview()
+  // Callers may restrict the preview further, but cannot restore its origin.
+  const requested = sandbox?.split(/\s+/)
+  const permissions = requested
+    ? previewPermissions.filter((permission) => requested.includes(permission))
+    : previewPermissions
 
   return (
     <div className='flex-1'>
       <iframe
         className={cn('size-full', className)}
-        sandbox='allow-scripts allow-same-origin allow-forms allow-popups allow-presentation'
+        sandbox={permissions.join(' ')}
         src={(src ?? url) || undefined}
         title={t('Preview')}
         {...props}
@@ -238,6 +251,7 @@ export const WebPreviewConsole = ({
 }: WebPreviewConsoleProps) => {
   const { t } = useTranslation()
   const { consoleOpen, setConsoleOpen } = useWebPreview()
+  const occurrences = new Map<string, number>()
 
   return (
     <Collapsible
@@ -272,22 +286,27 @@ export const WebPreviewConsole = ({
           {logs.length === 0 ? (
             <p className='text-muted-foreground'>{t('No console output')}</p>
           ) : (
-            logs.map((log, index) => (
-              <div
-                className={cn(
-                  'text-xs',
-                  log.level === 'error' && 'text-destructive',
-                  log.level === 'warn' && 'text-warning',
-                  log.level === 'log' && 'text-foreground'
-                )}
-                key={`${log.timestamp.getTime()}-${index}`}
-              >
-                <span className='text-muted-foreground'>
-                  {dayjs(log.timestamp).format('HH:mm:ss')}
-                </span>{' '}
-                {log.message}
-              </div>
-            ))
+            logs.map((log) => {
+              const signature = `${log.timestamp.getTime()}:${log.level}:${log.message}`
+              const occurrence = occurrences.get(signature) ?? 0
+              occurrences.set(signature, occurrence + 1)
+              return (
+                <div
+                  className={cn(
+                    'text-xs',
+                    log.level === 'error' && 'text-destructive',
+                    log.level === 'warn' && 'text-warning',
+                    log.level === 'log' && 'text-foreground'
+                  )}
+                  key={`${occurrence}:${signature}`}
+                >
+                  <span className='text-muted-foreground'>
+                    {dayjs(log.timestamp).format('HH:mm:ss')}
+                  </span>{' '}
+                  {log.message}
+                </div>
+              )
+            })
           )}
           {children}
         </div>
