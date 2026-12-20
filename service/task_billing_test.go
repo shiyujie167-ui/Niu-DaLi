@@ -13,6 +13,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/testfixture"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -47,6 +48,10 @@ func TestMain(m *testing.M) {
 	common.LogConsumeEnabled = true
 	if err := i18n.Init(); err != nil {
 		panic("failed to load locales: " + err.Error())
+	}
+
+	if err := testfixture.USDGuard(db); err != nil {
+		panic("failed to prepare USD guard fixture: " + err.Error())
 	}
 
 	if err := db.AutoMigrate(

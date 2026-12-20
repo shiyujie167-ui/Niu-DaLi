@@ -319,6 +319,10 @@ func writeTaskArtifactError(c *gin.Context, status int, code, message string) {
 
 func TaskArtifactContent(c *gin.Context) {
 	task, exists, err := getTaskForArtifactRequest(c, c.Param("key"))
+	if err == nil && exists && task != nil && model.CheckLegacyWallet(model.DB, task.UserId) != nil {
+		writeTaskArtifactError(c, http.StatusNotFound, "artifact_not_found", "Task or artifact not found")
+		return
+	}
 	if err != nil {
 		writeTaskArtifactError(c, http.StatusInternalServerError, "artifact_internal_error", "Failed to query task")
 		return

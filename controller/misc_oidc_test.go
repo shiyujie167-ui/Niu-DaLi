@@ -6,13 +6,23 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/testfixture"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
+func setupStatusTestDB(t *testing.T) {
+	t.Helper()
+	previous := model.DB
+	model.DB = testfixture.OpenUSDGuard(t, ":memory:", "")
+	t.Cleanup(func() { model.DB = previous })
+}
+
 func TestGetStatusReturnsEffectiveOIDCDisplayName(t *testing.T) {
+	setupStatusTestDB(t)
 	settings := system_setting.GetOIDCSettings()
 	originalDisplayName := settings.DisplayName
 	originalOptionMap := common.OptionMap

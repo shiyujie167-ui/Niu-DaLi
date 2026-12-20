@@ -31,8 +31,33 @@ type ModelRequest struct {
 	Group string `json:"group,omitempty"`
 }
 
+// RequireLegacyWallet is mounted after identity resolution, including routes
+// that do not use the channel distributor (tasks, dashboards and payments).
+func RequireLegacyWallet(c *gin.Context) {
+	userID := c.GetInt("id")
+	if err := model.CheckLegacyWallet(model.DB, userID); err != nil {
+		status := http.StatusServiceUnavailable
+		if errors.Is(err, model.ErrUSDWalletPaused) {
+			status = http.StatusForbidden
+		}
+		abortWithOpenAiMessage(c, status, err.Error())
+		return
+	}
+	// A cached relay key must not cross into another owner's legacy balance.
+	if tokenID := c.GetInt("token_id"); tokenID > 0 && c.GetString("token_key") != "" {
+		token, err := model.GetTokenByIds(tokenID, userID)
+		if err != nil || token == nil || token.Key != c.GetString("token_key") {
+			abortWithOpenAiMessage(c, http.StatusForbidden, "Unable to verify billing account")
+		}
+	}
+}
+
 func Distribute() func(c *gin.Context) {
 	return func(c *gin.Context) {
+		RequireLegacyWallet(c)
+		if c.IsAborted() {
+			return
+		}
 		var channel *model.Channel
 		defer func() {
 			if c.Writer.Status() >= 400 {

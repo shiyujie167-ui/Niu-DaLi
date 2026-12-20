@@ -40,6 +40,10 @@ func TestStatus(c *gin.Context) {
 }
 
 func GetStatus(c *gin.Context) {
+	if err := model.CheckUSDGuardReady(); err != nil {
+		writeAccountStatusError(c, http.StatusServiceUnavailable, "Database connection failed")
+		return
+	}
 
 	cs := console_setting.GetConsoleSetting()
 	passkeySetting := system_setting.PasskeySettingsSnapshot()

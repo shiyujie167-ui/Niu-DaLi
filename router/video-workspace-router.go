@@ -8,7 +8,7 @@ import (
 
 func SetVideoWorkspaceRouter(router *gin.Engine) {
 	workspace := router.Group("/api/video-workspace")
-	workspace.Use(middleware.RouteTag("api"), middleware.BodyStorageCleanup(), middleware.UserAuth(), controller.VideoWorkspaceSession)
+	workspace.Use(middleware.RouteTag("api"), middleware.BodyStorageCleanup(), middleware.UserAuth(), middleware.RequireLegacyWallet, controller.VideoWorkspaceSession)
 	workspace.GET("/models", controller.GetVideoWorkspaceModels)
 	workspace.GET("/canvas", controller.GetVideoWorkspaceCanvas)
 	workspace.PUT("/canvas", middleware.BrowserOriginGuard(), controller.PutVideoWorkspaceCanvas)

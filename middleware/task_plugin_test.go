@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	appI18n "github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/testfixture"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	builtinplugins "github.com/QuantumNous/new-api/plugins"
@@ -897,6 +898,8 @@ func TestRequestBodyFailuresReportTheirCause(t *testing.T) {
 
 	reached := func(c *gin.Context) { c.Status(http.StatusNoContent) }
 	router := gin.New()
+	setupChannelRoutingTestDB(t, "sqlite")
+	router.Use(func(c *gin.Context) { common.SetContextKey(c, constant.ContextKeyUserId, 7) })
 	router.POST("/v1/responses", PinTaskPluginEndpoint(), PrepareTaskPluginEndpoint(), Distribute(), reached)
 	router.POST("/v1/video/generations", PinTaskPluginEndpoint(), PrepareTaskPluginEndpoint(), Distribute(), reached)
 	router.POST("/v1/chat/completions", Distribute(), reached)
@@ -2113,6 +2116,7 @@ func setupChannelRoutingTestDB(t *testing.T, dialect string) *gorm.DB {
 	common.SQLitePath, common.IsMasterNode = t.TempDir()+"/routing.db", false
 	common.RedisEnabled = false
 	t.Setenv("SQL_DSN", dsn)
+	testfixture.OpenUSDGuard(t, common.SQLitePath, dsn)
 	require.NoError(t, model.InitDB())
 	database := model.DB
 	// Every table belongs to this run, including when a developer points

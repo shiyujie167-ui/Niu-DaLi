@@ -53,6 +53,9 @@ var (
 )
 
 func (topUp *TopUp) Insert() error {
+	if err := CheckLegacyWallet(DB, topUp.UserId); err != nil {
+		return err
+	}
 	var err error
 	err = DB.Create(topUp).Error
 	return err
@@ -88,6 +91,9 @@ func ValidateTopUpQuotaCapacity(userId int, creditedQuota int) error {
 // Keeping the predicate and increment in one UPDATE prevents two
 // concurrent callbacks from both passing a separate read/check.
 func creditTopUpQuota(tx *gorm.DB, userId int, creditedQuota int, updates map[string]any) error {
+	if err := CheckLegacyWallet(tx, userId); err != nil {
+		return err
+	}
 	maxCurrentQuota, err := topUpQuotaMaxCurrent(creditedQuota)
 	if err != nil {
 		return err
@@ -97,8 +103,8 @@ func creditTopUpQuota(tx *gorm.DB, userId int, creditedQuota int, updates map[st
 	maps.Copy(updateFields, updates)
 	updateFields["quota"] = gorm.Expr("quota + ?", creditedQuota)
 
-	result := tx.Model(&User{}).
-		Where("id = ? AND quota <= ?", userId, maxCurrentQuota).
+	result := legacyQuotaRow(tx, userId).
+		Where("quota <= ?", maxCurrentQuota).
 		Updates(updateFields)
 	if result.Error != nil {
 		return result.Error

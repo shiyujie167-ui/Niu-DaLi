@@ -25,10 +25,12 @@ func TestSeedanceMediaRouteRequiresToken(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, recorder.Code)
 }
 func TestSeedanceMediaRouteEnforcesModelPermissionBeforeUpstream(t *testing.T) {
+	setupRelayRouterTestDB(t)
 	require.NoError(t, i18n.Init())
 	router := gin.New()
 	reached := false
 	router.POST("/v1/media/uploads", func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyUserId, 7)
 		common.SetContextKey(c, constant.ContextKeyTokenModelLimitEnabled, true)
 		common.SetContextKey(c, constant.ContextKeyTokenModelLimit, map[string]bool{"unrelated-model": true})
 	}, controller.PrepareSeedanceMediaUpload, middleware.Distribute(), func(c *gin.Context) { reached = true })

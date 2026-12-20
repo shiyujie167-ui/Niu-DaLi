@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/testfixture"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -30,6 +31,7 @@ func setupChannelCreateTest(t *testing.T) int {
 	t.Setenv("LOG_SQL_DSN", "")
 	common.IsMasterNode, common.MemoryCacheEnabled, common.RedisEnabled = false, false, false
 	common.SQLitePath = filepath.Join(t.TempDir(), "channel.db")
+	testfixture.OpenUSDGuard(t, common.SQLitePath, os.Getenv("TEST_CHANNEL_SQL_DSN"))
 	require.NoError(t, model.InitDB())
 	database := model.DB
 	sqlDB, err := database.DB()
