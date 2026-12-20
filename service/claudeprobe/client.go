@@ -508,12 +508,24 @@ type replyReader struct {
 }
 
 func (r replyReader) Read(buffer []byte) (int, error) {
-	if r.unread.Load() <= 0 {
-		return 0, errors.New("the endpoint sent more data than a test reads")
+	if len(buffer) == 0 {
+		return 0, nil
 	}
-	n, err := r.body.Read(buffer)
-	r.unread.Add(-int64(n))
-	return n, err
+	// Reserve before touching the body: other replies share this budget.
+	// Do not hold a lock across a potentially slow network read.
+	for {
+		left := r.unread.Load()
+		if left <= 0 {
+			return 0, errors.New("the endpoint sent more data than a test reads")
+		}
+		reserved := min(left, int64(len(buffer)))
+		if !r.unread.CompareAndSwap(left, left-reserved) {
+			continue
+		}
+		n, err := r.body.Read(buffer[:reserved:reserved])
+		r.unread.Add(reserved - int64(n))
+		return n, err
+	}
 }
 
 // evidence copies a value into plain JSON with secrets removed and long text cut.
