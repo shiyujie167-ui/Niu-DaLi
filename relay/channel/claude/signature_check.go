@@ -31,11 +31,14 @@ const (
 // issuedThinking is what the gateway remembers of a thinking block it returned:
 // the model, hashes of the signature and text, and an optional prefix digest.
 type issuedThinking struct {
-	Model     string           `json:"model"`
-	Signature string           `json:"signature"`
-	Text      string           `json:"text"`
-	Origin    string           `json:"origin,omitempty"`
-	Binding   *thinkingBinding `json:"binding,omitempty"`
+	Model     string `json:"model"`
+	Signature string `json:"signature"`
+	Text      string `json:"text"`
+	Origin    string `json:"origin,omitempty"`
+	// Issuer is a digest of the token the block was returned to. Records
+	// written before it existed have none.
+	Issuer  string           `json:"issuer,omitempty"`
+	Binding *thinkingBinding `json:"binding,omitempty"`
 }
 
 // Each block is stored under both ends of its signature. A signature that was
@@ -59,6 +62,20 @@ func signatureEnds(signature string) []string {
 		common.GenerateHMAC("claude signature start\n" + signature[:length]),
 		common.GenerateHMAC("claude signature end\n" + signature[len(signature)-length:]),
 	}
+}
+
+// thinkingIssuer names the token a block is returned to. Some providers return
+// one signature with different thinking text to different tokens, so on a
+// strict route a shared record proves an edit only for the token it names.
+func thinkingIssuer(c *gin.Context) string {
+	token := 0
+	if c != nil {
+		token = common.GetContextKeyInt(c, constant.ContextKeyTokenId)
+	}
+	if token <= 0 {
+		return ""
+	}
+	return common.GenerateHMAC(fmt.Sprintf("claude thinking issuer v1\n%d", token))
 }
 
 func newIssuedThinking(model, signature, text string) issuedThinking {
@@ -155,6 +172,7 @@ func trackThinking(c *gin.Context, info *relaycommon.RelayInfo) bool {
 
 func recordThinking(c *gin.Context, model, signature, text string, binding *thinkingBinding, check bool) {
 	issued := newIssuedThinking(model, signature, text)
+	issued.Issuer = thinkingIssuer(c)
 	// The exact token-scoped index survives a collision at either or both ends.
 	if scope, origin := service.ClaudeHistoryRoute(c); scope != "" && origin != "" && signature != "" {
 		exact := issued
@@ -278,26 +296,17 @@ func signatureRejection(c *gin.Context, info *relaycommon.RelayInfo, request *dt
 			logger.LogWarn(c, common.LogText("Claude transport history unavailable"))
 			return historyRouteMismatch
 		}
-		// A session identifier alone is not evidence of a safe migration.
-		// If the marker has expired, require a matching signed block. An
-		// anonymous foreign block is still passed to the fixed provider.
-		proven := false
-		if prior, ok := history[sessionKey]; sessionKey != "" && ok {
-			if prior.Origin != origin {
-				return historyRouteMismatch
-			}
-			proven = true
+		// Only a record of another or mixed route rejects a conversation. A
+		// session this route has no record of, new here or expired, is
+		// adopted: the fixed provider judges its foreign blocks, and the
+		// session is pinned here once that provider answers.
+		if prior, ok := history[sessionKey]; sessionKey != "" && ok && prior.Origin != origin {
+			return historyRouteMismatch
 		}
 		for _, block := range replayed {
-			if prior, ok := history[block.exact]; ok {
-				if prior.Origin != origin {
-					return historyRouteMismatch
-				}
-				proven = true
+			if prior, ok := history[block.exact]; ok && prior.Origin != origin {
+				return historyRouteMismatch
 			}
-		}
-		if sessionKey != "" && hasAssistant && !proven {
-			return historyRouteMismatch
 		}
 	}
 	// Do not mix routes for legacy, mixed or foreign signatures. A match
@@ -314,6 +323,10 @@ func signatureRejection(c *gin.Context, info *relaycommon.RelayInfo, request *dt
 				break
 			}
 		}
+	}
+	var issuer string
+	if fixed {
+		issuer = thinkingIssuer(c)
 	}
 	var prefixes []string
 	if len(known) > 0 && scope != "" && (auto || explicitError) {
@@ -337,14 +350,16 @@ func signatureRejection(c *gin.Context, info *relaycommon.RelayInfo, request *dt
 			} else {
 				// Before the full index existed an intact signature might
 				// survive under just one end. Prefer that exact digest over
-				// an unrelated newer block sharing the other end.
+				// an unrelated newer block sharing the other end. A shared
+				// record counts only if it was returned to this token, for
+				// example before the token's enrollment.
 				for _, end := range block.ends {
 					scoped := claudeCheckKey(c, end)
 					if known[scoped].Signature == sent.Signature {
 						candidates = []string{scoped}
 						break
 					}
-					if known[end].Signature == sent.Signature {
+					if shared := known[end]; shared.Signature == sent.Signature && issuer != "" && shared.Issuer == issuer {
 						candidates = []string{end}
 						break
 					}
