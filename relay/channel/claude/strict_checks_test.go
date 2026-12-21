@@ -382,7 +382,10 @@ func TestStrictClaudeCanaryChecks(t *testing.T) {
 	req.System = "system A"
 	signed := strings.Repeat(common.GenerateHMAC(t.Name()), 12)
 	const text = "original"
-	recordThinking(control, origin, signed, text, nil, true)
+	// The canary token received this block before its enrollment.
+	enrolling := ctx(false)
+	common.SetContextKey(enrolling, constant.ContextKeyTokenId, 901)
+	recordThinking(enrolling, origin, signed, text, nil, true)
 	block := map[string]any{"type": "thinking", "signature": signed, "thinking": text}
 	req.Messages = []dto.ClaudeMessage{{Role: "assistant", Content: []any{block}}}
 	assert.Contains(t, StrictCheckRejection(control, info), "the block was made by")
@@ -440,6 +443,21 @@ func TestStrictClaudeExactHistoryAndOrigin(t *testing.T) {
 		block["signature"] = prefix + strings.Repeat("S", 256)
 		assert.Empty(t, StrictCheckRejection(c, info))
 	})
+	t.Run("only this token's records can reject an edit", func(t *testing.T) {
+		signed := strings.Repeat(salt+"issued", 12)
+		block["signature"], block["thinking"] = signed, text
+		other, _ := gin.CreateTestContext(httptest.NewRecorder())
+		common.SetContextKey(other, constant.ContextKeyTokenId, 702)
+		recordThinking(other, req.Model, signed, "returned to another token", nil, true)
+		assert.Empty(t, StrictCheckRejection(c, info), "the provider judges a signature returned to another token")
+		before, _ := gin.CreateTestContext(httptest.NewRecorder())
+		common.SetContextKey(before, constant.ContextKeyTokenId, 701)
+		recordThinking(before, req.Model, signed, "returned to this token", nil, true)
+		assert.Contains(t, StrictCheckRejection(c, info), "the thinking text is not the one this block was returned with")
+		block["thinking"] = "returned to this token"
+		assert.Empty(t, StrictCheckRejection(c, info))
+		block["thinking"] = text
+	})
 	common.SetContextKey(c, constant.ContextKeyStrictClaude, false)
 	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://alternate.invalid")
 	signed := strings.Repeat(salt+"alternate", 13)
@@ -457,6 +475,16 @@ func TestStrictClaudeExactHistoryAndOrigin(t *testing.T) {
 	c.Request.Header.Set("X-Session-Id", salt+"-new")
 	req.Messages = []dto.ClaudeMessage{{Role: "user", Content: "hello"}}
 	assert.Empty(t, StrictCheckRejection(c, info))
+
+	c.Request.Header.Set("X-Session-Id", salt+"-adopted")
+	req.Messages = []dto.ClaudeMessage{{Role: "user", Content: "hello"}, {Role: "assistant", Content: "answered elsewhere"}, {Role: "user", Content: "continue"}}
+	assert.Empty(t, StrictCheckRejection(c, info), "a session this route has no record of is adopted")
+	rememberClaudeSession(c, info)
+	assert.Empty(t, StrictCheckRejection(c, info), "the adopted session stays on this route")
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://alternate.invalid")
+	rememberClaudeSession(c, info)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://primary.invalid")
+	assert.Equal(t, historyRouteMismatch, StrictCheckRejection(c, info), "a session seen on two routes stays blocked")
 }
 
 func TestClaudeHistoryConcurrentOrigins(t *testing.T) {
