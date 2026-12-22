@@ -33,6 +33,8 @@ const (
 	// A request can hold several mistakes, and the upstream names one at a time.
 	maxRequestRepairs = 3
 	maxUnreadResends  = 2
+	// The Claude API takes requests of up to 32 MB.
+	maxInlinedSourceBytes = 32 << 20
 )
 
 // A rejectedRequestRepair fixes the mistake that the upstream's message names by
@@ -52,6 +54,8 @@ type rejectedRequestRepair struct {
 // to be rejected. They expect it of a forged thinking signature too, so that has
 // a setting of its own. Context editing the upstream does not offer is dropped:
 // it only clears old context, so the request still runs as the client wrote it.
+// So does one without the advisor or the progress updates that Bedrock lacks. A
+// web search it lacks is left to the client, because the answer depends on it.
 var rejectedRequestRepairs = []rejectedRequestRepair{
 	{"blocks in the latest assistant message cannot be modified", dropThinkingBlocks},
 	{"ids were found without `tool_result` blocks", addMissingToolResults},
@@ -63,6 +67,12 @@ var rejectedRequestRepairs = []rejectedRequestRepair{
 	{"Only HTTPS URLs are supported", useHTTPSSources},
 	{"which is the maximum allowed number of output tokens", lowerMaxTokens},
 	{"context_management: Extra inputs are not permitted", dropContextManagement},
+	{"context_management requires the anthropic-beta header", dropContextManagement},
+	{"tool type 'advisor_", dropAdvisorTool},
+	{".output_config: Extra inputs are not permitted", promoteMessageEffort},
+	{"thinking.adaptive.display: Input should be", hideProgressUpdates},
+	{"cache_control may not be specified within `tool_result.content`", liftToolResultCacheControl},
+	{"output_config.format.schema: For 'object' type, 'additionalProperties' must be explicitly set to", closeOutputSchema},
 	{toolNameRejection, renameTools},
 	// The upstream lost the request before running it, so nothing runs twice.
 	{"Failed to read request body", nil},
@@ -90,6 +100,9 @@ func (a *Adaptor) repairRejectedRequest(c *gin.Context, info *relaycommon.RelayI
 	var repairs []rejectedRequestRepair
 	if info.ChannelOtherSettings.ClaudeRequestRepair {
 		repairs = append(repairs, rejectedRequestRepairs...)
+		repairs = append(repairs, rejectedRequestRepair{"URL content sources are not yet supported", func(body []byte, _ string) ([]byte, error) {
+			return inlineURLSources(c, body)
+		}})
 	}
 	if info.ChannelOtherSettings.ClaudeSignatureRepair {
 		repairs = append(repairs, signatureRepairs...)
@@ -141,6 +154,9 @@ func (a *Adaptor) repairRejectedRequest(c *gin.Context, info *relaycommon.RelayI
 			unreadResends++
 		} else {
 			repaired, err := matched.repair(body, message)
+			if err != nil {
+				logger.LogWarn(c, common.LogText("Claude request could not be repaired (%s): %s", matched.rejection, common.MaskSensitiveInfo(err.Error())))
+			}
 			if err != nil || bytes.Equal(repaired, body) {
 				return resp, nil
 			}
@@ -404,30 +420,79 @@ func repairToolInputs(body []byte, _ string) ([]byte, error) {
 	})
 }
 
-// useHTTPSSources asks for images and documents over https, the only scheme
-// Claude fetches.
-func useHTTPSSources(body []byte, _ string) ([]byte, error) {
-	secure := func(block gjson.Result) (string, error) {
-		rest, insecure := strings.CutPrefix(block.Get("source.url").String(), "http://")
-		if !insecure {
+// editURLSources replaces each image and document that names its file by URL,
+// including those inside tool results, with the JSON edit returns for it.
+func editURLSources(body []byte, edit func(block gjson.Result, url string) (string, error)) ([]byte, error) {
+	editSource := func(block gjson.Result) (string, error) {
+		url := block.Get("source.url").String()
+		if url == "" {
 			return block.Raw, nil
 		}
-		return sjson.Set(block.Raw, "source.url", "https://"+rest)
+		return edit(block, url)
 	}
 	return editContentBlocks(body, func(_ string, block gjson.Result) (string, error) {
 		content := block.Get("content")
 		if block.Get("type").String() != "tool_result" || !content.IsArray() {
-			return secure(block)
+			return editSource(block)
 		}
 		var nested []string
 		for _, item := range content.Array() {
-			raw, err := secure(item)
+			raw, err := editSource(item)
 			if err != nil {
 				return "", err
 			}
 			nested = append(nested, raw)
 		}
 		return sjson.SetRaw(block.Raw, "content", rawArray(nested))
+	})
+}
+
+// useHTTPSSources asks for images and documents over https, the only scheme
+// Claude fetches.
+func useHTTPSSources(body []byte, _ string) ([]byte, error) {
+	return editURLSources(body, func(block gjson.Result, url string) (string, error) {
+		rest, insecure := strings.CutPrefix(url, "http://")
+		if !insecure {
+			return block.Raw, nil
+		}
+		return sjson.Set(block.Raw, "source.url", "https://"+rest)
+	})
+}
+
+// inlineURLSources sends the files the request names by URL as base64, for an
+// upstream such as Bedrock that does not fetch them.
+func inlineURLSources(c *gin.Context, body []byte) ([]byte, error) {
+	inlined := 0
+	return editURLSources(body, func(block gjson.Result, url string) (string, error) {
+		kind := block.Get("type").String()
+		file, err := service.LoadFileSource(c, types.NewURLFileSource(url), "inline "+kind+" for Claude")
+		if err != nil {
+			return "", err
+		}
+		// Servers mislabel images, and Claude rejects a type the data does not have.
+		mediaType := file.MimeType
+		if file.ImageFormat != "" {
+			mediaType = "image/" + file.ImageFormat
+		}
+		if kind == "image" && !strings.HasPrefix(mediaType, "image/") || kind == "document" && mediaType != "application/pdf" {
+			return "", fmt.Errorf("the %s URL returned %s", kind, mediaType)
+		}
+		data, err := file.GetBase64Data()
+		if err != nil {
+			return "", err
+		}
+		if inlined += len(data); inlined > maxInlinedSourceBytes {
+			return "", fmt.Errorf("the files named by URL exceed %d bytes", maxInlinedSourceBytes)
+		}
+		source, err := common.Marshal(struct {
+			Type      string `json:"type"`
+			MediaType string `json:"media_type"`
+			Data      string `json:"data"`
+		}{"base64", mediaType, data})
+		if err != nil {
+			return "", err
+		}
+		return sjson.SetRaw(block.Raw, "source", string(source))
 	})
 }
 
@@ -525,4 +590,132 @@ func lowerMaxTokens(body []byte, message string) ([]byte, error) {
 // upstream such as Bedrock rejects as an unknown field.
 func dropContextManagement(body []byte, _ string) ([]byte, error) {
 	return sjson.DeleteBytes(body, "context_management")
+}
+
+// dropAdvisorTool sends the request without the advisor, a second model the
+// first can consult. Without it, the first model answers on its own.
+func dropAdvisorTool(body []byte, _ string) ([]byte, error) {
+	var tools []string
+	for _, tool := range gjson.GetBytes(body, "tools").Array() {
+		if !strings.HasPrefix(tool.Get("type").String(), "advisor_") {
+			tools = append(tools, tool.Raw)
+		}
+	}
+	if len(tools) == 0 {
+		return sjson.DeleteBytes(body, "tools")
+	}
+	return sjson.SetRawBytes(body, "tools", []byte(rawArray(tools)))
+}
+
+// promoteMessageEffort sets the effort for the whole request instead of from a
+// message on. The last message that sets it decides the effort of the reply.
+func promoteMessageEffort(body []byte, _ string) ([]byte, error) {
+	var messages []string
+	effort := ""
+	for _, message := range gjson.GetBytes(body, "messages").Array() {
+		config := message.Get("output_config")
+		if !config.Exists() {
+			messages = append(messages, message.Raw)
+			continue
+		}
+		if value := config.Get("effort").String(); value != "" {
+			effort = value
+		}
+		// A system message without content is there only for its effort.
+		if message.Get("role").String() == "system" && len(contentBlocks(message)) == 0 {
+			continue
+		}
+		raw, err := sjson.Delete(message.Raw, "output_config")
+		if err != nil {
+			return nil, err
+		}
+		messages = append(messages, raw)
+	}
+	body, err := sjson.SetRawBytes(body, "messages", []byte(rawArray(messages)))
+	if err != nil || effort == "" {
+		return body, err
+	}
+	return sjson.SetBytes(body, "output_config.effort", effort)
+}
+
+// hideProgressUpdates asks for "omitted" thinking, which is "updates" without
+// the model's notes between tool calls.
+func hideProgressUpdates(body []byte, _ string) ([]byte, error) {
+	if gjson.GetBytes(body, "thinking.display").String() != "updates" {
+		return body, nil
+	}
+	return sjson.SetBytes(body, "thinking.display", "omitted")
+}
+
+// liftToolResultCacheControl moves a cache breakpoint from inside a tool result
+// to the tool result, where the upstream takes it.
+func liftToolResultCacheControl(body []byte, _ string) ([]byte, error) {
+	return editContentBlocks(body, func(_ string, block gjson.Result) (string, error) {
+		content := block.Get("content")
+		if block.Get("type").String() != "tool_result" || !content.IsArray() {
+			return block.Raw, nil
+		}
+		var nested []string
+		breakpoint := ""
+		for _, item := range content.Array() {
+			raw := item.Raw
+			if cacheControl := item.Get("cache_control"); cacheControl.Exists() {
+				breakpoint = cacheControl.Raw
+				var err error
+				if raw, err = sjson.Delete(raw, "cache_control"); err != nil {
+					return "", err
+				}
+			}
+			nested = append(nested, raw)
+		}
+		if breakpoint == "" {
+			return block.Raw, nil
+		}
+		raw, err := sjson.SetRaw(block.Raw, "content", rawArray(nested))
+		if err != nil || block.Get("cache_control").Exists() {
+			return raw, err
+		}
+		return sjson.SetRaw(raw, "cache_control", breakpoint)
+	})
+}
+
+// closeOutputSchema closes the objects of the output schema that do not say
+// whether they are open, as the official SDKs do. One the client opened stays
+// open, and its rejection stands.
+func closeOutputSchema(body []byte, _ string) ([]byte, error) {
+	const path = "output_config.format.schema"
+	return sjson.SetRawBytes(body, path, []byte(closeObjectSchemas(gjson.GetBytes(body, path), false)))
+}
+
+// closeObjectSchemas keeps the order of the members, because the model writes
+// properties in that order. named tells an object that maps names to schemas
+// from a schema.
+func closeObjectSchemas(schema gjson.Result, named bool) string {
+	if schema.IsArray() {
+		var items []string
+		for _, item := range schema.Array() {
+			items = append(items, closeObjectSchemas(item, false))
+		}
+		return rawArray(items)
+	}
+	if !schema.IsObject() {
+		return schema.Raw
+	}
+	var members []string
+	schema.ForEach(func(key, value gjson.Result) bool {
+		raw := value.Raw
+		switch name := key.String(); {
+		case named, slices.Contains([]string{"items", "anyOf", "allOf", "oneOf"}, name):
+			raw = closeObjectSchemas(value, false)
+		case slices.Contains([]string{"properties", "$defs", "definitions"}, name):
+			raw = closeObjectSchemas(value, true)
+		}
+		members = append(members, key.Raw+":"+raw)
+		return true
+	})
+	isObject := slices.ContainsFunc(schema.Get("type").Array(), func(kind gjson.Result) bool { return kind.String() == "object" })
+	if !named && isObject && !schema.Get("additionalProperties").Exists() {
+		members = append(members, `"additionalProperties":false`)
+	}
+	return "{" + strings.Join(members, ",") + "}"
 }
