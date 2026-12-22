@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -165,6 +166,40 @@ func exerciseUSDWallet(t *testing.T, id, other int) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(100), credits)
 	assert.Equal(t, int64(115), spent)
+
+	// Only a hold without a terminal entry expires, counted from its last
+	// authorization, and exactly one of several nodes closes it.
+	require.NoError(t, CreditUSD(id, 100, "expiry"))
+	for _, ref := range []string{"expired-charge", "expired-refund", "renewed", "recent"} {
+		require.NoError(t, StartUSD(id, ref, 10, quote))
+	}
+	require.NoError(t, DB.Model(&USDEntry{}).Where("user_id = ? AND reference <> ?", id, "recent").Update("created_at", 1000).Error)
+	require.NoError(t, ReserveUSD(id, "renewed", 20, quote))
+	holds, err := ExpiredUSDHolds(1000, 1001)
+	require.NoError(t, err)
+	require.Len(t, holds, 2)
+	assert.Equal(t, []string{"expired-charge", "expired-refund"}, []string{holds[0].Reference, holds[1].Reference})
+	for _, window := range [][2]int64{{999, 1000}, {1001, 1002}} {
+		none, err := ExpiredUSDHolds(window[0], window[1])
+		require.NoError(t, err)
+		assert.Empty(t, none)
+	}
+	for i, hold := range holds {
+		var closed [2]bool
+		var closeErrs [2]error
+		for n := range closed {
+			wg.Go(func() { closed[n], closeErrs[n] = CloseUSDHold(hold, 7, i == 0) })
+		}
+		wg.Wait()
+		require.NoError(t, errors.Join(closeErrs[:]...))
+		assert.NotEqual(t, closed[0], closed[1])
+	}
+	require.NoError(t, RefundUSD(id, "renewed"))
+	require.NoError(t, RefundUSD(id, "recent"))
+	account, err = GetUSDAccount(id)
+	require.NoError(t, err)
+	assert.Equal(t, int64(-15+100-7), account.Balance)
+	assert.Zero(t, account.Held)
 
 	quote.Version = 1
 	require.NoError(t, CreditUSD(other, common.MaxWalletQuota, "max"))

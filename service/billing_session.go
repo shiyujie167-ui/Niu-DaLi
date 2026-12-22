@@ -35,6 +35,7 @@ type BillingSession struct {
 	extraReserved    int    // 发送前补充预扣的额度（订阅退款时需要单独回滚）
 	trusted          bool   // 是否命中信任额度旁路
 	fundingSettled   bool   // funding.Settle 已成功，资金来源已提交
+	settling         bool   // USD 结算写库失败，正在后台重试
 	settled          bool   // Settle 全部完成（资金 + 令牌）
 	refunded         bool   // Refund 已调用
 	lang             string // 请求声明的语言，为空表示未声明
@@ -80,7 +81,7 @@ func (f *usdFunding) Settle(delta int) error {
 }
 
 func (f *usdFunding) Refund() error {
-	return refundWithRetry(func() error { return model.RefundUSD(f.userID, f.requestID) })
+	return model.RefundUSD(f.userID, f.requestID)
 }
 
 // Settle 根据实际消耗额度进行结算。
@@ -93,7 +94,7 @@ func (s *BillingSession) Settle(actualQuota int) error {
 		return nil
 	}
 	usd := s.funding.Source() == BillingSourceUSD
-	if usd && (s.refunded || actualQuota < 0 || actualQuota > common.MaxQuota) {
+	if usd && (s.refunded || s.settling || actualQuota < 0 || actualQuota > common.MaxQuota) {
 		return model.ErrUSDConflict
 	}
 	delta := actualQuota - s.preConsumedQuota
@@ -104,10 +105,25 @@ func (s *BillingSession) Settle(actualQuota int) error {
 	// 1) 调整资金来源（仅在尚未提交时执行，防止重复调用）
 	if !s.fundingSettled {
 		if err := s.funding.Settle(delta); err != nil {
+			if usd && !usdAnswered(err) {
+				// The customer already has the answer, so keep trying to charge
+				// for it. Until then the session accepts no refund.
+				s.settling = true
+				retryUSD(s.relayInfo.UserId, s.relayInfo.RequestId, func() error { return s.funding.Settle(delta) }, func() {
+					s.mu.Lock()
+					defer s.mu.Unlock()
+					_ = s.commitSettleLocked(delta)
+				})
+			}
 			return err
 		}
-		s.fundingSettled = true
 	}
+	return s.commitSettleLocked(delta)
+}
+
+// commitSettleLocked 在资金来源提交后调整令牌额度并结束会话。
+func (s *BillingSession) commitSettleLocked(delta int) error {
+	s.fundingSettled = true
 	// 2) 调整令牌额度
 	var tokenErr error
 	if delta != 0 && !s.relayInfo.IsPlayground {
@@ -157,20 +173,7 @@ func (s *BillingSession) Refund(c *gin.Context) {
 	subscriptionId := s.relayInfo.SubscriptionId
 	funding := s.funding
 
-	refund := func() {
-		// 1) 退还资金来源
-		if err := funding.Refund(); err != nil {
-			common.SysLog(common.LogText("error refunding billing source: %s", err.Error()))
-			if funding.Source() == BillingSourceUSD {
-				return // A conflicting terminal charge must not also refund the token.
-			}
-		}
-		if extraReserved > 0 && funding.Source() == BillingSourceSubscription && subscriptionId > 0 {
-			if err := model.PostConsumeUserSubscriptionDelta(subscriptionId, -int64(extraReserved)); err != nil {
-				common.SysLog(common.LogText("error refunding subscription extra reserved quota: %s", err.Error()))
-			}
-		}
-		// 2) 退还令牌额度
+	refundToken := func() {
 		if tokenConsumed > 0 && !isPlayground {
 			if err := model.IncreaseTokenQuota(tokenId, tokenKey, tokenConsumed); err != nil {
 				common.SysLog(common.LogText("error refunding token quota: %s", err.Error()))
@@ -178,10 +181,31 @@ func (s *BillingSession) Refund(c *gin.Context) {
 		}
 	}
 	if funding.Source() == BillingSourceUSD {
-		refund()
+		err := funding.Refund()
+		if err == nil {
+			refundToken()
+			return
+		}
+		// A conflicting terminal charge must not also refund the token.
+		common.SysLog(common.LogText("error refunding billing source: %s", err.Error()))
+		if !usdAnswered(err) {
+			retryUSD(s.relayInfo.UserId, s.relayInfo.RequestId, funding.Refund, refundToken)
+		}
 		return
 	}
-	gopool.Go(refund)
+	gopool.Go(func() {
+		// 1) 退还资金来源
+		if err := funding.Refund(); err != nil {
+			common.SysLog(common.LogText("error refunding billing source: %s", err.Error()))
+		}
+		if extraReserved > 0 && funding.Source() == BillingSourceSubscription && subscriptionId > 0 {
+			if err := model.PostConsumeUserSubscriptionDelta(subscriptionId, -int64(extraReserved)); err != nil {
+				common.SysLog(common.LogText("error refunding subscription extra reserved quota: %s", err.Error()))
+			}
+		}
+		// 2) 退还令牌额度
+		refundToken()
+	})
 }
 
 // NeedsRefund 返回是否存在需要退还的预扣状态。
@@ -192,8 +216,8 @@ func (s *BillingSession) NeedsRefund() bool {
 }
 
 func (s *BillingSession) needsRefundLocked() bool {
-	if s.settled || s.refunded || s.fundingSettled {
-		// fundingSettled 时资金来源已提交结算，不能再退预扣费
+	if s.settled || s.refunded || s.fundingSettled || s.settling {
+		// fundingSettled 时资金来源已提交结算，settling 时仍在重试结算，都不能再退预扣费
 		return false
 	}
 	if s.tokenConsumed > 0 || s.funding.Source() == BillingSourceUSD {
@@ -227,7 +251,7 @@ func (s *BillingSession) reserve(targetQuota int, requireAvailableQuota bool) er
 	defer s.mu.Unlock()
 
 	if s.funding.Source() == BillingSourceUSD {
-		if s.settled || s.refunded || targetQuota < 0 || targetQuota > common.MaxQuota {
+		if s.settled || s.refunded || s.settling || targetQuota < 0 || targetQuota > common.MaxQuota {
 			return types.NewErrorWithStatusCode(model.ErrUSDConflict, types.ErrorCodeModelPriceError, http.StatusConflict, types.ErrOptionWithSkipRetry())
 		}
 		// Refresh even for a cheaper retry, but release excess only at settlement.
@@ -307,7 +331,12 @@ func (s *BillingSession) reserveTokenThenFunding(amount int) *types.NewAPIError 
 					s.relayInfo.UserId, s.relayInfo.TokenId, amount, err.Error(), rollbackErr.Error()))
 			}
 		}
-		if s.funding.Source() == BillingSourceUSD {
+		if usd, ok := s.funding.(*usdFunding); ok {
+			if usd.quote == nil && !usdAnswered(err) {
+				// The hold may have been recorded although its confirmation was
+				// lost, and no session is left to release it.
+				retryUSD(usd.userID, usd.requestID, usd.Refund, nil)
+			}
 			if errors.Is(err, model.ErrUSDInsufficient) {
 				return types.NewErrorWithStatusCode(model.ErrUSDInsufficient, types.ErrorCodeInsufficientUserQuota, http.StatusForbidden, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 			}
