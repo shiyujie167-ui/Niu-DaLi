@@ -21,6 +21,11 @@ func ClaudeStopReasonToOpenAIFinishReason(stopReason string) string {
 		// resumable server-side loop as an incomplete response instead of a
 		// successful stop; the hosted output items preserve continuation state.
 		return "length"
+	case "schema_enforcement_failed":
+		// The output never matched the requested schema, so its JSON or tool
+		// calls can be cut short. Anthropic's own OpenAI-compatible endpoint
+		// reports "length" for it.
+		return "length"
 	case "refusal":
 		return types.FinishReasonContentFilter
 	default:
