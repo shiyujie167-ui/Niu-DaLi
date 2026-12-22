@@ -892,3 +892,102 @@ func TestConvertResponseToResponsesRestoresRecordedCustomTools(t *testing.T) {
 		})
 	}
 }
+
+// Output that never matched the requested schema must reach every target as
+// unfinished, so a client neither parses its JSON nor runs its tool calls.
+func TestConvertResponseReportsClaudeSchemaFailureAsUnfinished(t *testing.T) {
+	info := &convmeta.Values{}
+	response := claudeStreamChunk(`{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","content":[{"type":"text","text":"{\"city\":"},{"type":"tool_use","id":"toolu_1","name":"book","input":{"city":"Paris"}}],"stop_reason":"schema_enforcement_failed","usage":{"input_tokens":4,"output_tokens":2}}`)
+	stream := []*dto.ClaudeResponse{
+		claudeStreamChunk(`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","content":[],"usage":{"input_tokens":4,"output_tokens":0}}}`),
+		claudeStreamChunk(`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`),
+		claudeStreamChunk(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"{\"city\":"}}`),
+		claudeStreamChunk(`{"type":"content_block_stop","index":0}`),
+		claudeStreamChunk(`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"book","input":{}}}`),
+		claudeStreamChunk(`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"city\":\"Paris\"}"}}`),
+		claudeStreamChunk(`{"type":"content_block_stop","index":1}`),
+		claudeStreamChunk(`{"type":"message_delta","delta":{"stop_reason":"schema_enforcement_failed"},"usage":{"output_tokens":2}}`),
+		claudeStreamChunk(`{"type":"message_stop"}`),
+	}
+	assertResponses := func(t *testing.T, got *dto.OpenAIResponsesResponse) {
+		assert.Equal(t, `"incomplete"`, string(got.Status))
+		require.NotNil(t, got.IncompleteDetails)
+		assert.Equal(t, "max_output_tokens", got.IncompleteDetails.Reason)
+		require.Len(t, got.Output, 2)
+		for _, item := range got.Output {
+			assert.Equal(t, "incomplete", item.Status, item.Type)
+		}
+	}
+	tests := []struct {
+		target types.RelayFormat
+		assert func(t *testing.T, results []any)
+	}{
+		{target: types.RelayFormatOpenAI, assert: func(t *testing.T, results []any) {
+			var reasons []string
+			for _, result := range results {
+				switch value := result.(type) {
+				case *dto.OpenAITextResponse:
+					reasons = append(reasons, value.Choices[0].FinishReason)
+				case *dto.ChatCompletionsStreamResponse:
+					for _, choice := range value.Choices {
+						if choice.FinishReason != nil {
+							reasons = append(reasons, *choice.FinishReason)
+						}
+					}
+				}
+			}
+			assert.Equal(t, []string{"length"}, reasons)
+		}},
+		{target: types.RelayFormatOpenAIResponses, assert: func(t *testing.T, results []any) {
+			switch last := results[len(results)-1].(type) {
+			case *dto.OpenAIResponsesResponse:
+				assertResponses(t, last)
+			case ChatToResponsesStreamEvent:
+				assert.Equal(t, "response.incomplete", last.Type)
+				require.NotNil(t, last.Payload.Response)
+				assertResponses(t, last.Payload.Response)
+			default:
+				t.Fatalf("unexpected result %T", last)
+			}
+		}},
+		{target: types.RelayFormatGemini, assert: func(t *testing.T, results []any) {
+			var reasons []string
+			for _, result := range results {
+				gemini, ok := result.(*dto.GeminiChatResponse)
+				require.True(t, ok)
+				for _, candidate := range gemini.Candidates {
+					if candidate.FinishReason != nil {
+						reasons = append(reasons, *candidate.FinishReason)
+					}
+				}
+			}
+			assert.Equal(t, []string{"MAX_TOKENS"}, reasons)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.target), func(t *testing.T) {
+			result, err := ConvertResponse(nil, info, tt.target, response)
+			require.NoError(t, err)
+			tt.assert(t, []any{result.Value})
+		})
+		t.Run(string(tt.target)+" stream", func(t *testing.T) {
+			state, err := NewResponseStreamState(types.RelayFormatClaude, tt.target, ResponseStreamOptions{ID: "resp_1", Model: "claude-test"})
+			require.NoError(t, err)
+			var results []any
+			for _, chunk := range stream {
+				chunkResults, err := ConvertStreamResponseChunk(nil, info, state, chunk)
+				require.NoError(t, err)
+				for _, result := range chunkResults {
+					results = append(results, result.Value)
+				}
+			}
+			finals, err := FinalizeStreamResponse(nil, info, state)
+			require.NoError(t, err)
+			for _, result := range finals {
+				results = append(results, result.Value)
+			}
+			require.NotEmpty(t, results)
+			tt.assert(t, results)
+		})
+	}
+}
