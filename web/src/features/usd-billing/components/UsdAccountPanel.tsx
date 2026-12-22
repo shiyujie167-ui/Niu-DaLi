@@ -67,6 +67,7 @@ export function UsdAccountPanel(props: AccountPanelProps) {
       .flatMap((page) => page.entries)
       .map((row) => [row.id, row])
   )
+  const configured = account.enabled || account.prepared === true
   const groups = account.groups.filter((group) =>
     Object.hasOwn(account.rates, group)
   )
@@ -76,7 +77,7 @@ export function UsdAccountPanel(props: AccountPanelProps) {
         <CardHeader>
           <div className='text-muted-foreground'>{t('USD wallet')}</div>
           <CardTitle className='text-xl font-semibold tabular-nums'>
-            {account.enabled ? `${account.balance} USD` : t('Not configured')}
+            {configured ? `${account.balance} USD` : t('Not configured')}
           </CardTitle>
           <CardAction>
             <Button
@@ -90,6 +91,13 @@ export function UsdAccountPanel(props: AccountPanelProps) {
           </CardAction>
         </CardHeader>
         <CardContent className='space-y-2'>
+          {account.prepared && (
+            <p className='font-medium'>
+              {t(
+                'Not switched yet. The customer still uses the original wallet.'
+              )}
+            </p>
+          )}
           {account.held && account.held !== '0' && (
             <p>
               {t('Pre-consumed')}: {account.held} USD
@@ -98,7 +106,7 @@ export function UsdAccountPanel(props: AccountPanelProps) {
           {target === 'self' && !!account.models?.length && (
             <p>{t('Manual top-up')}: 1 U = 1 USD</p>
           )}
-          {account.enabled && (
+          {configured && (
             <>
               <p>{t('Share of official USD price')}</p>
               <div className='flex flex-wrap gap-2'>
@@ -138,13 +146,18 @@ export function UsdAccountPanel(props: AccountPanelProps) {
       )}
       {props.adminUsername !== undefined && (
         <AdminForms
-          key={JSON.stringify([props.id, account.version, account.groups])}
+          key={JSON.stringify([
+            props.id,
+            account.enabled,
+            account.version,
+            account.groups,
+          ])}
           account={account}
           username={props.adminUsername}
           id={props.id}
         />
       )}
-      {account.enabled && (
+      {configured && (
         <>
           <h3 className='font-semibold'>{t('USD ledger')}</h3>
           <UsdLedger entries={[...entries.values()]} />

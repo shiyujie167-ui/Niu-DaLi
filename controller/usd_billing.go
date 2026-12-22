@@ -28,6 +28,8 @@ func usdError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, model.ErrUSDInvalid):
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid USD billing parameters"))
+	case errors.Is(err, model.ErrUSDInsufficient):
+		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("Credit USD before switching."))
 	case errors.Is(err, model.ErrUSDConflict):
 		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("USD account changed or receipt already used"))
 	default:
@@ -94,6 +96,19 @@ func GetUSDBilling(c *gin.Context) {
 		usdError(c, err)
 		return
 	}
+	// A draft is for the operator only. The customer still uses the original
+	// wallet and must not see rates or credits that are not in use.
+	prepared := false
+	if account == nil && c.Param("id") != "" {
+		draft, err := model.GetUSDDraft(user.Id)
+		if err != nil {
+			usdError(c, err)
+			return
+		}
+		if draft != nil {
+			account, prepared = &draft.USDAccount, true
+		}
+	}
 	if !service.USDBillingEnabled() && account == nil {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
@@ -101,8 +116,11 @@ func GetUSDBilling(c *gin.Context) {
 	pv, models := service.USDCatalogInfo()
 	groups := service.GetUserUsableGroups(user.Group)
 	delete(groups, "auto")
-	data := gin.H{"enabled": account != nil, "version": 0, "balance": "0", "currency": "USD", "rates": map[string]int{}, "entries": []gin.H{}, "has_more": false,
+	data := gin.H{"enabled": account != nil && !prepared, "version": 0, "balance": "0", "currency": "USD", "rates": map[string]int{}, "entries": []gin.H{}, "has_more": false,
 		"groups": slices.Sorted(maps.Keys(groups)), "price_version": pv, "models": models}
+	if prepared {
+		data["prepared"] = true
+	}
 	if account != nil {
 		data["balance"] = formatUSD(account.Balance)
 		data["held"] = formatUSD(account.Held)
@@ -143,7 +161,50 @@ func decodeUSDRequest(c *gin.Context, body any, fields ...string) error {
 	return service.DecodeUSDObject(data, body, fields...)
 }
 
-func SetUSDBilling(c *gin.Context) {
+type usdRates struct {
+	Version *int           `json:"version"`
+	Rates   map[string]int `json:"rates"`
+}
+
+func usdRatesRequest(c *gin.Context) (*model.User, usdRates, bool) {
+	var body usdRates
+	user, ok := usdTarget(c)
+	if !ok {
+		return nil, body, false
+	}
+	if !service.USDBillingEnabled() {
+		c.AbortWithStatus(http.StatusNotFound)
+		return nil, body, false
+	}
+	if decodeUSDRequest(c, &body, "rates", "version") != nil || body.Version == nil || body.Rates == nil {
+		usdError(c, model.ErrUSDInvalid)
+		return nil, body, false
+	}
+	for group := range body.Rates {
+		if !service.IsUserSelectableGroup(user.Group, group) {
+			usdError(c, model.ErrUSDInvalid)
+			return nil, body, false
+		}
+	}
+	return user, body, true
+}
+
+// PrepareUSDBilling saves rates for a customer who keeps paying from the
+// original wallet until ActivateUSDBilling.
+func PrepareUSDBilling(c *gin.Context) {
+	user, body, ok := usdRatesRequest(c)
+	if !ok {
+		return
+	}
+	pv, _ := service.USDCatalogInfo()
+	if err := model.PrepareUSDAccount(user.Id, *body.Version, body.Rates, pv); err != nil {
+		usdError(c, err)
+		return
+	}
+	common.ApiSuccess(c, nil)
+}
+
+func ActivateUSDBilling(c *gin.Context) {
 	user, ok := usdTarget(c)
 	if !ok {
 		return
@@ -153,18 +214,24 @@ func SetUSDBilling(c *gin.Context) {
 		return
 	}
 	var body struct {
-		Version *int           `json:"version"`
-		Rates   map[string]int `json:"rates"`
+		Version int `json:"version"`
 	}
-	if decodeUSDRequest(c, &body, "rates", "version") != nil || body.Version == nil || body.Rates == nil || (*body.Version == 0 && len(body.Rates) == 0) {
+	if decodeUSDRequest(c, &body, "version") != nil {
 		usdError(c, model.ErrUSDInvalid)
 		return
 	}
-	for group := range body.Rates {
-		if !service.IsUserSelectableGroup(user.Group, group) {
-			usdError(c, model.ErrUSDInvalid)
-			return
-		}
+	pv, _ := service.USDCatalogInfo()
+	if err := model.ActivateUSDAccount(user.Id, body.Version, pv); err != nil {
+		usdError(c, err)
+		return
+	}
+	common.ApiSuccess(c, nil)
+}
+
+func SetUSDBilling(c *gin.Context) {
+	user, body, ok := usdRatesRequest(c)
+	if !ok {
+		return
 	}
 	pv, _ := service.USDCatalogInfo()
 	if err := model.SetUSDRates(user.Id, *body.Version, body.Rates, pv); err != nil {

@@ -101,7 +101,7 @@ it.each([
   }
 )
 
-it('confirms enrollment, sends only nonempty groups, then refreshes before showing credit', async () => {
+it('prepares rates without switching, sends only nonempty groups, then refreshes before showing credit', async () => {
   const get = vi
     .spyOn(api, 'get')
     .mockResolvedValueOnce({ data: { success: true, data: account } })
@@ -110,7 +110,7 @@ it('confirms enrollment, sends only nonempty groups, then refreshes before showi
         success: true,
         data: {
           ...account,
-          enabled: true,
+          prepared: true,
           version: 1,
           rates: { 'dev.team': 2500 },
         },
@@ -124,7 +124,7 @@ it('confirms enrollment, sends only nonempty groups, then refreshes before showi
   const input = await screen.findByLabelText('dev.team (%)')
   expect(screen.queryByRole('button', { name: 'Credit USD' })).toBeNull()
   await userEvent.click(
-    screen.getByRole('button', { name: 'Enable USD billing' })
+    screen.getByRole('button', { name: 'Prepare USD account' })
   )
   expect(await screen.findByRole('alert')).toHaveTextContent(
     'Set at least one group rate'
@@ -132,22 +132,115 @@ it('confirms enrollment, sends only nonempty groups, then refreshes before showi
   expect(screen.queryByRole('alertdialog')).toBeNull()
   await userEvent.type(input, '101')
   await userEvent.click(
-    screen.getByRole('button', { name: 'Enable USD billing' })
+    screen.getByRole('button', { name: 'Prepare USD account' })
   )
   await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'))
   await userEvent.clear(input)
   await userEvent.type(input, '25{Enter}')
   const confirm = within(await screen.findByRole('alertdialog'))
   expect(confirm.getByText('dev.team: 25%')).toBeVisible()
+  expect(
+    confirm.getByText(
+      'Not switched yet. The customer still uses the original wallet.'
+    )
+  ).toBeVisible()
+  expect(confirm.queryByText(/cannot switch back/)).toBeNull()
   expect(put).not.toHaveBeenCalled()
   await userEvent.click(confirm.getByRole('button', { name: 'Confirm' }))
   await screen.findByRole('button', { name: 'Credit USD' })
-  expect(put).toHaveBeenCalledWith(
-    '/api/user/7/usd',
+  // Never the path that changes an account in use.
+  expect(put).toHaveBeenCalledExactlyOnceWith(
+    '/api/user/7/usd/prepare',
     { version: 0, rates: { 'dev.team': 2500 } },
     expect.objectContaining({ skipAuthRefresh: true })
   )
   expect(get).toHaveBeenLastCalledWith('/api/user/7/usd', expect.anything())
+  expect(screen.getByText('0 USD')).toBeVisible()
+})
+
+it.each([
+  { state: { balance: '0' }, hint: 'Credit USD before switching.' },
+  { state: { balance: '-0.5' }, hint: 'Credit USD before switching.' },
+  {
+    state: { balance: '10', catalog_matches: false },
+    hint: 'Prices changed. Save the rates again before switching.',
+  },
+])('blocks the switch and says why ($hint)', async ({ state, hint }) => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        ...account,
+        prepared: true,
+        version: 2,
+        rates: { alpha: 8000 },
+        ...state,
+      },
+    },
+  })
+  await openMenu()
+  await userEvent.click(screen.getByRole('menuitem', { name: 'USD billing' }))
+  const button = await screen.findByRole('button', {
+    name: 'Switch to USD billing',
+  })
+  expect(button).toBeDisabled()
+  expect(button).toHaveAccessibleDescription(hint)
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled()
+})
+
+it('switches a funded customer only after an explicit confirmation of the saved rates', async () => {
+  const prepared = {
+    ...account,
+    prepared: true,
+    catalog_matches: true,
+    version: 2,
+    balance: '10',
+    rates: { alpha: 8000 },
+  }
+  vi.spyOn(api, 'get')
+    .mockResolvedValueOnce({ data: { success: true, data: prepared } })
+    .mockResolvedValue({
+      data: {
+        success: true,
+        data: { ...prepared, prepared: undefined, enabled: true },
+      },
+    })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true } })
+  await openMenu()
+  await userEvent.click(screen.getByRole('menuitem', { name: 'USD billing' }))
+  const button = await screen.findByRole('button', {
+    name: 'Switch to USD billing',
+  })
+  const input = screen.getByLabelText('alpha (%)')
+  await userEvent.type(input, '.5')
+  expect(button).toBeDisabled()
+  expect(button).toHaveAccessibleDescription('Save the rates before switching.')
+  await userEvent.clear(input)
+  await userEvent.type(input, '80')
+  await userEvent.click(button)
+  const confirm = within(await screen.findByRole('alertdialog'))
+  expect(
+    confirm.getByText('You cannot switch back here after enabling USD billing.')
+  ).toBeVisible()
+  expect(confirm.getByText('USD wallet: 10 USD')).toBeVisible()
+  expect(confirm.getByText('alpha: 80%')).toBeVisible()
+  await userEvent.click(confirm.getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  expect(post).not.toHaveBeenCalled()
+  await userEvent.click(button)
+  await userEvent.click(await screen.findByRole('button', { name: 'Confirm' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('button', { name: 'Switch to USD billing' })
+    ).toBeNull()
+  )
+  expect(post).toHaveBeenCalledExactlyOnceWith(
+    '/api/user/7/usd/activate',
+    { version: 2 },
+    { skipAuthRefresh: true }
+  )
   expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
 })
 

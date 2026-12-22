@@ -29,6 +29,14 @@ type USDAccount struct {
 	Rates        map[string]int `json:"rates" gorm:"serializer:json;type:text;not null"`
 }
 
+// USDDraft holds the rates and confirmed credits of a customer who still pays
+// from the original wallet. Keep it out of usd_accounts: releases without
+// drafts treat every row there as in use, so neither a rolling deploy nor a
+// rollback may find a prepared customer in that table.
+type USDDraft struct {
+	USDAccount
+}
+
 type USDQuote struct {
 	TokenID      int    `json:"-"`
 	Group        string `json:"group" gorm:"column:billing_group;size:64"`
@@ -65,6 +73,18 @@ func GetUSDAccount(userID int) (*USDAccount, error) {
 		return nil, result.Error
 	}
 	return &account, nil
+}
+
+func GetUSDDraft(userID int) (*USDDraft, error) {
+	if userID <= 0 {
+		return nil, ErrUSDInvalid
+	}
+	var draft USDDraft
+	result := DB.Where("user_id = ?", userID).Find(&draft)
+	if result.Error != nil || result.RowsAffected == 0 {
+		return nil, result.Error
+	}
+	return &draft, nil
 }
 
 // Keep an already-issued Redis identity from becoming authority for a new
@@ -155,47 +175,122 @@ func validUSDLabel(s string, limit int) bool {
 	return s != "" && len(s) <= limit && strings.TrimSpace(s) == s && !strings.ContainsRune(s, 0) && utf8.ValidString(s)
 }
 
-// SetUSDRates creates an account at version 1 or replaces just its rate map
-// under optimistic concurrency. Wallet operations do not invalidate quotes.
-func SetUSDRates(userID, expectedVersion int, rates map[string]int, priceVersion string) error {
+func nextUSDRates(userID, expectedVersion int, rates map[string]int, priceVersion string) (*USDAccount, error) {
 	if !validUSDLabel(priceVersion, 128) {
-		return ErrUSDInvalid
+		return nil, ErrUSDInvalid
 	}
 	if userID <= 0 || expectedVersion < 0 || expectedVersion >= common.MaxQuota || rates == nil {
-		return ErrUSDInvalid
+		return nil, ErrUSDInvalid
 	}
 	for group, rate := range rates {
 		if !validUSDLabel(group, 64) || strings.EqualFold(group, "auto") || rate < 1 || rate > 10000 {
-			return ErrUSDInvalid
+			return nil, ErrUSDInvalid
 		}
 	}
 	// Fit MySQL TEXT even if the server allows truncating writes.
 	if data, err := common.Marshal(rates); err != nil || len(data) > 65535 {
+		return nil, ErrUSDInvalid
+	}
+	return &USDAccount{UserID: userID, Version: expectedVersion + 1, Rates: rates, PriceVersion: priceVersion}, nil
+}
+
+// lockUSDEnrollment serializes preparing and switching one customer, and
+// rejects both once the account is in use.
+func lockUSDEnrollment(tx *gorm.DB, userID int) error {
+	var user User
+	result := lockForUpdate(tx).Select("id", "status").Where("id = ?", userID).Find(&user)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 || user.Status != common.UserStatusEnabled {
 		return ErrUSDInvalid
 	}
-	next := USDAccount{UserID: userID, Version: expectedVersion + 1, Rates: rates, PriceVersion: priceVersion}
-	if expectedVersion == 0 {
-		return DB.Transaction(func(tx *gorm.DB) error {
-			var user User
-			result := lockForUpdate(tx).Select("id").Where("id = ?", userID).Find(&user)
-			if result.Error != nil {
-				return result.Error
-			}
-			if result.RowsAffected == 0 {
-				return ErrUSDInvalid
-			}
+	var count int64
+	if err := tx.Model(&USDAccount{}).Where("user_id = ?", userID).Count(&count).Error; err != nil {
+		return err
+	}
+	if count != 0 {
+		return ErrUSDConflict
+	}
+	return nil
+}
+
+// PrepareUSDAccount creates a draft at version 1 or replaces just its rates
+// under optimistic concurrency. The customer's billing does not change.
+func PrepareUSDAccount(userID, expectedVersion int, rates map[string]int, priceVersion string) error {
+	next, err := nextUSDRates(userID, expectedVersion, rates, priceVersion)
+	if err != nil {
+		return err
+	}
+	if len(rates) == 0 {
+		return ErrUSDInvalid
+	}
+	draft := USDDraft{USDAccount: *next}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockUSDEnrollment(tx, userID); err != nil {
+			return err
+		}
+		if expectedVersion == 0 {
 			var count int64
-			if err := tx.Model(&USDAccount{}).Where("user_id = ?", userID).Count(&count).Error; err != nil {
+			if err := tx.Model(&USDDraft{}).Where("user_id = ?", userID).Count(&count).Error; err != nil {
 				return err
 			}
 			if count != 0 {
 				return ErrUSDConflict
 			}
-			return tx.Create(&next).Error
-		})
+			return tx.Create(&draft).Error
+		}
+		result := tx.Model(&USDDraft{}).Where("user_id = ? AND version = ?", userID, expectedVersion).
+			Select("Rates", "Version", "PriceVersion").Updates(&draft)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrUSDConflict
+		}
+		return nil
+	})
+}
+
+// ActivateUSDAccount moves a funded draft into use, which permanently selects
+// USD billing. Without a balance or with outdated prices every request of the
+// customer would be rejected, so neither may be switched.
+func ActivateUSDAccount(userID, expectedVersion int, priceVersion string) error {
+	if userID <= 0 || expectedVersion <= 0 || !validUSDLabel(priceVersion, 128) {
+		return ErrUSDInvalid
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockUSDEnrollment(tx, userID); err != nil {
+			return err
+		}
+		// The lock keeps a concurrent credit from landing on the removed draft.
+		var draft USDDraft
+		result := lockForUpdate(tx).Where("user_id = ?", userID).Find(&draft)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 || draft.Version != expectedVersion || draft.PriceVersion != priceVersion || len(draft.Rates) == 0 {
+			return ErrUSDConflict
+		}
+		if draft.Balance <= 0 {
+			return ErrUSDInsufficient
+		}
+		if err := tx.Create(&draft.USDAccount).Error; err != nil {
+			return err
+		}
+		return tx.Where("user_id = ?", userID).Delete(&USDDraft{}).Error
+	})
+}
+
+// SetUSDRates replaces just the rate map of an account in use under optimistic
+// concurrency. Wallet operations do not invalidate quotes.
+func SetUSDRates(userID, expectedVersion int, rates map[string]int, priceVersion string) error {
+	next, err := nextUSDRates(userID, expectedVersion, rates, priceVersion)
+	if err != nil {
+		return err
 	}
 	result := DB.Model(&USDAccount{}).Where("user_id = ? AND version = ?", userID, expectedVersion).
-		Select("Rates", "Version", "PriceVersion").Updates(&next)
+		Select("Rates", "Version", "PriceVersion").Updates(next)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -250,6 +345,7 @@ func USDTokenSpent(userID, tokenID int) (int64, error) {
 	return units, err
 }
 
+// CreditUSD funds the account in use, or the draft of a prepared customer.
 func CreditUSD(userID int, amount int64, receipt string) error {
 	return postUSD(USDEntry{UserID: userID, Reference: receipt, Kind: "credit", Amount: amount}, false)
 }
@@ -289,12 +385,23 @@ func postUSD(entry USDEntry, firstOnly bool) error {
 	}
 	entry.JournalKey = hex.EncodeToString(common.Sha256Raw(fmt.Appendf(nil, "%d:%s", scope, entry.Reference)))
 	return DB.Transaction(func(tx *gorm.DB) error {
+		// Lock the draft before the account, so that a credit racing the switch
+		// waits for it and then finds the account in use.
+		var draft USDDraft
+		if entry.Kind == "credit" {
+			if err := lockForUpdate(tx).Where("user_id = ?", entry.UserID).Find(&draft).Error; err != nil {
+				return err
+			}
+		}
 		var account USDAccount
 		result := lockForUpdate(tx).Where("user_id = ?", entry.UserID).Find(&account)
 		if result.Error != nil {
 			return result.Error
 		}
-		if result.RowsAffected == 0 {
+		prepared := result.RowsAffected == 0 && draft.UserID != 0
+		if prepared {
+			account = draft.USDAccount
+		} else if result.RowsAffected == 0 {
 			return ErrUSDConflict
 		}
 		var last USDEntry
@@ -380,8 +487,14 @@ func postUSD(entry USDEntry, firstOnly bool) error {
 			return ErrUSDInvalid
 		}
 		entry.Balance = account.Balance
-		if err := tx.Model(&account).Select("Balance", "Held").Updates(&account).Error; err != nil {
-			return err
+		if prepared {
+			draft.USDAccount = account
+			result = tx.Model(&draft).Select("Balance", "Held").Updates(&draft)
+		} else {
+			result = tx.Model(&account).Select("Balance", "Held").Updates(&account)
+		}
+		if result.Error != nil {
+			return result.Error
 		}
 		return tx.Create(&entry).Error
 	})

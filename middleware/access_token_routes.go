@@ -67,6 +67,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/user/self/usd":                       accessTokenScopeRule("wallet:read"),
 	"GET /api/user/:id/usd":                        accessTokenSessionRule,
 	"PUT /api/user/:id/usd":                        accessTokenSessionRule,
+	"PUT /api/user/:id/usd/prepare":                accessTokenSessionRule,
+	"POST /api/user/:id/usd/activate":              accessTokenSessionRule,
 	"POST /api/user/:id/usd/credit":                accessTokenSessionRule,
 	"GET /api/user/self/groups":                    accessTokenScopeRule("profile:read"),
 	"GET /api/user/self":                           accessTokenScopeRule("profile:read"),

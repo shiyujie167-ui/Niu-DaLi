@@ -28,14 +28,14 @@ func TestUSDAccountHTTP(t *testing.T) {
 	t.Setenv("TEST_MANAGE_USER_DIALECT", "sqlite")
 	db := setupManageUserTestDB(t)
 	t.Cleanup(service.PreserveUSDBilling())
-	require.NoError(t, db.AutoMigrate(&model.USDAccount{}, &model.USDEntry{}, &model.Token{}, &model.Channel{}, &model.UserSubscription{}))
+	require.NoError(t, db.AutoMigrate(&model.USDAccount{}, &model.USDDraft{}, &model.USDEntry{}, &model.Token{}, &model.Channel{}, &model.UserSubscription{}))
 	const user = 501
 	const legacy = 502
 	const legacyQuota = 50 * relaycommon.USDQuotaPerUnit
 	for _, id := range []int{user, legacy} {
 		require.NoError(t, db.Create(&model.User{Id: id, AffCode: fmt.Sprint(id), Username: fmt.Sprintf("fixture%d", id), Status: common.UserStatusEnabled, Role: common.RoleCommonUser, Group: "default", Quota: legacyQuota}).Error)
 	}
-	token := model.Token{Id: 61, UserId: user, Key: "usd-local-fixture", Name: "fixture", Group: "default", RemainQuota: 20 * relaycommon.USDQuotaPerUnit, Status: common.TokenStatusEnabled}
+	token := model.Token{Id: 61, UserId: user, Key: "usd-local-fixture", Name: "fixture", Group: "default", RemainQuota: 60 * relaycommon.USDQuotaPerUnit, Status: common.TokenStatusEnabled}
 	require.NoError(t, db.Create(&token).Error)
 	legacyToken := model.Token{Id: 62, UserId: legacy, Key: "legacy-local-fixture", Name: "legacy", Group: "default", RemainQuota: legacyQuota, Status: common.TokenStatusEnabled}
 	require.NoError(t, db.Create(&legacyToken).Error)
@@ -80,6 +80,8 @@ func TestUSDAccountHTTP(t *testing.T) {
 		c.Next()
 	})
 	router.PUT("/api/user/:id/usd", SetUSDBilling)
+	router.PUT("/api/user/:id/usd/prepare", PrepareUSDBilling)
+	router.POST("/api/user/:id/usd/activate", ActivateUSDBilling)
 	router.GET("/api/user/:id/usd", GetUSDBilling)
 	router.POST("/api/user/:id/usd/credit", CreditUSDBilling)
 	router.GET("/api/user/self/usd", GetUSDBilling)
@@ -108,6 +110,8 @@ func TestUSDAccountHTTP(t *testing.T) {
 		return w.Body.String()
 	}
 	const endpoint = "/api/user/501/usd"
+	const prepare = endpoint + "/prepare"
+	const activate = endpoint + "/activate"
 	const enroll = `{"version":0,"rates":{"default":2500}}`
 	const payment = `{"amount":"10.00","receipt":"synthetic-order-1"}`
 	// Old customer under the same model/group keeps exactly the same quote.
@@ -132,17 +136,28 @@ func TestUSDAccountHTTP(t *testing.T) {
 		"billing_setting.billing_expr": `{"gpt-4o":"tier(\"retail\", p * 70 + c * 210)"}`,
 	}))
 	before := legacyPrice()
-	send("PUT", endpoint, enroll, 404)
+	send("PUT", prepare, enroll, 404)
+	send("POST", activate, `{"version":1}`, 404)
 	require.NoError(t, service.InitUSDBilling(path))
 	role = common.RoleCommonUser
-	send("PUT", endpoint, enroll, 403)
+	send("PUT", prepare, enroll, 403)
+	send("POST", activate, `{"version":1}`, 403)
 	send("POST", endpoint+"/credit", payment, 403)
 	role = common.RoleRootUser
-	send("PUT", endpoint, `{"version":0,"rates":{"default":0}}`, 400)
-	send("PUT", endpoint, `{"version":0,"rates":{"unapproved":2000}}`, 400)
-	send("PUT", endpoint, `{"version":0,"rates":{"default":10000,"default":10}}`, 400)
-	send("PUT", endpoint, enroll, 200)
+	send("PUT", prepare, `{"version":0,"rates":{"default":0}}`, 400)
+	send("PUT", prepare, `{"version":0,"rates":{"unapproved":2000}}`, 400)
+	send("PUT", prepare, `{"version":0,"rates":{"default":10000,"default":10}}`, 400)
+	send("PUT", prepare, `{"version":0,"rates":{}}`, 400)
+	// Saving rates on a customer who is not in USD must never enroll them.
 	send("PUT", endpoint, enroll, 409)
+	send("POST", activate, `{"version":0}`, 400)
+	send("POST", endpoint+"/credit", payment, 409)
+	send("PUT", prepare, `{"version":0,"rates":{"default":5000}}`, 200)
+	send("PUT", prepare, enroll, 409)
+	send("PUT", prepare, `{"version":1,"rates":{"default":2500}}`, 200)
+	send("PUT", endpoint, `{"version":2,"rates":{"default":2500}}`, 409)
+	// An unfunded switch would reject every request of the customer.
+	send("POST", activate, `{"version":2}`, 409)
 	for _, bad := range []string{"0", "-0.01", "0.001", "1e6", "1000000.01"} {
 		send("POST", endpoint+"/credit", fmt.Sprintf(`{"amount":%q,"receipt":"test-123"}`, bad), 400)
 	}
@@ -152,6 +167,35 @@ func TestUSDAccountHTTP(t *testing.T) {
 	send("POST", endpoint+"/credit", payment, 200)
 	send("POST", endpoint+"/credit", strings.Replace(payment, "10.00", "12", 1), 409)
 	require.Equal(t, before, legacyPrice())
+	prepared := send("GET", endpoint, "", 200)
+	for _, want := range []string{`"enabled":false`, `"prepared":true`, `"version":2`, `"balance":"10"`, `"default":2500`, "synthetic-order-1"} {
+		require.Contains(t, prepared, want)
+	}
+	// Until the switch the customer keeps the original wallet in every way and
+	// is not told about the pending rates or credit.
+	const request = `{"model":"gpt-4o","messages":[{"role":"user","content":"test"}]}`
+	role, id = common.RoleCommonUser, user
+	send("POST", "/voucher", "{}", 204)
+	self := send("GET", "/api/user/self/usd", "", 200)
+	require.Contains(t, self, `"enabled":false`)
+	require.NotContains(t, self, "prepared")
+	require.NotContains(t, self, "synthetic-order")
+	require.NotContains(t, self, "2500")
+	require.Contains(t, send("POST", "/v1/chat/completions", request, 200), "done")
+	require.EqualValues(t, 1, calls.Load())
+	spentBefore := 28 * int(common.QuotaPerUnit)
+	u, err := model.GetUserById(user, false)
+	require.NoError(t, err)
+	require.Equal(t, legacyQuota-spentBefore, u.Quota)
+	account, err := model.GetUSDAccount(user)
+	require.NoError(t, err)
+	require.Nil(t, account)
+	role, id = common.RoleRootUser, 999
+	send("POST", activate, `{"version":1}`, 409)
+	send("POST", activate, `{"version":2}`, 200)
+	send("POST", activate, `{"version":2}`, 409)
+	send("PUT", prepare, `{"version":0,"rates":{"default":2500}}`, 409)
+	require.Contains(t, send("GET", endpoint, "", 200), `"enabled":true`)
 	role, id = common.RoleCommonUser, legacy
 	send("POST", "/voucher", "{}", 204)
 	require.NotContains(t, send("GET", "/api/user/self/usd", "", 200), "synthetic-order")
@@ -159,10 +203,9 @@ func TestUSDAccountHTTP(t *testing.T) {
 	send("POST", "/voucher", "{}", 403)
 	require.Contains(t, send("GET", "/api/user/self/usd", "", 200), `"balance":"10"`)
 	send("GET", "/api/user/502/usd", "", 403)
-	const request = `{"model":"gpt-4o","messages":[{"role":"user","content":"test"}]}`
 	require.Contains(t, send("POST", "/v1/chat/completions", request, 200), "done")
-	require.EqualValues(t, 1, calls.Load())
-	account, err := model.GetUSDAccount(user)
+	require.EqualValues(t, 2, calls.Load())
+	account, err = model.GetUSDAccount(user)
 	require.NoError(t, err)
 	// 100k input at $10/M + 100k output at $30/M = $4. Pay 25% once.
 	require.EqualValues(t, 9*relaycommon.USDQuotaPerUnit, account.Balance)
@@ -179,10 +222,10 @@ func TestUSDAccountHTTP(t *testing.T) {
 	require.EqualValues(t, relaycommon.USDQuotaPerUnit, spent)
 	require.Contains(t, send("GET", "/api/user/self/usd?limit=1", "", 200), `"has_more":true`)
 	require.Contains(t, send("GET", "/api/user/self/usd?limit=1", "", 200), `"list_usd":"4"`)
-	u, err := model.GetUserById(user, false)
+	u, err = model.GetUserById(user, false)
 	require.NoError(t, err)
-	require.Equal(t, legacyQuota, u.Quota)
-	require.Zero(t, u.UsedQuota)
+	require.Equal(t, legacyQuota-spentBefore, u.Quota)
+	require.Equal(t, spentBefore, u.UsedQuota)
 	// Send the identical payload through the same mock with no USD enrollment.
 	// The other customer still pays the retail $28 equivalent (no 25% rate).
 	id = legacy
@@ -214,7 +257,7 @@ func TestUSDAccountHTTP(t *testing.T) {
 	send("POST", "/v1/chat/completions", request, 403)
 	require.Equal(t, oldCalls, calls.Load())
 	role, id = common.RoleRootUser, 999
-	send("PUT", endpoint, `{"version":1,"rates":{"default":2500}}`, 200)
+	send("PUT", endpoint, `{"version":2,"rates":{"default":2500}}`, 200)
 	role, id = common.RoleCommonUser, user
 	for _, price := range []struct{ model, original, charged string }{
 		{"claude-opus-4-8", "3", "0.75"},
@@ -246,7 +289,7 @@ func TestUSDAccountHTTP(t *testing.T) {
 	require.Error(t, service.CheckUSDRoute(ctx, user))
 	require.NoError(t, service.CheckUSDRoute(ctx, legacy))
 	role, id = common.RoleRootUser, 999
-	send("PUT", endpoint, `{"version":2,"rates":{}}`, 200)
+	send("PUT", endpoint, `{"version":3,"rates":{}}`, 200)
 	role, id = common.RoleCommonUser, user
 	send("POST", "/v1/chat/completions", request, 403)
 	require.Equal(t, attempts, calls.Load())

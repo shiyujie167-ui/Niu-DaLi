@@ -156,6 +156,8 @@ func SetApiRouter(router *gin.Engine) {
 			usdRoute := userRoute.Group("/:id/usd", middleware.DisableCache(), middleware.RootAuth())
 			usdRoute.GET("", controller.GetUSDBilling)
 			usdRoute.PUT("", middleware.CriticalRateLimit(), controller.SetUSDBilling)
+			usdRoute.PUT("/prepare", middleware.CriticalRateLimit(), controller.PrepareUSDBilling)
+			usdRoute.POST("/activate", middleware.CriticalRateLimit(), controller.ActivateUSDBilling)
 			usdRoute.POST("/credit", middleware.CriticalRateLimit(), controller.CreditUSDBilling)
 
 			adminRoute := userRoute.Group("/")

@@ -48,7 +48,7 @@ func TestUSDWallet(t *testing.T) {
 			t.Cleanup(func() {
 				DB = oldDB
 				common.SetMainDatabaseType(oldType)
-				assert.NoError(t, db.Migrator().DropTable(&USDEntry{}, &USDAccount{}, &User{}))
+				assert.NoError(t, db.Migrator().DropTable(&USDEntry{}, &USDDraft{}, &USDAccount{}, &User{}))
 				assert.NoError(t, pool.Close())
 			})
 			var version string
@@ -57,7 +57,8 @@ func TestUSDWallet(t *testing.T) {
 			require.NoError(t, db.AutoMigrate(&User{}))
 			user := createReserveTestUser(t, 700)
 			other := createReserveTestUser(t, 800)
-			require.NoError(t, db.AutoMigrate(&USDAccount{}, &USDEntry{}))
+			require.NoError(t, db.AutoMigrate(&USDAccount{}, &USDDraft{}, &USDEntry{}))
+			exerciseUSDDraft(t, createReserveTestUser(t, 600).Id)
 			exerciseUSDWallet(t, user.Id, other.Id)
 			assert.Equal(t, 700, getUserQuotaFromDB(t, user.Id))
 			assert.Equal(t, 800, getUserQuotaFromDB(t, other.Id))
@@ -74,19 +75,19 @@ func exerciseUSDWallet(t *testing.T, id, other int) {
 	rates := map[string]int{"staff": 8000, "standard": 10000}
 	quote := USDQuote{Group: "staff", Model: "fixture", Version: 1, PriceVersion: "price-1", RateBPS: 8000}
 	for _, invalid := range []map[string]int{nil, {"": 1}, {"auto": 1}, {" staff": 1}, {"staff": 0}, {"staff": 10001}} {
-		assert.ErrorIs(t, SetUSDRates(id, 0, invalid, "price-1"), ErrUSDInvalid)
+		assert.ErrorIs(t, PrepareUSDAccount(id, 0, invalid, "price-1"), ErrUSDInvalid)
 	}
 	assert.ErrorIs(t, CreditUSD(id, 1, "before enrollment"), ErrUSDConflict)
-	assert.ErrorIs(t, SetUSDRates(other+1, 0, rates, "price-1"), ErrUSDInvalid)
-	require.NoError(t, SetUSDRates(id, 0, rates, "price-1"))
-	require.NoError(t, SetUSDRates(other, 0, rates, "price-1"))
-	assert.ErrorIs(t, SetUSDRates(id, 0, rates, "price-1"), ErrUSDConflict)
-	assert.ErrorIs(t, SetUSDRates(id, 2, rates, "price-1"), ErrUSDConflict)
-	assert.ErrorIs(t, StartUSD(id, "task", 0, quote), ErrUSDInsufficient)
+	assert.ErrorIs(t, PrepareUSDAccount(other+100, 0, rates, "price-1"), ErrUSDInvalid)
+	require.NoError(t, PrepareUSDAccount(id, 0, rates, "price-1"))
+	require.NoError(t, PrepareUSDAccount(other, 0, rates, "price-1"))
 	assert.Error(t, CreditUSD(id, -1, "negative"))
 	assert.Error(t, CreditUSD(id, common.MaxWalletQuota+1, "oversize"))
 	require.NoError(t, CreditUSD(id, 100, "receipt"))
-	require.NoError(t, DB.AutoMigrate(&USDAccount{}, &USDEntry{}))
+	require.NoError(t, ActivateUSDAccount(id, 1, "price-1"))
+	assert.ErrorIs(t, SetUSDRates(id, 0, rates, "price-1"), ErrUSDConflict)
+	assert.ErrorIs(t, SetUSDRates(id, 2, rates, "price-1"), ErrUSDConflict)
+	require.NoError(t, DB.AutoMigrate(&USDAccount{}, &USDDraft{}, &USDEntry{}))
 	require.NoError(t, CreditUSD(id, 100, "receipt"))
 	assert.ErrorIs(t, CreditUSD(id, 101, "receipt"), ErrUSDConflict)
 	assert.ErrorIs(t, CreditUSD(other, 100, "receipt"), ErrUSDConflict)
@@ -167,6 +168,7 @@ func exerciseUSDWallet(t *testing.T, id, other int) {
 
 	quote.Version = 1
 	require.NoError(t, CreditUSD(other, common.MaxWalletQuota, "max"))
+	require.NoError(t, ActivateUSDAccount(other, 1, "price-1"))
 	require.NoError(t, StartUSD(other, "refund", 50, quote))
 	assert.Error(t, CreditUSD(other, 1, "would prevent refund"))
 	require.NoError(t, RefundUSD(other, "refund"))
@@ -192,4 +194,70 @@ func exerciseUSDWallet(t *testing.T, id, other int) {
 		assert.NoError(t, refundErr)
 		assert.Equal(t, int64(common.MaxWalletQuota), account.Balance)
 	}
+}
+
+// A prepared customer must stay invisible to everything that asks whether the
+// USD account is in use, and no credit may get lost around the switch.
+func exerciseUSDDraft(t *testing.T, id int) {
+	t.Helper()
+	quote := USDQuote{Group: "staff", Model: "fixture", Version: 2, PriceVersion: "price-2", RateBPS: 2500}
+	require.NoError(t, PrepareUSDAccount(id, 0, map[string]int{"staff": 5000}, "price-1"))
+	assert.ErrorIs(t, PrepareUSDAccount(id, 0, map[string]int{"staff": 2500}, "price-1"), ErrUSDConflict)
+	assert.ErrorIs(t, ActivateUSDAccount(id, 1, "price-1"), ErrUSDInsufficient)
+	require.NoError(t, CreditUSD(id, 100, "draft-1"))
+	require.NoError(t, CreditUSD(id, 100, "draft-1"))
+	assert.ErrorIs(t, CreditUSD(id, 101, "draft-1"), ErrUSDConflict)
+	require.NoError(t, PrepareUSDAccount(id, 1, map[string]int{"staff": 2500}, "price-2"))
+	assert.ErrorIs(t, PrepareUSDAccount(id, 1, map[string]int{"staff": 1}, "price-2"), ErrUSDConflict)
+	draft, err := GetUSDDraft(id)
+	require.NoError(t, err)
+	require.NotNil(t, draft)
+	assert.Equal(t, USDAccount{UserID: id, Balance: 100, Version: 2, PriceVersion: "price-2", Rates: map[string]int{"staff": 2500}}, draft.USDAccount)
+	account, err := GetUSDAccount(id)
+	require.NoError(t, err)
+	assert.Nil(t, account)
+	assert.ErrorIs(t, StartUSD(id, "too-early", 0, quote), ErrUSDConflict)
+	assert.ErrorIs(t, SetUSDRates(id, 2, map[string]int{"staff": 1}, "price-2"), ErrUSDConflict)
+	assert.ErrorIs(t, ActivateUSDAccount(id, 1, "price-2"), ErrUSDConflict)
+	assert.ErrorIs(t, ActivateUSDAccount(id, 2, "price-1"), ErrUSDConflict)
+
+	var wg sync.WaitGroup
+	var credits, switches [2]error
+	for i, receipt := range []string{"draft-2", "draft-3"} {
+		wg.Go(func() { credits[i] = CreditUSD(id, 10, receipt) })
+		wg.Go(func() { switches[i] = ActivateUSDAccount(id, 2, "price-2") })
+	}
+	wg.Wait()
+	for _, err := range credits {
+		require.NoError(t, err)
+	}
+	if switches[0] != nil {
+		switches[0], switches[1] = switches[1], switches[0]
+	}
+	require.NoError(t, switches[0])
+	assert.ErrorIs(t, switches[1], ErrUSDConflict)
+	draft, err = GetUSDDraft(id)
+	require.NoError(t, err)
+	assert.Nil(t, draft)
+	account, err = GetUSDAccount(id)
+	require.NoError(t, err)
+	require.NotNil(t, account)
+	assert.Equal(t, USDAccount{UserID: id, Balance: 120, Version: 2, PriceVersion: "price-2", Rates: map[string]int{"staff": 2500}}, *account)
+	total, spent, err := USDAccountTotals(id)
+	require.NoError(t, err)
+	assert.Equal(t, int64(120), total)
+	assert.Zero(t, spent)
+	require.NoError(t, CreditUSD(id, 100, "draft-1"))
+	assert.ErrorIs(t, PrepareUSDAccount(id, 0, map[string]int{"staff": 1}, "price-2"), ErrUSDConflict)
+	require.NoError(t, StartUSD(id, "live", 20, quote))
+	require.NoError(t, SettleUSD(id, "live", 15, quote, ""))
+
+	// Someone enrolled on a release that ignores drafts and paid in there. The
+	// account in use wins; a leftover draft must neither take money nor replace it.
+	require.NoError(t, DB.Create(&USDDraft{USDAccount{UserID: id, Balance: 7, Version: 1, PriceVersion: "price-2", Rates: map[string]int{"staff": 1}}}).Error)
+	require.NoError(t, CreditUSD(id, 1, "after-rollback"))
+	assert.ErrorIs(t, ActivateUSDAccount(id, 1, "price-2"), ErrUSDConflict)
+	account, err = GetUSDAccount(id)
+	require.NoError(t, err)
+	assert.Equal(t, int64(106), account.Balance)
 }
