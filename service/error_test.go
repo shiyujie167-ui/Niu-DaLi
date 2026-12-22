@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -166,6 +167,32 @@ func TestRelayErrorHandlerClaudeErrorType(t *testing.T) {
 			openAIError := apiErr.ToOpenAIError()
 			assert.Equal(t, tc.openAIType, openAIError.Type)
 			assert.Equal(t, tc.openAICode, openAIError.Code)
+		})
+	}
+}
+
+// A busy account pool is worth another channel, whatever status it answers with.
+// Any other 400 is the request's fault on every channel.
+func TestRelayErrorHandlerRetriesBusyAccountPool(t *testing.T) {
+	tests := []struct {
+		name, body string
+		status     int
+		retry      bool
+	}{
+		{"error object", `{"error":{"message":"No available accounts: no available accounts (request id: 1)","type":"new_api_error"},"type":"error"}`, http.StatusServiceUnavailable, true},
+		{"message alone", `{"message":"no available accounts"}`, http.StatusServiceUnavailable, true},
+		{"rejection quoting the phrase", `{"error":{"message":"tools.0.name: 'No available accounts' is invalid","type":"invalid_request_error"}}`, http.StatusBadRequest, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(tc.body))}
+
+			apiErr := RelayErrorHandler(context.Background(), resp, false)
+
+			require.NotNil(t, apiErr)
+			assert.Equal(t, tc.status, apiErr.StatusCode)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			assert.Equal(t, tc.retry, ShouldRetryRelayError(c, apiErr, 1))
 		})
 	}
 }

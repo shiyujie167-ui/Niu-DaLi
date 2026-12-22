@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,7 +16,9 @@ import (
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -976,6 +979,8 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 		tooMany    = "max_tokens: 200000 > 128000, which is the maximum allowed number of output tokens for claude-sonnet-5-5"
 		tooLong    = "prompt is too long: 1107318 tokens > 1000000 maximum"
 		unread     = "Failed to read request body"
+		bedrock    = "InvokeModel: operation error Bedrock Runtime: InvokeModel, https response error StatusCode: 400, RequestID: r, ValidationException: "
+		openObject = "output_config.format.schema: For 'object' type, 'additionalProperties' must be explicitly set to false"
 		user       = `{"role":"user","content":"hi"}`
 		call       = `{"type":"tool_use","id":"a","name":"f","input":{}}`
 		callTurn   = `{"role":"assistant","content":[` + call + `]}`
@@ -1072,6 +1077,64 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 			rejections: []string{"context_management: Extra inputs are not permitted"},
 			body:       `{"context_management":{"edits":[{"type":"clear_tool_uses_20250919"}]},"max_tokens":64}`,
 			want:       `{"max_tokens":64}`,
+		},
+		{
+			name:       "context editing without its beta header is dropped",
+			rejections: []string{"context_management requires the anthropic-beta header context-management-2025-06-27"},
+			body:       `{"context_management":{"edits":[{"type":"clear_tool_uses_20250919"}]},"max_tokens":64}`,
+			want:       `{"max_tokens":64}`,
+		},
+		{
+			name:       "an advisor the upstream lacks is dropped",
+			rejections: []string{bedrock + "tool type 'advisor_20260301' is not supported for this model"},
+			body:       `{"tools":[{"name":"f","input_schema":{}},{"type":"advisor_20260301","name":"advisor","model":"claude-opus-5-5"}],"max_tokens":64}`,
+			want:       `{"tools":[{"name":"f","input_schema":{}}],"max_tokens":64}`,
+		},
+		{
+			name:       "a web search the upstream lacks is left to the client",
+			rejections: []string{bedrock + "tool type 'web_search_20250305' is not supported for this model"},
+			body:       `{"tools":[{"type":"web_search_20250305","name":"web_search"}]}`,
+		},
+		{
+			name:       "the last per-message effort becomes the request's",
+			rejections: []string{bedrock + "messages.1.output_config: Extra inputs are not permitted"},
+			body: `{"messages":[` + user + `,{"role":"system","content":[],"output_config":{"effort":"high"}},{"role":"assistant","content":"ok"},` + user +
+				`,{"role":"system","content":"be brief","output_config":{"effort":"low"}}],"output_config":{"effort":"max","format":{"type":"json_schema"}}}`,
+			want: `{"messages":[` + user + `,{"role":"assistant","content":"ok"},` + user +
+				`,{"role":"system","content":"be brief"}],"output_config":{"effort":"low","format":{"type":"json_schema"}}}`,
+		},
+		{
+			name:       "an unknown field of the request's output config is left to the client",
+			rejections: []string{"output_config: Extra inputs are not permitted"},
+			body:       `{"messages":[` + user + `],"output_config":{"effort":"low"}}`,
+		},
+		{
+			name:       "progress updates the upstream lacks are omitted",
+			rejections: []string{bedrock + "thinking.adaptive.display: Input should be 'summarized', 'omitted'"},
+			body:       `{"thinking":{"type":"adaptive","display":"updates"}}`,
+			want:       `{"thinking":{"type":"adaptive","display":"omitted"}}`,
+		},
+		{
+			name:       "an unknown thinking display is left to the client",
+			rejections: []string{"thinking.adaptive.display: Input should be 'summarized', 'omitted'"},
+			body:       `{"thinking":{"type":"adaptive","display":"full"}}`,
+		},
+		{
+			name:       "a cache breakpoint inside a tool result moves to the tool result",
+			rejections: []string{bedrock + "messages.0.content.0.tool_result.content.0.cache_control: cache_control may not be specified within `tool_result.content`. Instead, place it directly on `tool_result`"},
+			body:       messages(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":"1","cache_control":{"type":"ephemeral"}},{"type":"text","text":"2"}]},{"type":"tool_result","tool_use_id":"b","content":[{"type":"text","text":"3","cache_control":{"type":"ephemeral"}}],"cache_control":{"type":"ephemeral","ttl":"1h"}},{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}}]}`),
+			want:       messages(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":"1"},{"type":"text","text":"2"}],"cache_control":{"type":"ephemeral"}},{"type":"tool_result","tool_use_id":"b","content":[{"type":"text","text":"3"}],"cache_control":{"type":"ephemeral","ttl":"1h"}},{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}}]}`),
+		},
+		{
+			name:       "objects the output schema leaves undecided are closed in place",
+			rejections: []string{bedrock + openObject},
+			body:       `{"output_config":{"format":{"type":"json_schema","schema":{"type":"object","properties":{"z":{"type":["object","null"],"properties":{"items":{"type":"string"}}},"type":{"type":"array","items":{"type":"object","additionalProperties":false}},"a":{"$ref":"#/$defs/d"}},"$defs":{"d":{"anyOf":[{"type":"object"},{"type":"string","enum":["object"]}]}}}}}}`,
+			want:       `{"output_config":{"format":{"type":"json_schema","schema":{"type":"object","properties":{"z":{"type":["object","null"],"properties":{"items":{"type":"string"}},"additionalProperties":false},"type":{"type":"array","items":{"type":"object","additionalProperties":false}},"a":{"$ref":"#/$defs/d"}},"$defs":{"d":{"anyOf":[{"type":"object","additionalProperties":false},{"type":"string","enum":["object"]}]}},"additionalProperties":false}}}}`,
+		},
+		{
+			name:       "an object the client opened stays open",
+			rejections: []string{openObject},
+			body:       `{"output_config":{"format":{"type":"json_schema","schema":{"type":"object","additionalProperties":{"type":"string"}}}}}`,
 		},
 		{
 			name:       "tools with names Claude rejects are renamed wherever they are named",
@@ -1269,6 +1332,102 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 			assert.Equal(t, tt.want, sent[len(sent)-1])
 			assert.Equal(t, http.StatusOK, resp.StatusCode)
 			assert.Equal(t, `{"type":"message"}`, string(reply))
+		})
+	}
+}
+
+func TestDoRequestInlinesURLSourcesTheUpstreamDoesNotFetch(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	fetch := system_setting.GetFetchSetting()
+	previous, maxDownloadMB, oldTimeout := *fetch, constant.MaxFileDownloadMB, constant.StreamingTimeout
+	t.Cleanup(func() {
+		*fetch, constant.MaxFileDownloadMB, constant.StreamingTimeout = previous, maxDownloadMB, oldTimeout
+		service.InitHttpClient()
+	})
+	fetch.AllowedPorts = []string{"1-65535"}
+	constant.MaxFileDownloadMB, constant.StreamingTimeout = 1, 30
+
+	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+	image, err := base64.StdEncoding.DecodeString(png)
+	require.NoError(t, err)
+	files := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/a.jpg": // a PNG under another name and type
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(image)
+		case "/b.pdf":
+			w.Header().Set("Content-Type", "application/pdf")
+			_, _ = io.WriteString(w, "%PDF-1.7")
+		case "/page":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(w, "<html></html>")
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(files.Close)
+
+	const (
+		rejection = `{"type":"error","error":{"type":"invalid_request_error","message":"InvokeModel: ValidationException: URL content sources are not yet supported for this model."}}`
+		inlinePNG = `{"type":"base64","media_type":"image/png","data":"` + png + `"}`
+	)
+	request := func(kind, source, nested string) string {
+		return `{"messages":[{"role":"user","content":[{"type":"` + kind + `","source":` + source + `,"cache_control":{"type":"ephemeral"}},{"type":"tool_result","tool_use_id":"a","content":[{"type":"image","source":` + nested + `}]}]}]}`
+	}
+	named := func(path string) string { return `{"type":"url","url":"` + files.URL + path + `"}` }
+	tests := []struct {
+		name, body string
+		// want is empty when the rejection stands.
+		want         string
+		blockPrivate bool
+	}{
+		{name: "images", body: request("image", named("/a.jpg"), named("/a.jpg")), want: request("image", inlinePNG, inlinePNG)},
+		{name: "documents", body: request("document", named("/b.pdf"), inlinePNG), want: request("document", `{"type":"base64","media_type":"application/pdf","data":"JVBERi0xLjc="}`, inlinePNG)},
+		{name: "a page that is not an image", body: request("image", named("/page"), inlinePNG)},
+		{name: "a missing file", body: request("image", named("/none"), inlinePNG)},
+		{name: "an address the gateway must not reach", body: request("image", named("/a.jpg"), inlinePNG), blockPrivate: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fetch.EnableSSRFProtection, fetch.AllowPrivateIp = true, !tt.blockPrivate
+			service.InitHttpClient()
+			var sent []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				sent = append(sent, string(body))
+				w.Header().Set("Content-Type", "application/json")
+				if len(sent) > 1 {
+					_, _ = io.WriteString(w, `{"type":"message"}`)
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, rejection)
+			}))
+			t.Cleanup(server.Close)
+
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: server.URL, UpstreamModelName: "claude-haiku-5-5"}}
+			info.ChannelOtherSettings.ClaudeRequestRepair = true
+			body, closer, err := relaycommon.NewOutboundJSONBody([]byte(tt.body))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = closer.Close() })
+
+			out, err := (&Adaptor{}).DoRequest(c, info, body)
+			require.NoError(t, err)
+			resp := out.(*http.Response)
+			defer resp.Body.Close()
+			reply, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+
+			if tt.want == "" {
+				assert.Equal(t, []string{tt.body}, sent)
+				assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+				assert.JSONEq(t, rejection, string(reply))
+				return
+			}
+			assert.Equal(t, []string{tt.body, tt.want}, sent)
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
 		})
 	}
 }
