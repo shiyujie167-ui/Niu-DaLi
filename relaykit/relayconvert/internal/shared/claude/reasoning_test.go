@@ -108,3 +108,44 @@ func TestApplyReasoningClearsSamplingOnCrossProtocolPath(t *testing.T) {
 	require.Len(t, collector.Diagnostics(), 1)
 	assert.Equal(t, "claude_sampling_removed", collector.Diagnostics()[0].Code)
 }
+
+// TestApplyReasoningRendersThinkingEachModelAccepts covers the two requests
+// whose rendering depends on the exact fifth-generation release: turning
+// thinking off, which Opus 5.5, Opus 5.6 and Sonnet 5.6 answer with a 400, and
+// turning it on without a level, which must run at the model's own default.
+func TestApplyReasoningRendersThinkingEachModelAccepts(t *testing.T) {
+	off := reasoning.Intent{Mode: reasoning.ModeDisabled, Effort: reasoning.EffortNone}
+	on := reasoning.Intent{Mode: reasoning.ModeEnabled}
+	tests := []struct {
+		model        string
+		intent       reasoning.Intent
+		wantThinking string
+		wantEffort   string
+	}{
+		{"claude-opus-5-6", off, "adaptive", "low"},
+		{"claude-sonnet-5-6", off, "adaptive", "low"},
+		{"claude-opus-5-5", off, "adaptive", "low"},
+		{"claude-sonnet-5-5", off, "between_tools", ""},
+		{"claude-opus-5", off, "disabled", ""},
+		{"claude-sonnet-5", off, "disabled", ""},
+		{"claude-haiku-5-5", off, "disabled", ""},
+		{"claude-opus-5-6", on, "adaptive", "medium"},
+		{"claude-sonnet-5-6", on, "adaptive", "medium"},
+		{"claude-opus-5-5", on, "adaptive", "medium"},
+		{"claude-sonnet-5-5", on, "adaptive", "high"},
+		{"claude-opus-5", on, "adaptive", "high"},
+		{"claude-sonnet-5", on, "adaptive", "high"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.model+"/"+string(tt.intent.Mode), func(t *testing.T) {
+			maxTokens := uint(4096)
+			req := &dto.ClaudeRequest{Model: tt.model, MaxTokens: &maxTokens}
+
+			require.NoError(t, ApplyReasoning(context.Background(), req, nil, tt.intent, true))
+
+			require.NotNil(t, req.Thinking)
+			assert.Equal(t, tt.wantThinking, req.Thinking.Type)
+			assert.Equal(t, tt.wantEffort, req.GetEfforts())
+		})
+	}
+}

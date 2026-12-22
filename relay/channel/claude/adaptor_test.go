@@ -160,6 +160,8 @@ func TestConvertClaudeRequestRejectsWhatTheOfficialAPIRejects(t *testing.T) {
 		{"budget on Opus 5.5", "claude-opus-5-5", withBudget, false, `"thinking.type.enabled" is not supported for this model. Use "thinking.type.adaptive" and "output_config.effort" to control thinking behavior.`},
 		{"budget on Haiku 5.5", "claude-haiku-5-5", withBudget, false, `"thinking.type.enabled" is not supported for this model. Use "thinking.type.adaptive" and "output_config.effort" to control thinking behavior.`},
 		{"disabled on Opus 5.5", "claude-opus-5-5", disabled, false, `"thinking.type.disabled" is not supported for this model. Use "thinking.type.adaptive" and "output_config.effort" to control thinking behavior.`},
+		{"disabled on Opus 5.6", "claude-opus-5-6", disabled, false, `"thinking.type.disabled" is not supported for this model. Use "thinking.type.adaptive" and "output_config.effort" to control thinking behavior.`},
+		{"disabled on Sonnet 5.6", "claude-sonnet-5-6", disabled, false, `"thinking.type.disabled" is not supported for this model. Use "thinking.type.adaptive" and "output_config.effort" to control thinking behavior.`},
 		{"disabled on Sonnet 5.5", "claude-sonnet-5-5", disabled, false, `To turn thinking off on this model, send "thinking": {"type": "between_tools"} instead of {"type": "disabled"}. The model does not think before responding. The short updates it writes between tool calls come back as thinking blocks.`},
 		{"temperature on Opus 4.7", "claude-opus-4-7", func(r *dto.ClaudeRequest) { r.Temperature = &low }, false, "`temperature` is deprecated for this model."},
 		{"top_p on Opus 5", "claude-opus-5", func(r *dto.ClaudeRequest) { r.TopP = &topP }, false, "`top_p` is deprecated for this model."},
