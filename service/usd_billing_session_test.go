@@ -2,9 +2,13 @@ package service
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,8 +20,10 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestUSDBillingSession(t *testing.T) {
@@ -166,6 +172,150 @@ func TestUSDBillingSession(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	assert.Equal(t, model.USDQuote{TokenID: tokenID, Group: "same-rate", Model: "priced", Version: 1, RateBPS: 6000, PriceVersion: "p1"}, entries[0].USDQuote)
+}
+
+// journalOutage fails journal transactions the way a database outage does: the
+// commit is refused, or it goes through and only its confirmation is lost.
+type journalOutage struct {
+	*sql.DB
+	refused, unconfirmed atomic.Int32
+}
+
+func (p *journalOutage) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.ConnPool, error) {
+	tx, err := p.DB.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &journalTx{Tx: tx, outage: p}, nil
+}
+
+type journalTx struct {
+	*sql.Tx
+	outage *journalOutage
+	posted bool
+}
+
+func (t *journalTx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	t.posted = t.posted || strings.HasPrefix(query, "INSERT INTO `usd_entries`")
+	return t.Tx.ExecContext(ctx, query, args...)
+}
+
+func (t *journalTx) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	t.posted = t.posted || strings.HasPrefix(query, "INSERT INTO `usd_entries`")
+	return t.Tx.QueryContext(ctx, query, args...)
+}
+
+func (t *journalTx) Commit() error {
+	if t.posted && t.outage.refused.Add(-1) >= 0 {
+		return errors.Join(errors.New("database is unavailable"), t.Tx.Rollback())
+	}
+	if t.posted && t.outage.unconfirmed.Add(-1) >= 0 {
+		return errors.Join(errors.New("connection lost"), t.Tx.Commit())
+	}
+	return t.Tx.Commit()
+}
+
+// The customer already has the answer when the settlement is written. A failed
+// write must neither give it away nor keep the hold frozen.
+func TestUSDSettlementOutage(t *testing.T) {
+	const userID, tokenID, legacy = 731, 732, 1000
+	truncate(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.USDAccount{}, &model.USDDraft{}, &model.USDEntry{}))
+	seedUser(t, userID, legacy)
+	seedToken(t, tokenID, userID, "usd-outage", legacy)
+	rates := map[string]int{"default": 10000}
+	require.NoError(t, model.PrepareUSDAccount(userID, 0, rates, "p1"))
+	require.NoError(t, model.CreditUSD(userID, 100, "outage-fund"))
+	require.NoError(t, model.ActivateUSDAccount(userID, 1, "p1"))
+
+	healthy := model.DB
+	pool, err := healthy.DB()
+	require.NoError(t, err)
+	outage := &journalOutage{DB: pool}
+	model.DB, err = gorm.Open(&sqlite.Dialector{Conn: outage}, &gorm.Config{})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		model.DB = healthy
+		assert.NoError(t, healthy.Where("user_id = ?", userID).Delete(&model.USDEntry{}).Error)
+		assert.NoError(t, healthy.Where("user_id = ?", userID).Delete(&model.USDAccount{}).Error)
+	})
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+	request := func(ref string) *relaycommon.RelayInfo {
+		return &relaycommon.RelayInfo{
+			UserId: userID, TokenId: tokenID, TokenKey: "usd-outage", RequestId: ref, OriginModelName: "priced", UsingGroup: "default",
+			USD: &relaycommon.USDPricing{Version: 1, Rates: rates, RateBPS: 10000, PriceVersion: "p1"},
+		}
+	}
+	// Every case must end with one terminal entry, no hold and equal charges on
+	// the account and the token.
+	ends := func(ref, kind string, balance int64) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			var entries []model.USDEntry
+			require.NoError(t, healthy.Where("user_id = ? AND reference = ?", userID, ref).Order("id").Find(&entries).Error)
+			account, err := model.GetUSDAccount(userID)
+			require.NoError(t, err)
+			return len(entries) == 2 && entries[1].Kind == kind && account.Held == 0 && account.Balance == balance &&
+				getTokenRemainQuota(t, tokenID) == legacy-100+int(balance)
+		}, 5*time.Second, 20*time.Millisecond)
+	}
+
+	info := request("refused-charge")
+	require.Nil(t, PreConsumeBilling(ctx, 10, info))
+	outage.refused.Store(3)
+	assert.Error(t, SettleBilling(ctx, info, 25))
+	info.Billing.Refund(ctx)
+	ends("refused-charge", "settle", 75)
+
+	info = request("unconfirmed-charge")
+	require.Nil(t, PreConsumeBilling(ctx, 20, info))
+	outage.unconfirmed.Store(1)
+	assert.Error(t, SettleBilling(ctx, info, 5))
+	info.Billing.Refund(ctx)
+	ends("unconfirmed-charge", "settle", 70)
+
+	info = request("refused-refund")
+	require.Nil(t, PreConsumeBilling(ctx, 30, info))
+	outage.refused.Store(4)
+	info.Billing.Refund(ctx)
+	ends("refused-refund", "refund", 70)
+
+	// The request is rejected although its hold was recorded.
+	outage.unconfirmed.Store(1)
+	info = request("unconfirmed-start")
+	require.NotNil(t, PreConsumeBilling(ctx, 40, info))
+	assert.Nil(t, info.Billing)
+	ends("unconfirmed-start", "refund", 70)
+
+	// The process died before it could settle. A usage log proves that the
+	// answer was delivered; an unreadable one proves nothing either way.
+	logCharge := func(ref, other string) {
+		t.Helper()
+		require.NoError(t, healthy.Create(&model.Log{UserId: userID, Type: model.LogTypeConsume, RequestId: ref, Other: other}).Error)
+	}
+	for _, ref := range []string{"dead-delivered", "dead-dearer", "dead-cut-off", "dead-unclear", "still-running"} {
+		require.Nil(t, PreConsumeBilling(ctx, 10, request(ref)))
+	}
+	logCharge("dead-delivered", `{"usd_calculated_units":4}`)
+	logCharge("dead-dearer", `{"usd_calculated_units":13}`)
+	logCharge("dead-unclear", `{}`)
+	require.NoError(t, healthy.Create(&model.Log{UserId: userID + 1, Type: model.LogTypeConsume, RequestId: "dead-cut-off", Other: `{"usd_calculated_units":9}`}).Error)
+	now := common.GetTimestamp()
+	require.NoError(t, healthy.Model(&model.USDEntry{}).Where("user_id = ? AND reference LIKE ?", userID, "dead-%").Update("created_at", now-100).Error)
+	for range 2 {
+		assert.ErrorContains(t, closeExpiredUSDHolds(now-200, now-50), "dead-unclear", "an operator has to find the request")
+	}
+	account, err := model.GetUSDAccount(userID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(20), account.Held, "an unclear and a running request keep their holds")
+	assert.Equal(t, int64(70-4-13-20), account.Balance)
+	assert.Equal(t, legacy-30-4-13-20, getTokenRemainQuota(t, tokenID))
+	require.NoError(t, healthy.Where("request_id = ?", "dead-unclear").Delete(&model.Log{}).Error)
+	require.NoError(t, closeExpiredUSDHolds(now-200, now-50))
+	require.NoError(t, model.RefundUSD(userID, "still-running"))
+	require.NoError(t, model.IncreaseTokenQuota(tokenID, "usd-outage", 10))
+	ends("dead-unclear", "refund", 53)
 }
 
 func TestUSDCatalogAndToolIsolation(t *testing.T) {

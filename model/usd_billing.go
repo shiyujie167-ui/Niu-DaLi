@@ -57,7 +57,7 @@ type USDEntry struct {
 	Amount    int64  `json:"amount" gorm:"not null"`
 	Delta     int64  `json:"delta" gorm:"not null"`
 	Balance   int64  `json:"balance" gorm:"not null"`
-	CreatedAt int64  `json:"created_at" gorm:"autoCreateTime"`
+	CreatedAt int64  `json:"created_at" gorm:"autoCreateTime;index"`
 	USDQuote
 	JournalKey string `json:"-" gorm:"size:64;not null;uniqueIndex:,composite:journal,priority:1"`
 	Revision   int    `json:"-" gorm:"not null;uniqueIndex:,composite:journal,priority:2"`
@@ -121,6 +121,44 @@ func USDOpenReservations(userID int) (int64, error) {
 	var count int64
 	err := DB.Model(&USDEntry{}).Where("user_id = ? AND kind = ? AND id IN (?)", userID, "reserve", latest).Count(&count).Error
 	return count, err
+}
+
+// ExpiredUSDHolds returns the holds last authorized in [since, before) that
+// still have no terminal entry.
+func ExpiredUSDHolds(since, before int64) ([]USDEntry, error) {
+	latest := DB.Model(&USDEntry{}).Select("MAX(id)").Where("created_at >= ?", since).Group("journal_key")
+	var holds []USDEntry
+	err := DB.Where("kind = ? AND created_at >= ? AND created_at < ? AND id IN (?)", "reserve", since, before, latest).Order("id").Find(&holds).Error
+	return holds, err
+}
+
+// USDLoggedCharge returns the charge the usage log calculated for a request.
+// The log is written once the answer was delivered, so it tells a finished
+// request apart from one that was cut off.
+func USDLoggedCharge(userID int, requestID string) (units int64, found bool, err error) {
+	var logs []Log
+	err = LOG_DB.Select("other").Where("request_id = ? AND user_id = ? AND type = ?", requestID, userID, LogTypeConsume).Limit(1).Find(&logs).Error
+	if err != nil || len(logs) == 0 {
+		return 0, false, err
+	}
+	var other struct {
+		Units *int64 `json:"usd_calculated_units"`
+	}
+	if common.UnmarshalJsonStr(logs[0].Other, &other) != nil || other.Units == nil {
+		return 0, false, ErrUSDInvalid
+	}
+	return *other.Units, true, nil
+}
+
+// CloseUSDHold ends a hold nobody else will: it posts the logged charge, or
+// refunds the hold when there is none. Only one of several nodes doing this at
+// once sees closed and may adjust the token.
+func CloseUSDHold(hold USDEntry, charge int64, charged bool) (closed bool, err error) {
+	entry := USDEntry{UserID: hold.UserID, Reference: hold.Reference, Kind: "refund"}
+	if charged {
+		entry.Kind, entry.Amount, entry.USDQuote = "settle", charge, hold.USDQuote
+	}
+	return postUSD(entry, false)
 }
 
 // PrepareUSDRollback validates a previously paused account. Never report
@@ -347,44 +385,51 @@ func USDTokenSpent(userID, tokenID int) (int64, error) {
 
 // CreditUSD funds the account in use, or the draft of a prepared customer.
 func CreditUSD(userID int, amount int64, receipt string) error {
-	return postUSD(USDEntry{UserID: userID, Reference: receipt, Kind: "credit", Amount: amount}, false)
+	_, err := postUSD(USDEntry{UserID: userID, Reference: receipt, Kind: "credit", Amount: amount}, false)
+	return err
 }
 
 // StartUSD rejects a second start even when the quote is identical. A rejected
 // start must roll back any token reservation.
 func StartUSD(userID int, ref string, total int64, quote USDQuote) error {
-	return postUSD(USDEntry{UserID: userID, Reference: ref, Kind: "reserve", Amount: total, USDQuote: quote}, true)
+	_, err := postUSD(USDEntry{UserID: userID, Reference: ref, Kind: "reserve", Amount: total, USDQuote: quote}, true)
+	return err
 }
 
 func ReserveUSD(userID int, ref string, total int64, quote USDQuote) error {
-	return postUSD(USDEntry{UserID: userID, Reference: ref, Kind: "reserve", Amount: total, USDQuote: quote}, false)
+	_, err := postUSD(USDEntry{UserID: userID, Reference: ref, Kind: "reserve", Amount: total, USDQuote: quote}, false)
+	return err
 }
 
 func SettleUSD(userID int, ref string, actual int64, quote USDQuote, listUSD string) error {
-	return postUSD(USDEntry{UserID: userID, Reference: ref, Kind: "settle", Amount: actual, USDQuote: quote, ListUSD: listUSD}, false)
+	_, err := postUSD(USDEntry{UserID: userID, Reference: ref, Kind: "settle", Amount: actual, USDQuote: quote, ListUSD: listUSD}, false)
+	return err
 }
 
 func RefundUSD(userID int, ref string) error {
-	return postUSD(USDEntry{UserID: userID, Reference: ref, Kind: "refund"}, false)
+	_, err := postUSD(USDEntry{UserID: userID, Reference: ref, Kind: "refund"}, false)
+	return err
 }
 
-func postUSD(entry USDEntry, firstOnly bool) error {
+// postUSD reports whether it wrote an entry. Replaying a credit or terminal
+// entry succeeds without writing one.
+func postUSD(entry USDEntry, firstOnly bool) (posted bool, err error) {
 	if entry.UserID <= 0 || !validUSDLabel(entry.Reference, 128) || entry.Amount < 0 {
-		return ErrUSDInvalid
+		return false, ErrUSDInvalid
 	}
 	// Credit receipts are unique across users. Request IDs are user-scoped.
 	// A fixed lowercase digest avoids collation-dependent reference matching.
 	scope := entry.UserID
 	if entry.Kind == "credit" {
 		if entry.Amount == 0 || entry.Amount > common.MaxWalletQuota {
-			return ErrUSDInvalid
+			return false, ErrUSDInvalid
 		}
 		scope = 0
 	} else if entry.Amount > common.MaxQuota {
-		return ErrUSDInvalid
+		return false, ErrUSDInvalid
 	}
 	entry.JournalKey = hex.EncodeToString(common.Sha256Raw(fmt.Appendf(nil, "%d:%s", scope, entry.Reference)))
-	return DB.Transaction(func(tx *gorm.DB) error {
+	err = DB.Transaction(func(tx *gorm.DB) error {
 		// Lock the draft before the account, so that a credit racing the switch
 		// waits for it and then finds the account in use.
 		var draft USDDraft
@@ -496,6 +541,8 @@ func postUSD(entry USDEntry, firstOnly bool) error {
 		if result.Error != nil {
 			return result.Error
 		}
+		posted = true
 		return tx.Create(&entry).Error
 	})
+	return posted && err == nil, err
 }
