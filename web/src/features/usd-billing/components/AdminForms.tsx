@@ -69,7 +69,7 @@ export function AdminForms(props: AdminFormsProps) {
     mutationFn: (update: UsdUpdate) => updateAccount(props.id, update),
     retry: false,
     onSuccess: async (_, update) => {
-      if ('receipt' in update) credit.reset()
+      if (update.kind === 'credit') credit.reset()
       toast.success(t('Success'))
       await client.invalidateQueries({ queryKey: ['usd-billing', props.id] })
     },
@@ -86,15 +86,36 @@ export function AdminForms(props: AdminFormsProps) {
       rates.setError('root', { type: 'required' })
       return
     }
-    setPending({ version: account.version, rates: values })
+    setPending({
+      kind: account.enabled ? 'rates' : 'prepare',
+      version: account.version,
+      rates: values,
+    })
   })
-  const title = account.enabled ? t('Save changes') : t('Enable USD billing')
-  const isCredit = pending && 'receipt' in pending
+  const configured = account.enabled || account.prepared === true
+  const ratesTitle = configured ? t('Save changes') : t('Prepare USD account')
+  const dialogTitles = {
+    prepare: ratesTitle,
+    rates: ratesTitle,
+    credit: t('Confirm payment received'),
+    switch: t('Switch to USD billing'),
+  }
   const disabled = mutation.isPending
   const obsoleteGroups = Object.keys(account.rates).filter(
     (group) => !account.groups.includes(group)
   )
   const ratesChanged = rates.formState.isDirty || obsoleteGroups.length > 0
+  let switchHint = ''
+  if (account.catalog_matches === false) {
+    switchHint = t('Prices changed. Save the rates again before switching.')
+  } else if (ratesChanged) {
+    switchHint = t('Save the rates before switching.')
+  } else if (!(Number(account.balance) > 0)) {
+    switchHint = t('Credit USD before switching.')
+  }
+  let shownRates: Record<string, number> | undefined
+  if (pending?.kind === 'switch') shownRates = account.rates
+  else if (pending && 'rates' in pending) shownRates = pending.rates
 
   return (
     <>
@@ -143,13 +164,15 @@ export function AdminForms(props: AdminFormsProps) {
           type='submit'
           disabled={disabled || (account.enabled && !ratesChanged)}
         >
-          {title}
+          {ratesTitle}
         </Button>
       </form>
-      {account.enabled && (
+      {configured && (
         <form
           className='space-y-3 border-t pt-4'
-          onSubmit={credit.handleSubmit((data) => setPending(data))}
+          onSubmit={credit.handleSubmit((data) =>
+            setPending({ kind: 'credit', ...data })
+          )}
         >
           <h3 className='font-medium'>{t('Credit USD')} · 1 U = 1 USD</h3>
           <p className='text-muted-foreground text-sm'>
@@ -204,6 +227,27 @@ export function AdminForms(props: AdminFormsProps) {
           </Button>
         </form>
       )}
+      {account.prepared && (
+        <section className='space-y-3 border-t pt-4'>
+          <h3 className='font-medium'>{t('Switch to USD billing')}</h3>
+          {switchHint && (
+            <p id='usd-switch-hint' className='text-muted-foreground text-sm'>
+              {switchHint}
+            </p>
+          )}
+          <Button
+            type='button'
+            variant='destructive'
+            disabled={disabled || !!switchHint}
+            aria-describedby={switchHint ? 'usd-switch-hint' : undefined}
+            onClick={() =>
+              setPending({ kind: 'switch', version: account.version })
+            }
+          >
+            {t('Switch to USD billing')}
+          </Button>
+        </section>
+      )}
       {mutation.isError && (
         <p role='alert' className='text-destructive text-sm'>
           {t('Refresh and check the ledger before retrying.')}
@@ -214,13 +258,14 @@ export function AdminForms(props: AdminFormsProps) {
         onOpenChange={(open) => {
           if (!open && !disabled) setPending(null)
         }}
-        title={isCredit ? t('Confirm payment received') : title}
+        title={pending ? dialogTitles[pending.kind] : ''}
+        destructive={pending?.kind === 'switch'}
         desc={
           <div className='max-h-[50dvh] space-y-2 overflow-auto [overflow-wrap:anywhere]'>
             <strong>
               {props.username} (ID: {props.id})
             </strong>
-            {pending && 'receipt' in pending && (
+            {pending?.kind === 'credit' && (
               <>
                 <p>
                   {pending.amount} U → {pending.amount} USD
@@ -230,32 +275,42 @@ export function AdminForms(props: AdminFormsProps) {
                 </p>
               </>
             )}
-            {pending && 'rates' in pending && (
-              <>
-                {!account.enabled && (
-                  <strong className='block'>
-                    {t(
-                      'You cannot switch back here after enabling USD billing.'
-                    )}
-                  </strong>
+            {!account.enabled && pending && pending.kind !== 'switch' && (
+              <p>
+                {t(
+                  'Not switched yet. The customer still uses the original wallet.'
                 )}
+              </p>
+            )}
+            {pending?.kind === 'switch' && (
+              <>
+                <strong className='block'>
+                  {t('You cannot switch back here after enabling USD billing.')}
+                </strong>
+                <p>
+                  {t('USD wallet')}: {account.balance} USD
+                </p>
+              </>
+            )}
+            {shownRates && (
+              <>
                 <p>
                   {t(
                     'The original wallet stays separate. Funds will not be converted.'
                   )}
                 </p>
                 <p>{t('Only the listed groups and models can be used.')}</p>
-                {obsoleteGroups.length > 0 && (
+                {pending?.kind !== 'switch' && obsoleteGroups.length > 0 && (
                   <p className='text-destructive'>
                     {t('Remove')}: {obsoleteGroups.join(', ')}
                   </p>
                 )}
-                {Object.entries(pending.rates).map(([name, bps]) => (
+                {Object.entries(shownRates).map(([name, bps]) => (
                   <p key={name}>
                     {name}: {formatNumber(bps / 100, locale)}%
                   </p>
                 ))}
-                {!Object.keys(pending.rates).length && (
+                {!Object.keys(shownRates).length && (
                   <strong className='text-destructive'>
                     {t('No rates: all requests are blocked.')}
                   </strong>

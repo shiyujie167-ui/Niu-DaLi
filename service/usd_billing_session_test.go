@@ -24,7 +24,7 @@ func TestUSDBillingSession(t *testing.T) {
 	const userID, tokenID, subID = 711, 712, 713
 	const legacy = 10_000_000
 	truncate(t)
-	require.NoError(t, model.DB.AutoMigrate(&model.USDAccount{}, &model.USDEntry{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.USDAccount{}, &model.USDDraft{}, &model.USDEntry{}))
 	t.Cleanup(func() {
 		assert.NoError(t, model.DB.Where("user_id = ?", userID).Delete(&model.USDEntry{}).Error)
 		assert.NoError(t, model.DB.Where("user_id = ?", userID).Delete(&model.USDAccount{}).Error)
@@ -33,8 +33,9 @@ func TestUSDBillingSession(t *testing.T) {
 	seedToken(t, tokenID, userID, "usd-session", legacy)
 	seedSubscription(t, subID, userID, legacy, 5)
 	rates := map[string]int{"initial": 8000, "cheaper": 6000, "same-rate": 6000}
-	require.NoError(t, model.SetUSDRates(userID, 0, rates, "p1"))
+	require.NoError(t, model.PrepareUSDAccount(userID, 0, rates, "p1"))
 	require.NoError(t, model.CreditUSD(userID, 100, "fund"))
+	require.NoError(t, model.ActivateUSDAccount(userID, 1, "p1"))
 	setting := operation_setting.GetQuotaSetting()
 	oldTrust := setting.TrustQuotaUSD
 	t.Cleanup(func() { setting.TrustQuotaUSD = oldTrust })
@@ -344,7 +345,7 @@ func TestUSDStandardCatalog(t *testing.T) {
 // created. Neither its startup count nor any browser/token cache is authoritative.
 func TestUSDRollbackGuard(t *testing.T) {
 	truncate(t)
-	require.NoError(t, model.DB.AutoMigrate(&model.USDAccount{}, &model.USDEntry{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.USDAccount{}, &model.USDDraft{}, &model.USDEntry{}))
 	initial := activeUSD.Load()
 	t.Cleanup(func() {
 		activeUSD.Store(initial)
@@ -359,8 +360,17 @@ func TestUSDRollbackGuard(t *testing.T) {
 	c.Set("token_id", 721)
 	c.Set("token_key", "drilllocal")
 	require.NoError(t, CheckUSDRoute(c, 719))
-	require.NoError(t, model.SetUSDRates(719, 0, map[string]int{"default": 2500}, "p1"))
+	require.NoError(t, model.PrepareUSDAccount(719, 0, map[string]int{"default": 2500}, "p1"))
 	require.NoError(t, model.CreditUSD(719, 100, "fixture-credit"))
+	require.NoError(t, CheckUSDRoute(c, 719), "a prepared customer still uses the original wallet")
+	inFlight := &relaycommon.RelayInfo{UserId: 719, TokenId: 721, TokenKey: "drilllocal", UsingGroup: "default", OriginModelName: "mock", RequestId: "in-flight"}
+	c.Set("token_quota", 80000)
+	require.Nil(t, PreConsumeBilling(c, 500, inFlight))
+	require.Equal(t, 77277, getUserQuota(t, 719))
+	require.NoError(t, model.ActivateUSDAccount(719, 1, "p1"))
+	// A request that started before the switch ends in the wallet it started in.
+	require.NoError(t, SettleBilling(c, inFlight, 700))
+	require.Equal(t, 77077, getUserQuota(t, 719))
 	c, _ = gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
 	c.Set("token_id", 721)
@@ -377,7 +387,7 @@ func TestUSDRollbackGuard(t *testing.T) {
 	a, err := model.GetUSDAccount(719)
 	require.NoError(t, err)
 	assert.EqualValues(t, 100, a.Balance)
-	assert.Equal(t, 77777, getUserQuota(t, 719))
+	assert.Equal(t, 77077, getUserQuota(t, 719))
 	require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", 721).Update("status", common.TokenStatusEnabled).Error)
 	// An inflight pre-consume with zero amount must prevent rollback.
 	q := model.USDQuote{Group: "default", Model: "mock", TokenID: 721, RateBPS: 2500, Version: 1, PriceVersion: "p1"}
@@ -397,6 +407,6 @@ func TestUSDRollbackGuard(t *testing.T) {
 	require.True(t, ok)
 	tok.Status = common.TokenStatusDisabled
 	require.NoError(t, tok.UpdateStatusOnly())
-	require.Equal(t, 79980, getTokenRemainQuota(t, 721))
-	require.Equal(t, 20, getTokenUsedQuota(t, 721))
+	require.Equal(t, 79280, getTokenRemainQuota(t, 721))
+	require.Equal(t, 720, getTokenUsedQuota(t, 721))
 }

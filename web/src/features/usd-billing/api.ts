@@ -69,6 +69,9 @@ export type UsdEntry = {
 
 export type UsdAccount = {
   enabled: boolean
+  // Rates and credits are saved, but the original wallet is still in use.
+  prepared?: boolean
+  catalog_matches?: boolean
   version: number
   balance: string
   held?: string
@@ -80,9 +83,12 @@ export type UsdAccount = {
   has_more: boolean
 }
 
+type UsdRates = { version: number; rates: Record<string, number> }
+
 export type UsdUpdate =
-  | { version: number; rates: Record<string, number> }
-  | Credit
+  | ({ kind: 'prepare' | 'rates' } & UsdRates)
+  | ({ kind: 'credit' } & Credit)
+  | { kind: 'switch'; version: number }
 
 export async function loadAccount(
   target: number | 'self',
@@ -107,10 +113,25 @@ export async function updateAccount(
   id: number,
   update: UsdUpdate
 ): Promise<void> {
+  const { kind, ...body } = update
   const url = `/api/user/${id}/usd`
-  const response =
-    'receipt' in update
-      ? await api.post(`${url}/credit`, update, { skipAuthRefresh: true })
-      : await api.put(url, update, { skipAuthRefresh: true })
+  const config = { skipAuthRefresh: true }
+  let response
+  switch (kind) {
+    case 'prepare':
+      // A separate path: a server without drafts must reject this request
+      // instead of switching the customer right away.
+      response = await api.put(`${url}/prepare`, body, config)
+      break
+    case 'rates':
+      response = await api.put(url, body, config)
+      break
+    case 'credit':
+      response = await api.post(`${url}/credit`, body, config)
+      break
+    case 'switch':
+      response = await api.post(`${url}/activate`, body, config)
+      break
+  }
   if (response.data?.success !== true) throw createServerError(response.data)
 }
