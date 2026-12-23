@@ -402,7 +402,7 @@ func TestBalanceMonitorBuildWindowReason(t *testing.T) {
 	previousDB, previousLogDB := model.DB, model.LOG_DB
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.BalanceMonitorSnapshot{}, &model.Log{}))
+	require.NoError(t, db.AutoMigrate(&model.BalanceMonitorSnapshot{}, &model.Log{}, &model.USDAccount{}))
 	model.DB, model.LOG_DB = db, db
 	t.Cleanup(func() { model.DB, model.LOG_DB = previousDB, previousLogDB })
 
@@ -477,7 +477,7 @@ func TestBalanceMonitorBuildWindowTopUp(t *testing.T) {
 			previousDB, previousLogDB := model.DB, model.LOG_DB
 			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 			require.NoError(t, err)
-			require.NoError(t, db.AutoMigrate(&model.BalanceMonitorSnapshot{}, &model.Log{}))
+			require.NoError(t, db.AutoMigrate(&model.BalanceMonitorSnapshot{}, &model.Log{}, &model.USDAccount{}))
 			model.DB, model.LOG_DB = db, db
 			t.Cleanup(func() { model.DB, model.LOG_DB = previousDB, previousLogDB })
 
@@ -500,6 +500,50 @@ func TestBalanceMonitorBuildWindowTopUp(t *testing.T) {
 			assert.InDelta(t, 10000-balance, view.CostCny-view.TopUpCny, 0.01, "cost and top-up still explain the balance change")
 		})
 	}
+}
+
+// TestBalanceMonitorBuildWindowUSDCustomers 验证美元客户的消费按 1 美元 7 元计入收入，
+// 充值那一段的补算和各渠道收入也包含它。
+func TestBalanceMonitorBuildWindowUSDCustomers(t *testing.T) {
+	previousDB, previousLogDB := model.DB, model.LOG_DB
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.BalanceMonitorSnapshot{}, &model.Log{}, &model.USDAccount{}, &model.Channel{}))
+	model.DB, model.LOG_DB = db, db
+	t.Cleanup(func() { model.DB, model.LOG_DB = previousDB, previousLogDB })
+
+	const start = int64(1_800_000_000)
+	const usdUser = 3
+	require.NoError(t, db.Create(&model.USDAccount{UserID: usdUser, Rates: map[string]int{}}).Error)
+	quotaPerCny := common.QuotaPerUnit / balanceMonitorCNYRate()
+	siteLog := func(channelId int, cny float64, ts int64) model.Log {
+		return model.Log{ChannelId: channelId, Type: model.LogTypeConsume, Quota: int(math.Round(cny * quotaPerCny)), CreatedAt: ts}
+	}
+	usdLog := func(channelId, dollars int, ts int64) model.Log {
+		return model.Log{UserId: usdUser, ChannelId: channelId, Type: model.LogTypeConsume, CreatedAt: ts,
+			Other: fmt.Sprintf(`{"billing_currency":"USD","usd_calculated_units":%d,"usd_rate_bps":5000}`, dollars*500_000)}
+	}
+	require.NoError(t, db.Create(&[]model.Log{
+		siteLog(1, 30, start+60), usdLog(1, 10, start+60), // 收入 100，成本 80
+		usdLog(1, 30, start+960), siteLog(2, 90, start+960), // 收入 300，成本 240，被充值抵掉
+		usdLog(2, 100, start+1860), // 收入 700，成本 560
+	}).Error)
+	for i, balance := range []float64{10000, 9920, 14680, 14120} {
+		require.NoError(t, model.InsertBalanceMonitorSnapshot(&model.BalanceMonitorSnapshot{SiteId: 1, Ts: start + int64(i)*900, Ok: true, Balance: balance}))
+	}
+
+	end := start + 2700
+	view := balanceMonitorBuildWindow(&model.BalanceMonitorSite{Id: 1}, []int{1, 2}, start, end, end, nil, true)
+	require.True(t, view.Available, view.Reason)
+	assert.InDelta(t, 1100, view.RevenueCny, 0.01)
+	assert.InDelta(t, 880, view.CostCny, 0.01)
+	assert.InDelta(t, 5000, view.TopUpCny, 0.01)
+	assert.InDelta(t, 0.2, view.Margin, 0.0001)
+	assert.Equal(t, int64(5), view.Requests)
+	require.Len(t, view.Channels, 2)
+	assert.Equal(t, 2, view.Channels[0].ChannelId)
+	assert.InDelta(t, 790, view.Channels[0].Revenue, 0.01)
+	assert.InDelta(t, 310, view.Channels[1].Revenue, 0.01)
 }
 
 func TestBalanceMonitorParseRange(t *testing.T) {
