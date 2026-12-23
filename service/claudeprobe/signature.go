@@ -79,9 +79,10 @@ func (r *run) checkSignatures(ctx context.Context) {
 		return
 	}
 	defer r.finish(fresh)
-	verify, binding := r.begin("sig_verify"), r.begin("sig_binding")
+	verify, binding, fields := r.begin("sig_verify"), r.begin("sig_binding"), r.begin("sig_fields")
 	defer r.finish(verify)
 	defer r.finish(binding)
+	defer r.finish(fields)
 	official := r.begin("sig_official")
 	if official != nil {
 		defer r.finish(official)
@@ -89,13 +90,14 @@ func (r *run) checkSignatures(ctx context.Context) {
 		official = &Check{}
 	}
 	if !r.traits.supportsThinking() {
-		for _, check := range []*Check{fresh, verify, binding, official} {
+		for _, check := range []*Check{fresh, verify, binding, fields, official} {
 			check.conclude(StatusSkip, "This model has no extended thinking")
 		}
 		return
 	}
 
 	samples := r.collectSamples(ctx, fresh)
+	judgeFields(fields, samples)
 	var chosen *SignatureSample
 	for _, sample := range samples {
 		if sample.State == SignatureUnproven {
@@ -230,6 +232,9 @@ func (r *run) mint(ctx context.Context, check *Check, sample *SignatureSample, p
 			continue
 		}
 		sample.Signature = decodeSignature(signature)
+		sample.Signature.Matches = sample.Signature.compare(signedRequest{
+			model: r.target.Model, messageID: x.reply.ID, sent: x.sent, received: x.received(), deviation: r.tolerance(),
+		})
 		sample.turn = &minted{prompt: prompt, content: x.reply.Content, signature: signature, style: style, received: time.Now()}
 		return
 	}

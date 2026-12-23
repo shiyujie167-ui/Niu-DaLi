@@ -43,6 +43,8 @@ export type CheckId =
   | 'sig_fresh'
   | 'sig_verify'
   | 'sig_binding'
+  | 'sig_fields'
+  | 'sig_time'
   | 'sig_official'
   | 'tokenizer'
   | 'usage'
@@ -142,6 +144,11 @@ export interface ThinkingSignature {
   sealed: number
   entropy: number
   repeated: boolean
+  /** Bytes that a relay put behind the signature. */
+  added?: number
+  generation?: 'readable' | 'encrypted'
+  /** The fields next to those of genuine signatures. */
+  matches?: CheckItem[]
   fields: { path: string; kind: string; size: number; value?: string }[]
 }
 
@@ -159,6 +166,16 @@ export interface SignatureSample {
   reason: string
   retried?: boolean
   signature?: ThinkingSignature
+}
+
+/** When a reply says it was made. All times are Unix milliseconds. */
+export interface ReplyClock {
+  name: string
+  sent_at: number
+  message_at?: number
+  signed_at?: number
+  received_at: number
+  status: CheckStatus
 }
 
 export interface Forgery {

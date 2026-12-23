@@ -267,7 +267,12 @@ func (r *run) worst(ids ...string) Status {
 func (r *run) signatureVerdict() Status {
 	worst := r.worst("sig_fresh", "sig_verify", "sig_binding", "sig_official")
 	if worst == StatusPass && r.worst("sig_verify") != StatusPass && r.worst("sig_official") != StatusPass {
-		return StatusWarn
+		worst = StatusWarn
+	}
+	// Fields and times can be copied from genuine signatures, so they raise doubts
+	// but settle none.
+	if doubt := r.worst("sig_fields", "sig_time"); doubt == StatusFail || doubt == StatusWarn && worst != StatusFail {
+		return doubt
 	}
 	return worst
 }
@@ -275,7 +280,7 @@ func (r *run) signatureVerdict() Status {
 // authenticityVerdict combines the proofs of a real Claude backend. Only a
 // verified signature proves one; weaker signs can raise doubts about it.
 func (r *run) authenticityVerdict(signature Status) Status {
-	forged := slices.ContainsFunc([]string{"connect", "origin", "identity", "sig_fresh", "sig_verify", "sig_binding", "sig_official"}, func(id string) bool {
+	forged := slices.ContainsFunc([]string{"connect", "origin", "identity", "sig_fresh", "sig_verify", "sig_binding", "sig_fields", "sig_time", "sig_official"}, func(id string) bool {
 		return r.checks[id] != nil && r.checks[id].Status == StatusFail && r.checks[id].scoreCap > 0 && r.checks[id].scoreCap <= 70
 	})
 	doubts := r.worst("connect", "origin", "identity", "tools", "shell")

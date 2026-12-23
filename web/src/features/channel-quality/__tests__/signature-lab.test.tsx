@@ -24,8 +24,10 @@ import { formatTimestampToDate } from '@/lib/format'
 
 import { SignatureLab } from '../components/signature-lab'
 import type {
+  CheckItem,
   Forgery,
   QualityState,
+  ReplyClock,
   SignatureSample,
   SignatureState,
 } from '../types'
@@ -36,7 +38,8 @@ function sample(name: string, state: SignatureState): SignatureSample {
 
 function state(
   samples: SignatureSample[],
-  forgeries: Forgery[] = []
+  forgeries: Forgery[] = [],
+  clocks: ReplyClock[] = []
 ): QualityState {
   return {
     phase: 'done',
@@ -58,6 +61,13 @@ function state(
         weight: 12,
         status: 'fail',
         metrics: { forgeries },
+      },
+      sig_time: {
+        id: 'sig_time',
+        domain: 'signature',
+        weight: 6,
+        status: 'pass',
+        metrics: { clocks },
       },
     },
   }
@@ -87,24 +97,29 @@ test('every issued signature says what it proved to be, and why', () => {
   expect(screen.getByText('Reused signature × 1')).toBeVisible()
 })
 
+const signature: NonNullable<SignatureSample['signature']> = {
+  digest: '22060422b984',
+  preview: 'EoIGCqQB',
+  characters: 1036,
+  bytes: 775,
+  format: 'native',
+  model: 'claude-opus-4-8',
+  signed_at: 1796658437,
+  sealed: 522,
+  entropy: 7.55,
+  repeated: false,
+  fields: [],
+}
+
+const cells = (row: HTMLElement) =>
+  [...row.children].map((cell) => cell.textContent)
+
 test('a signature that states its model and signing time shows both', () => {
   renderLab(
     state([
       {
         ...sample('First request', 'reused'),
-        signature: {
-          digest: '22060422b984',
-          preview: 'EoIGCqQB',
-          characters: 1036,
-          bytes: 775,
-          format: 'native',
-          model: 'claude-opus-4-8',
-          signed_at: 1796658437,
-          sealed: 522,
-          entropy: 7.55,
-          repeated: false,
-          fields: [],
-        },
+        signature,
       },
     ])
   )
@@ -139,6 +154,92 @@ test('every bad signature sent says what the upstream did with it', () => {
     'Cut in halfSilently strippedHTTP 200',
     'Random bytesLet throughHTTP 200',
     'No signature sentUndeterminedHTTP –',
+  ])
+})
+
+test('the fields of every signature are held against genuine ones', () => {
+  const fixed = (name: string, value: string): CheckItem => ({
+    name,
+    status: 'pass',
+    expected: value,
+    actual: value,
+  })
+  const signed = (matches: CheckItem[]): SignatureSample => ({
+    ...sample('First request', 'fresh'),
+    signature: { ...signature, matches },
+  })
+  renderLab(
+    state([
+      signed([
+        fixed('f17: fixed value', '1'),
+        {
+          name: 'f21: signing time',
+          status: 'fail',
+          expected: '1796658430 … 1796658440',
+          actual: '1796658437',
+        },
+        fixed('f22: fixed value', '2'),
+      ]),
+      sample('Second model', 'missing'),
+      signed([
+        { name: 'f17: fixed value', status: 'skip' },
+        fixed('f22: fixed value', '2'),
+      ]),
+      signed([fixed('f17: fixed value', '1'), fixed('f22: fixed value', '2')]),
+    ])
+  )
+  const [header, ...rows] = within(
+    screen.getByRole('table', {
+      name: 'Fields compared with genuine signatures',
+    })
+  ).getAllByRole('row')
+  expect(cells(header)).toEqual(['Field', 'Expected', 'Actual'])
+  // Values that differ carry the numbers of the signatures in the list above.
+  expect(rows.map(cells)).toEqual([
+    ['f17: fixed value', '1', 'Passed1#1 #4Encrypted#3'],
+    [
+      'f21: signing time',
+      'During the request',
+      `Failed${formatTimestampToDate(1796658437)}#1`,
+    ],
+    ['f22: fixed value', '2', 'Passed2'],
+  ])
+})
+
+test('the times in a reply are counted from its request', () => {
+  const sent = 1796658430_000
+  renderLab(
+    state(
+      [sample('First request', 'fresh')],
+      [],
+      [
+        {
+          name: 'First request',
+          sent_at: sent,
+          message_at: sent + 480,
+          signed_at: sent + 3000,
+          received_at: sent + 3420,
+          status: 'pass',
+        },
+        {
+          name: 'Same request again',
+          sent_at: sent,
+          message_at: sent - 7_200_000,
+          received_at: sent + 900,
+          status: 'fail',
+        },
+      ]
+    )
+  )
+  const [, ...rows] = within(
+    screen.getByRole('table', {
+      name: 'Times in the replies, counted from the request',
+    })
+  ).getAllByRole('row')
+  const time = formatTimestampToDate(sent, 'milliseconds')
+  expect(rows.map(cells)).toEqual([
+    [`Passed${time}`, '+0.5 s', '+3.0 s', '+3.4 s'],
+    [`Failed${time}`, '−7200.0 s', '–', '+0.9 s'],
   ])
 })
 

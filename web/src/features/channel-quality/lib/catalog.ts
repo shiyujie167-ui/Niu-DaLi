@@ -70,6 +70,8 @@ export const DOMAINS: {
         labelKey: 'Conversation binding',
         group: 'fingerprint',
       },
+      { id: 'sig_fields', labelKey: 'Signature fields', group: 'fingerprint' },
+      { id: 'sig_time', labelKey: 'Timestamps', group: 'fingerprint' },
       { id: 'sig_official', labelKey: 'Official replay', group: 'official' },
     ],
   },
