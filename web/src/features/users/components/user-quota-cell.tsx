@@ -20,13 +20,46 @@ import { useTranslation } from 'react-i18next'
 
 import { QuotaDetailsPopover } from '@/components/quota-details-popover'
 import { StatusBadge } from '@/components/status-badge'
-import { formatQuotaWithCurrency, getCurrencyDisplay } from '@/lib/currency'
+import {
+  formatQuotaWithCurrency,
+  formatUSDAmount,
+  getCurrencyDisplay,
+} from '@/lib/currency'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 type UserQuotaCellProps = {
   remaining: number
   used: number
+  /** The wallet of a user who pays in USD, in dollars */
+  usd?: { balance?: string; used?: string }
+}
+
+function WalletLines(props: {
+  balance: string
+  used: string
+  remaining: number
+}) {
+  const { t } = useTranslation()
+  return (
+    <>
+      <span
+        className={cn(
+          props.remaining < 0 && 'text-destructive',
+          props.remaining === 0 && 'text-muted-foreground'
+        )}
+      >
+        {props.balance}
+      </span>
+      <span
+        data-table-text='secondary'
+        className='text-muted-foreground flex items-baseline gap-1 text-xs font-normal'
+      >
+        <span>{t('Used amount')}</span>
+        <span>{props.used}</span>
+      </span>
+    </>
+  )
 }
 
 export function UserQuotaCell(props: UserQuotaCellProps) {
@@ -42,37 +75,50 @@ export function UserQuotaCell(props: UserQuotaCellProps) {
   const formattedUsed = formatQuotaWithCurrency(props.used, {
     showSymbol: false,
   })
+  const usdBalance = formatUSDAmount(props.usd?.balance)
+  const usdUsed = formatUSDAmount(props.usd?.used)
+  const summary = []
+  const details = [
+    { label: t('Available Balance'), value: formattedRemaining },
+    { label: t('Total Used'), value: formattedUsed },
+  ]
+  if (hasQuota) {
+    summary.push(
+      `${t('Available Balance')} ${formattedRemaining}; ${t('Used amount')} ${formattedUsed}`
+    )
+  }
+  if (props.usd) {
+    summary.push(
+      `${t('USD Balance')} ${usdBalance}; ${t('USD Used Quota')} ${usdUsed}`
+    )
+    details.push(
+      { label: t('USD Balance'), value: usdBalance },
+      { label: t('USD Used Quota'), value: usdUsed }
+    )
+  }
 
   return (
     <QuotaDetailsPopover
       title={`${t('Quota')} (${quotaUnit})`}
-      triggerLabel={
-        hasQuota
-          ? `${t('Available Balance')} ${formattedRemaining}; ${t('Used amount')} ${formattedUsed}`
-          : t('No Quota')
-      }
-      details={[
-        { label: t('Available Balance'), value: formattedRemaining },
-        { label: t('Total Used'), value: formattedUsed },
-      ]}
+      triggerLabel={summary.join('; ') || t('No Quota')}
+      details={details}
     >
-      {hasQuota ? (
+      {summary.length > 0 ? (
         <span className='grid min-w-0 grid-cols-1 gap-y-1 text-sm tabular-nums'>
-          <span
-            className={cn(
-              props.remaining < 0 && 'text-destructive',
-              props.remaining === 0 && 'text-muted-foreground'
-            )}
-          >
-            {formattedRemaining}
-          </span>
-          <span
-            data-table-text='secondary'
-            className='text-muted-foreground flex items-baseline gap-1 text-xs font-normal'
-          >
-            <span>{t('Used amount')}</span>
-            <span>{formattedUsed}</span>
-          </span>
+          {hasQuota && (
+            <WalletLines
+              balance={formattedRemaining}
+              used={formattedUsed}
+              remaining={props.remaining}
+            />
+          )}
+          {props.usd && (
+            <WalletLines
+              balance={usdBalance}
+              used={usdUsed}
+              remaining={Number(props.usd.balance)}
+            />
+          )}
         </span>
       ) : (
         <StatusBadge

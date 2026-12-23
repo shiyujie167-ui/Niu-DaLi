@@ -54,6 +54,9 @@ var viewerVisibleLogOtherKeys = []string{
 	"web_search_call_count",
 	"file_search",
 	"file_search_call_count",
+	// The charge itself, which other logs carry in their quota column.
+	"billing_currency",
+	"usd_calculated_units",
 }
 
 type logOtherVisibility int

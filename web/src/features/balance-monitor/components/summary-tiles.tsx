@@ -25,7 +25,7 @@ import {
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { formatLocalCurrencyAmount } from '@/lib/currency'
+import { formatLocalCurrencyAmount, formatUSDAmount } from '@/lib/currency'
 import { cn } from '@/lib/utils'
 
 import { formatCoveredHours, formatPercent } from '../lib'
@@ -33,6 +33,8 @@ import type { BalanceMonitorTotals } from '../types'
 
 export function SummaryTiles(props: {
   totals: BalanceMonitorTotals
+  /** 美元收入折人民币的固定价 */
+  cnyPerUSD: number
   sampleInterval: number
   /** 所选时间段的长度（小时） */
   hours: number
@@ -57,7 +59,14 @@ export function SummaryTiles(props: {
         <SummaryTile
           label={t('Revenue')}
           value={formatLocalCurrencyAmount(totals.revenue_cny)}
-          hint={t('Net quota of bound channels')}
+          hint={
+            totals.revenue_usd > 0
+              ? t('Incl. {{amount}} at ¥{{rate}} per $1', {
+                  amount: formatUSDAmount(totals.revenue_usd),
+                  rate: props.cnyPerUSD,
+                })
+              : t('Net quota of bound channels')
+          }
           icon={<ArrowUpRight className='size-4' />}
         />
         <SummaryTile

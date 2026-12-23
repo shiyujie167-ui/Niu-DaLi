@@ -375,8 +375,8 @@ func SumBalanceMonitorChannelQuota(channelIds []int, ranges []BalanceMonitorRang
 		rangeArgs = append(rangeArgs, r.Start, r.End)
 	}
 	rangeWhere := strings.Join(rangeConds, " OR ")
-	var usdUsers []int
-	if err := DB.Model(&USDAccount{}).Pluck("user_id", &usdUsers).Error; err != nil {
+	usdUsers, err := usdUserIDs()
+	if err != nil {
 		return nil, err
 	}
 	const chunkSize = 200
@@ -405,29 +405,13 @@ func SumBalanceMonitorChannelQuota(channelIds []int, ranges []BalanceMonitorRang
 		}
 	}
 
-	// 美元金额只写在日志的 other 里。逐个渠道汇总，数据库就不用带着整段 other 按渠道排序。
-	var usdUnits string
-	switch common.LogDatabaseType() {
-	case common.DatabaseTypePostgreSQL:
-		// 按文本取数，比把每行 other 解析成 JSON 快一倍。
-		usdUnits = `RTRIM(SPLIT_PART(SPLIT_PART(other, '"usd_calculated_units":', 2), ',', 1), '} ')::bigint`
-	case common.DatabaseTypeClickHouse:
-		usdUnits = "JSONExtractInt(other, 'usd_calculated_units')"
-	default: // MySQL、SQLite。MySQL 会把 JSON 数值按浮点求和，先转成整数。
-		usdUnits = "CAST(JSON_EXTRACT(other, '$.usd_calculated_units') AS SIGNED)"
-	}
+	// 逐个渠道汇总美元金额，数据库就不用带着整段 other 按渠道排序。
 	for id, item := range out {
 		if item.USDRequests == 0 {
 			continue
 		}
-		err := LOG_DB.Table("logs").
-			Select("COALESCE(SUM("+usdUnits+"), 0)").
-			Where("type = ? AND quota = 0 AND channel_id = ?", LogTypeConsume, id).
-			Where("user_id IN ?", usdUsers).
-			Where(rangeWhere, rangeArgs...).
-			Where("other LIKE ?", `%"usd_calculated_units":%`).
-			Scan(&item.USDUnits).Error
-		if err != nil {
+		logs := LOG_DB.Table("logs").Where("channel_id = ?", id).Where(rangeWhere, rangeArgs...)
+		if item.USDUnits, err = sumLoggedUSD(logs, usdUsers); err != nil {
 			return nil, err
 		}
 		out[id] = item

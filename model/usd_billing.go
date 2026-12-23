@@ -51,8 +51,8 @@ type USDQuote struct {
 type USDEntry struct {
 	ListUSD   string `json:"list_usd,omitempty" gorm:"size:64"`
 	ID        int    `json:"id" gorm:"primaryKey;index:,composite:history,priority:2"`
-	UserID    int    `json:"user_id" gorm:"not null;index:,composite:history,priority:1"`
-	Kind      string `json:"kind" gorm:"size:8;not null"`
+	UserID    int    `json:"user_id" gorm:"not null;index:,composite:history,priority:1;index:,composite:kind,priority:1"`
+	Kind      string `json:"kind" gorm:"size:8;not null;index:,composite:kind,priority:2"`
 	Reference string `json:"reference" gorm:"size:128;not null"`
 	Amount    int64  `json:"amount" gorm:"not null"`
 	Delta     int64  `json:"delta" gorm:"not null"`
@@ -85,6 +85,35 @@ func GetUSDDraft(userID int) (*USDDraft, error) {
 		return nil, result.Error
 	}
 	return &draft, nil
+}
+
+// USDWallet is what a customer can still spend and has spent so far.
+type USDWallet struct {
+	UserID  int
+	Balance int64
+	Spent   int64
+}
+
+// USDWallets returns the wallets of those of the given users who pay in USD.
+// Spent follows from the credits, which stay few, instead of adding up every
+// charge. One statement reads both, so a charge in between cannot skew it.
+func USDWallets(userIDs []int) (map[int]USDWallet, error) {
+	wallets := make(map[int]USDWallet)
+	if len(userIDs) == 0 {
+		return wallets, nil
+	}
+	accounts := DB.Model(&USDAccount{}).Select("user_id AS account_id, balance, held").Where("user_id IN ?", userIDs)
+	credits := DB.Model(&USDEntry{}).Select("COALESCE(SUM(amount), 0)").Where("user_id = account_id AND kind = ?", "credit")
+	var rows []USDWallet
+	err := DB.Table("(?) AS accounts", accounts).
+		Select("account_id AS user_id, balance, (?) - balance - held AS spent", credits).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		wallets[row.UserID] = row
+	}
+	return wallets, nil
 }
 
 // Keep an already-issued Redis identity from becoming authority for a new
@@ -148,6 +177,31 @@ func USDLoggedCharge(userID int, requestID string) (units int64, found bool, err
 		return 0, false, ErrUSDInvalid
 	}
 	return *other.Units, true, nil
+}
+
+func usdUserIDs() (ids []int, err error) {
+	err = DB.Model(&USDAccount{}).Pluck("user_id", &ids).Error
+	return ids, err
+}
+
+// sumLoggedUSD adds up the USD charges of these customers in the consume logs
+// that logs selects. Their logs have a zero quota; the charge is only in the
+// metadata.
+func sumLoggedUSD(logs *gorm.DB, usdUsers []int) (units int64, err error) {
+	logs = logs.Where("type = ? AND quota = 0 AND user_id IN ?", LogTypeConsume, usdUsers)
+	const marked = `other LIKE '%"usd_calculated_units":%'`
+	switch common.LogDatabaseType() {
+	case common.DatabaseTypePostgreSQL:
+		// A busy customer writes 100,000 such logs a day. Cutting out the text
+		// takes a fraction of the time of LIKE or of parsing the JSON.
+		logs = logs.Select(`COALESCE(SUM(NULLIF(RTRIM(SPLIT_PART(SPLIT_PART(other, '"usd_calculated_units":', 2), ',', 1), '} '), '')::bigint), 0)`)
+	case common.DatabaseTypeClickHouse:
+		logs = logs.Select("COALESCE(SUM(JSONExtractInt(other, 'usd_calculated_units')), 0)").Where(marked)
+	default: // MySQL and SQLite. MySQL adds up JSON numbers as floats, so cast first.
+		logs = logs.Select("COALESCE(SUM(CAST(JSON_EXTRACT(other, '$.usd_calculated_units') AS SIGNED)), 0)").Where(marked)
+	}
+	err = logs.Scan(&units).Error
+	return units, err
 }
 
 // CloseUSDHold ends a hold nobody else will: it posts the logged charge, or

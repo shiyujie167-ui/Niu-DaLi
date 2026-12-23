@@ -45,6 +45,8 @@ type balanceMonitorChannelView struct {
 	Quota     int64   `json:"quota"`
 	Requests  int64   `json:"requests"`
 	Revenue   float64 `json:"revenue_cny"`
+	// RevenueUsd 是美元客户付的部分，已按固定价折进 Revenue。
+	RevenueUsd float64 `json:"revenue_usd"`
 }
 
 type balanceMonitorWindowView struct {
@@ -54,6 +56,7 @@ type balanceMonitorWindowView struct {
 	Available    bool                        `json:"available"`
 	Reason       string                      `json:"reason,omitempty"`
 	RevenueCny   float64                     `json:"revenue_cny"`
+	RevenueUsd   float64                     `json:"revenue_usd"` // 已折进 RevenueCny
 	CostCny      float64                     `json:"cost_cny"`
 	ProfitCny    float64                     `json:"profit_cny"`
 	TopUpCny     float64                     `json:"topup_cny"`
@@ -92,6 +95,7 @@ type balanceMonitorSiteView struct {
 type balanceMonitorStateView struct {
 	Currency       string                    `json:"currency"`
 	ExchangeRate   float64                   `json:"exchange_rate"`
+	CnyPerUsd      float64                   `json:"cny_per_billed_usd"` // 美元收入折人民币的固定价
 	QuotaPerUnit   float64                   `json:"quota_per_unit"`
 	SampleInterval int                       `json:"sample_interval"`
 	UpdatedAt      int64                     `json:"updated_at"`
@@ -104,6 +108,7 @@ type balanceMonitorStateView struct {
 type balanceMonitorTotalsView struct {
 	BalanceCny   float64 `json:"balance_cny"`
 	RevenueCny   float64 `json:"revenue_cny"`
+	RevenueUsd   float64 `json:"revenue_usd"` // 已折进 RevenueCny
 	CostCny      float64 `json:"cost_cny"`
 	ProfitCny    float64 `json:"profit_cny"`
 	TopUpCny     float64 `json:"topup_cny"`
@@ -234,6 +239,7 @@ func balanceMonitorBuildWindow(site *model.BalanceMonitorSite, channelIds []int,
 
 	view.Available = true
 	view.RevenueCny = balanceMonitorRound(revenue)
+	view.RevenueUsd = balanceMonitorRound(float64(total.USDUnits) / relaycommon.USDQuotaPerUnit)
 	view.CostCny = balanceMonitorRound(cost)
 	view.ProfitCny = balanceMonitorRound(revenue - cost)
 	view.TopUpCny = balanceMonitorRound(topUp)
@@ -281,6 +287,7 @@ func balanceMonitorBuildChannels(channelIds []int, quotaByChannel map[int]model.
 			item.Quota = quota.Quota
 			item.Requests = quota.Requests
 			item.Revenue = balanceMonitorRound(balanceMonitorRevenue(quota))
+			item.RevenueUsd = balanceMonitorRound(float64(quota.USDUnits) / relaycommon.USDQuotaPerUnit)
 		}
 		out = append(out, item)
 	}
@@ -347,6 +354,7 @@ func GetBalanceMonitorState(c *gin.Context) {
 	state := balanceMonitorStateView{
 		Currency:       "CNY",
 		ExchangeRate:   balanceMonitorCNYRate(),
+		CnyPerUsd:      balanceMonitorCnyPerBilledUSD,
 		QuotaPerUnit:   common.QuotaPerUnit,
 		SampleInterval: model.BalanceMonitorSampleIntervalSeconds,
 		UpdatedAt:      now,
@@ -362,6 +370,7 @@ func GetBalanceMonitorState(c *gin.Context) {
 		}
 		if window := view.Window; window.Available {
 			state.Totals.RevenueCny += window.RevenueCny
+			state.Totals.RevenueUsd += window.RevenueUsd
 			state.Totals.CostCny += window.CostCny
 			state.Totals.ProfitCny += window.ProfitCny
 			state.Totals.TopUpCny += window.TopUpCny
@@ -374,6 +383,7 @@ func GetBalanceMonitorState(c *gin.Context) {
 	state.Totals.Sites = len(sites)
 	state.Totals.BalanceCny = balanceMonitorRound(state.Totals.BalanceCny)
 	state.Totals.RevenueCny = balanceMonitorRound(state.Totals.RevenueCny)
+	state.Totals.RevenueUsd = balanceMonitorRound(state.Totals.RevenueUsd)
 	state.Totals.CostCny = balanceMonitorRound(state.Totals.CostCny)
 	state.Totals.ProfitCny = balanceMonitorRound(state.Totals.ProfitCny)
 	state.Totals.TopUpCny = balanceMonitorRound(state.Totals.TopUpCny)

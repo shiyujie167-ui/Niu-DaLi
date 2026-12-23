@@ -63,6 +63,7 @@ const site: BalanceMonitorSite = {
     available: false,
     reason: 'no_channels',
     revenue_cny: 0,
+    revenue_usd: 0,
     cost_cny: 0,
     profit_cny: 0,
     topup_cny: 0,
@@ -78,6 +79,7 @@ function stateWith(sites: BalanceMonitorSite[]): BalanceMonitorState {
   return {
     currency: 'CNY',
     exchange_rate: 7.3,
+    cny_per_billed_usd: 7,
     quota_per_unit: 500_000,
     sample_interval: 300,
     updated_at: 1_700_000_000,
@@ -86,6 +88,7 @@ function stateWith(sites: BalanceMonitorSite[]): BalanceMonitorState {
     totals: {
       balance_cny: 0,
       revenue_cny: 0,
+      revenue_usd: 0,
       cost_cny: 0,
       profit_cny: 0,
       topup_cny: 0,

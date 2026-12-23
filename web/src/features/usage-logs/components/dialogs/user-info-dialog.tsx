@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
 import { Label } from '@/components/ui/label'
+import { formatUSDAmount } from '@/lib/currency'
 import { formatQuota, formatCompactNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -117,6 +118,18 @@ export function UserInfoDialog({
               label={t('Used Quota')}
               value={formatQuota(userInfo.used_quota)}
             />
+            {userInfo.usd_billing && (
+              <>
+                <InfoItem
+                  label={t('USD Balance')}
+                  value={formatUSDAmount(userInfo.usd_balance)}
+                />
+                <InfoItem
+                  label={t('USD Used Quota')}
+                  value={formatUSDAmount(userInfo.usd_used)}
+                />
+              </>
+            )}
           </div>
 
           {/* Statistics */}

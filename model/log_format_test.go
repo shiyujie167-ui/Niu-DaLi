@@ -292,6 +292,9 @@ func TestFormatViewerLogsHidesUpstreamAndPricing(t *testing.T) {
 		"cache_ratio":           0.1,
 		"model_price":           0.02,
 		"expr_b64":              "cHJpY2U=",
+		"billing_currency":      "USD",
+		"usd_calculated_units":  1234,
+		"usd_rate_bps":          2500,
 		"is_model_mapped":       true,
 		"upstream_model_name":   "upstream-secret-model",
 		"channel_name":          "legacy-secret-channel",
@@ -338,6 +341,8 @@ func TestFormatViewerLogsHidesUpstreamAndPricing(t *testing.T) {
 		"frt":                   float64(321),
 		"cache_tokens":          float64(40),
 		"cache_creation_tokens": float64(8),
+		"billing_currency":      "USD",
+		"usd_calculated_units":  float64(1234),
 	}, parsed)
 }
 

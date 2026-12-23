@@ -68,7 +68,6 @@ import {
 import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import { PolicyDecisionRecord } from '@/features/system-settings/request-policies/decision-record'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
-import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 import { formatLogQuota, formatTokens, formatUseTime } from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
@@ -76,17 +75,20 @@ import { cn } from '@/lib/utils'
 import { AuditDetailFields } from '../../audit/components/audit-detail-fields'
 import type { UsageLog } from '../../data/schema'
 import {
-  parseLogOther,
-  getParamOverrideActionLabel,
-  parseAuditLine,
   decodeBillingExprB64,
+  formatLogCost,
+  formatLogPrice,
+  getFirstResponseTimeColor,
+  getParamOverrideActionLabel,
+  getReasoningEffortVariant,
+  getResponseTimeColor,
   getTieredBillingSummary,
   hasAnyCacheTokens,
+  isUSDLog,
   isViolationFeeLog,
-  getFirstResponseTimeColor,
-  getResponseTimeColor,
-  getReasoningEffortVariant,
   logTokenName,
+  parseAuditLine,
+  parseLogOther,
   renderAuditContent,
   renderLogContent,
 } from '../../lib/format'
@@ -190,8 +192,7 @@ function BillingBreakdown(props: {
   const tieredSummary = getTieredBillingSummary(other, log.model_name)
 
   const rows: Array<{ label: string; value: string }> = []
-  const priceOpts = { digitsLarge: 4, digitsSmall: 6, abbreviate: false }
-  const fmtPrice = (usd: number) => formatBillingCurrencyFromUSD(usd, priceOpts)
+  const fmtPrice = (usd: number) => formatLogPrice(usd, other)
   const baseInputUSD = other.model_ratio != null ? other.model_ratio * 2.0 : 0
 
   if (isTieredExpr) {
@@ -391,7 +392,7 @@ function BillingBreakdown(props: {
       )}
       <DetailRow
         label={t('Total Cost')}
-        value={formatLogQuota(log.quota)}
+        value={formatLogCost(log.quota, other)}
         mono
       />
     </DetailSection>
@@ -1260,6 +1261,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
               requestRules={other.request_rules}
               hideCacheColumns={!hasAnyCacheTokens(other)}
               usageSchema={billingUsageSchema}
+              inUSD={isUSDLog(other)}
               usageFacts={other.usage_facts}
             />
           </DetailSection>

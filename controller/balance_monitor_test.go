@@ -536,6 +536,7 @@ func TestBalanceMonitorBuildWindowUSDCustomers(t *testing.T) {
 	view := balanceMonitorBuildWindow(&model.BalanceMonitorSite{Id: 1}, []int{1, 2}, start, end, end, nil, true)
 	require.True(t, view.Available, view.Reason)
 	assert.InDelta(t, 1100, view.RevenueCny, 0.01)
+	assert.InDelta(t, 140, view.RevenueUsd, 0.01)
 	assert.InDelta(t, 880, view.CostCny, 0.01)
 	assert.InDelta(t, 5000, view.TopUpCny, 0.01)
 	assert.InDelta(t, 0.2, view.Margin, 0.0001)
@@ -543,7 +544,9 @@ func TestBalanceMonitorBuildWindowUSDCustomers(t *testing.T) {
 	require.Len(t, view.Channels, 2)
 	assert.Equal(t, 2, view.Channels[0].ChannelId)
 	assert.InDelta(t, 790, view.Channels[0].Revenue, 0.01)
+	assert.InDelta(t, 100, view.Channels[0].RevenueUsd, 0.01)
 	assert.InDelta(t, 310, view.Channels[1].Revenue, 0.01)
+	assert.InDelta(t, 40, view.Channels[1].RevenueUsd, 0.01)
 }
 
 func TestBalanceMonitorParseRange(t *testing.T) {

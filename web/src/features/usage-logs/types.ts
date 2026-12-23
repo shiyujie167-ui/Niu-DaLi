@@ -334,6 +334,10 @@ export interface LogOtherData {
   po?: string[]
   request_plugins?: RequestPluginRecordItem[]
   billing_source?: string
+  /** 'USD' when the customer pays from a USD wallet; the log's quota is 0 then */
+  billing_currency?: string
+  /** The USD charge, in units of 1/500,000 dollar */
+  usd_calculated_units?: number
   group?: string
   stream_status?: {
     status?: string
@@ -372,6 +376,8 @@ export interface LogOtherData {
  */
 export interface LogStatistics {
   quota: number
+  /** What USD wallets were charged; not part of quota */
+  usd_used?: string
   rpm: number
   tpm: number
 }
@@ -616,6 +622,9 @@ export interface UserInfo {
   display_name?: string
   quota: number
   used_quota: number
+  usd_billing?: boolean
+  usd_balance?: string
+  usd_used?: string
   request_count: number
   group?: string
   aff_code?: string

@@ -21,12 +21,14 @@ import { getRouteApi } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
 import { Skeleton } from '@/components/ui/skeleton'
+import { formatUSDAmount } from '@/lib/currency'
 import { formatLogQuota } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { getLogStats, getUserLogStats } from '../api'
 import { DEFAULT_LOG_STATS } from '../constants'
+import { LOG_AMOUNT_FORMAT } from '../lib/format'
 import { buildApiParams } from '../lib/utils'
 import { useLogsViewScope, useUsageLogsContext } from './usage-logs-provider'
 
@@ -94,6 +96,17 @@ export function CommonLogsStats() {
         value={sensitiveVisible ? formatLogQuota(stats?.quota || 0) : '••••'}
         accent='bg-sky-500/70'
       />
+      {Number(stats?.usd_used) > 0 && (
+        <StatBadge
+          label={t('USD Usage')}
+          value={
+            sensitiveVisible
+              ? formatUSDAmount(stats?.usd_used, LOG_AMOUNT_FORMAT)
+              : '••••'
+          }
+          accent='bg-emerald-500/70'
+        />
+      )}
       <StatBadge
         label={t('RPM')}
         value={stats?.rpm || 0}

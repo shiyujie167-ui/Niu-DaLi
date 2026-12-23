@@ -172,6 +172,7 @@ export function BalanceMonitor() {
               {state && (
                 <SummaryTiles
                   totals={state.totals}
+                  cnyPerUSD={state.cny_per_billed_usd}
                   sampleInterval={state.sample_interval}
                   hours={(state.end_timestamp - state.start_timestamp) / 3600}
                 />

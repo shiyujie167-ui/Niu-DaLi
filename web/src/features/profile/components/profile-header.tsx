@@ -25,6 +25,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
+import { formatUSDAmount } from '@/lib/currency'
 import { formatCompactNumber, formatQuota } from '@/lib/format'
 import { getRoleLabel } from '@/lib/roles'
 
@@ -93,15 +94,23 @@ export function ProfileHeader({ profile, loading }: ProfileHeaderProps) {
   }[] = [
     {
       label: t('Current Balance'),
-      value: formatQuota(profile.quota),
-      description: t('Remaining quota'),
+      value: profile.usd_billing
+        ? formatUSDAmount(profile.usd_balance)
+        : formatQuota(profile.quota),
+      description: profile.usd_billing
+        ? `${t('Original wallet')}: ${formatQuota(profile.quota)}`
+        : t('Remaining quota'),
       icon: WalletCards,
       tone: 'success',
     },
     {
       label: t('Total Usage'),
-      value: formatQuota(profile.used_quota),
-      description: t('Total consumed quota'),
+      value: profile.usd_billing
+        ? formatUSDAmount(profile.usd_used)
+        : formatQuota(profile.used_quota),
+      description: profile.usd_billing
+        ? `${t('Original wallet')}: ${formatQuota(profile.used_quota)}`
+        : t('Total consumed quota'),
       icon: BarChart3,
       tone: 'info',
     },

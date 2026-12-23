@@ -24,6 +24,37 @@ func formatUSD(units int64) string {
 	return decimal.NewFromInt(units).Div(decimal.NewFromInt(relaycommon.USDQuotaPerUnit)).String()
 }
 
+// userWithUSD is a user as administrators see one, with the USD wallet next to
+// the original one.
+type userWithUSD struct {
+	*model.User
+	USDBilling bool   `json:"usd_billing,omitempty"`
+	USDBalance string `json:"usd_balance,omitempty"`
+	USDUsed    string `json:"usd_used,omitempty"`
+}
+
+func withUSDWallets(users []*model.User) ([]userWithUSD, error) {
+	ids := make([]int, 0, len(users))
+	for _, user := range users {
+		ids = append(ids, user.Id)
+	}
+	wallets, err := model.USDWallets(ids)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]userWithUSD, 0, len(users))
+	for _, user := range users {
+		item := userWithUSD{User: user}
+		if wallet, ok := wallets[user.Id]; ok {
+			item.USDBilling = true
+			item.USDBalance = formatUSD(wallet.Balance)
+			item.USDUsed = formatUSD(wallet.Spent)
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
 func usdError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, model.ErrUSDInvalid):
