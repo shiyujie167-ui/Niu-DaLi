@@ -11,9 +11,9 @@ import (
 )
 
 // What genuine signatures leave readable, as measured in December 2026 on the
-// Anthropic API with Opus, Sonnet and Haiku from 4.5 to 5.6 and on AWS Bedrock.
-// Claude 5.0 and older write their model and signing time in the clear. Newer
-// models encrypt both, and the fields next to them.
+// Anthropic API with Opus, Sonnet and Haiku from 4.5 to 5.6 and Fable 5 and 5.2,
+// and on AWS Bedrock. Claude 5.0 and older write their model and signing time in
+// the clear. Newer models encrypt both, and the fields next to them.
 const (
 	generationReadable  = "readable"
 	generationEncrypted = "encrypted"
@@ -59,7 +59,7 @@ type signedRequest struct {
 // measured.
 func (t traits) generation() string {
 	switch {
-	case !slices.Contains([]string{"opus", "sonnet", "haiku"}, t.family) || t.version < 45 || t.version > 56:
+	case !slices.Contains([]string{"opus", "sonnet", "haiku", "fable"}, t.family) || t.version < 45 || t.version > 56:
 		return ""
 	case t.version <= 50:
 		return generationReadable
@@ -99,7 +99,8 @@ func (s *Signature) compare(from signedRequest) []Item {
 			s.encryptedField("f17: fixed value", "2.1.17"), s.encryptedField(fieldModelTwo, signedModelTwoPath),
 			s.encryptedField(fieldSignedAt, signedAtPath), s.encryptedField("f22: fixed value", "2.1.22"))
 	}
-	// Bedrock and some accounts of Anthropic itself leave out f17 and f22.
+	// Bedrock and some accounts of Anthropic itself leave out f17 and f22. Other
+	// backends leave out f19 and f21 as well, in signatures that Anthropic accepts.
 	missing := StatusUnknown
 	if generation != s.Generation {
 		missing = StatusFail
@@ -163,8 +164,16 @@ func (s *Signature) signedModel(from signedRequest) Item {
 	return item
 }
 
-// signedModelTwo is the second place that names the model. Every signature of
-// the Anthropic API has it, and those of Bedrock do not.
+// absent judges a field that every signature of the Anthropic API has, but not
+// those of other genuine backends. Only the official profile asks for the former.
+func (from signedRequest) absent() Status {
+	if from.deviation == StatusWarn {
+		return StatusUnknown
+	}
+	return from.deviation
+}
+
+// signedModelTwo is the second place that names the model.
 func (s *Signature) signedModelTwo(from signedRequest) Item {
 	actual := s.values[signedModelTwoPath]
 	item := Item{Name: fieldModelTwo, Status: StatusPass, Expected: cmp.Or(s.Model, from.model), Actual: truncate(actual)}
@@ -172,7 +181,7 @@ func (s *Signature) signedModelTwo(from signedRequest) Item {
 	case actual == "" && s.values[cloudMarkPath] != "":
 		item.Status, item.Actual = StatusUnknown, absentField
 	case actual == "":
-		item.Status, item.Actual = from.deviation, absentField
+		item.Status, item.Actual = from.absent(), absentField
 	case from.model != "" && !sameModel(from.model, actual):
 		item.Status, item.Expected = StatusFail, from.model
 	case s.Model != "" && !sameModel(s.Model, actual):
@@ -184,7 +193,7 @@ func (s *Signature) signedModelTwo(from signedRequest) Item {
 func (s *Signature) signingTime(from signedRequest) Item {
 	item := Item{Name: fieldSignedAt, Status: StatusUnknown, Actual: fmt.Sprint(s.SignedAt)}
 	if s.SignedAt == 0 {
-		item.Status, item.Actual = from.deviation, absentField
+		item.Status, item.Actual = from.absent(), absentField
 	}
 	if from.sent.IsZero() {
 		return item
