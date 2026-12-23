@@ -59,7 +59,9 @@ type fakeUpstream struct {
 	answeredAgo     time.Duration // how old the message ids are
 	madeUpIDs       bool          // gives replies ids that only look native
 	loseFirstMarker bool
-	failAfter       int // replies with failStatus after this many requests
+	cutsStream      bool // breaks off the longer streamed reply before its first event
+	ignoresStream   bool // answers streamed requests with a plain reply
+	failAfter       int  // replies with failStatus after this many requests
 	failStatus      int
 
 	mu       sync.Mutex
@@ -385,12 +387,16 @@ func (u *fakeUpstream) answer(w http.ResponseWriter, body map[string]any, countO
 	if bound {
 		message["input_transformations"] = transformations
 	}
-	if body["stream"] != true {
+	if body["stream"] != true || u.ignoresStream {
 		writeReply(w, http.StatusOK, message)
 		return
 	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
+	if u.cutsStream && strings.Contains(first, "to eighty") {
+		_ = http.NewResponseController(w).Flush()
+		panic(http.ErrAbortHandler)
+	}
 	message["content"] = []any{}
 	events := []map[string]any{{"type": "message_start", "message": message}, {"type": "ping"}}
 	for index, item := range content {
@@ -718,6 +724,16 @@ func TestRunJudgesUpstream(t *testing.T) {
 			statuses: map[string]Status{"pdf": StatusUnknown, "cache": StatusUnknown, "cache_1h": StatusUnknown},
 		},
 		{
+			name: "a stream cut before its first event is no evidence", upstream: &fakeUpstream{cutsStream: true}, options: everything,
+			level: LevelGenuine, minScore: 100, maxScore: 100, verdicts: genuine,
+			statuses: map[string]Status{"stream": StatusUnknown},
+		},
+		{
+			name: "plain replies to streamed requests", upstream: &fakeUpstream{ignoresStream: true}, options: everything,
+			level: LevelDoubtful, minScore: 90, maxScore: 97, verdicts: genuine,
+			statuses: map[string]Status{"stream": StatusFail},
+		},
+		{
 			name: "another backend", upstream: &fakeUpstream{acceptsAll: true, dropsBetas: true, noImages: true, shortCache: true}, options: everything,
 			level: LevelDoubtful, minScore: 60, maxScore: 70,
 			verdicts: Verdicts{Injection: StatusPass, Signature: StatusPass, Authenticity: StatusFail, Intelligence: StatusPass},
@@ -880,6 +896,68 @@ func TestRunFindsTheModels(t *testing.T) {
 			assert.Equal(t, tc.model, report.Model)
 			assert.Equal(t, tc.model, started.Model)
 			assert.Equal(t, tc.level, report.Level)
+		})
+	}
+}
+
+func TestOnlyReadableRefusalsAreJudged(t *testing.T) {
+	refusal := func(kind string) string {
+		return `{"type": "error", "error": {"type": "` + kind + `", "message": "no"}}`
+	}
+	message := `{"id": "msg_01A", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "content": [{"type": "text", "text": "alpha bravo charlie "}],
+		"stop_reason": "stop_sequence", "stop_sequence": "delta", "usage": {"input_tokens": 20, "output_tokens": 5}}`
+	cases := []struct {
+		name    string
+		status  int    // of the reply to an invalid request, 0 for none
+		body    string // empty when the reply breaks off after its headers
+		refused Status // the two conditions of the parameter check
+		format  Status
+		params  Status
+		errors  Status
+	}{
+		{"documented refusal", http.StatusBadRequest, refusal("invalid_request_error"), StatusPass, StatusPass, StatusPass, StatusPass},
+		{"refusal in another format", http.StatusBadRequest, `{"error": "no"}`, StatusPass, StatusWarn, StatusWarn, StatusWarn},
+		{"refusal with another status", http.StatusUnprocessableEntity, refusal("invalid_request_error"), StatusFail, StatusPass, StatusFail, StatusWarn},
+		{"invalid request accepted", http.StatusOK, message, StatusFail, StatusWarn, StatusFail, StatusFail},
+		{"refusal without its body", http.StatusBadRequest, "", StatusPass, StatusUnknown, StatusPass, StatusUnknown},
+		{"rate limit", http.StatusTooManyRequests, refusal("rate_limit_error"), StatusUnknown, StatusUnknown, StatusPass, StatusUnknown},
+		{"upstream fault", http.StatusServiceUnavailable, refusal("api_error"), StatusUnknown, StatusUnknown, StatusPass, StatusUnknown},
+		{"no reply", 0, "", StatusUnknown, StatusUnknown, StatusPass, StatusUnknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				var body map[string]any
+				_ = common.DecodeJson(req.Body, &body)
+				status, reply := tc.status, tc.body
+				if body["stop_sequences"] != nil {
+					status, reply = http.StatusOK, message
+				}
+				if status == 0 {
+					panic(http.ErrAbortHandler)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				if reply == "" {
+					_ = http.NewResponseController(w).Flush()
+					panic(http.ErrAbortHandler)
+				}
+				_, _ = io.WriteString(w, reply)
+			}))
+			t.Cleanup(server.Close)
+			r := newRun(fakeServer{server}.target(Options{Audit: true, Strict: true, Profile: ProfileRelay}), func(Event) {})
+
+			r.run(t.Context(), "params", r.checkParams)
+			r.run(t.Context(), "errors", r.checkErrors)
+
+			params := map[string]Status{}
+			for _, item := range r.checks["params"].Items {
+				params[item.Name] = item.Status
+			}
+			assert.Equal(t, tc.refused, params["Invalid role is refused"])
+			assert.Equal(t, tc.format, params["Error format"])
+			assert.Equal(t, tc.params, r.checks["params"].Status)
+			assert.Equal(t, tc.errors, r.checks["errors"].Status)
 		})
 	}
 }
