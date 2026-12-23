@@ -173,55 +173,96 @@ func TestBalanceMonitorSpendDatabaseMatrix(t *testing.T) {
 	}
 }
 
-// TestSumBalanceMonitorChannelQuota 验证消费减退款、只统计覆盖时间段和渠道过滤。
+// TestSumBalanceMonitorChannelQuota 验证消费减退款、只统计覆盖时间段和渠道过滤，
+// 以及美元客户的金额单独汇总，在各种日志数据库上一致。
 func TestSumBalanceMonitorChannelQuota(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "balance-monitor-logs.db")), &gorm.Config{})
-	require.NoError(t, err)
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(1)
-	previousLogDB := LOG_DB
-	LOG_DB = db
-	t.Cleanup(func() {
-		LOG_DB = previousLogDB
-		assert.NoError(t, sqlDB.Close())
-	})
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var driver gorm.Dialector
+			switch dialect {
+			case "sqlite":
+				driver = sqlite.Open(filepath.Join(t.TempDir(), "balance-monitor-logs.db"))
+			case "mysql":
+				dsn := os.Getenv("TEST_MYSQL_DSN")
+				if dsn == "" {
+					t.Skip("TEST_MYSQL_DSN is not configured")
+				}
+				driver = mysql.Open(dsn)
+			case "postgres":
+				dsn := os.Getenv("TEST_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("TEST_POSTGRES_DSN is not configured")
+				}
+				driver = postgres.Open(dsn)
+			}
+			db, err := gorm.Open(driver, &gorm.Config{})
+			require.NoError(t, err)
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			sqlDB.SetMaxOpenConns(1)
+			// 只用专门的测试库，已有日志表就停下，不覆盖。
+			require.False(t, db.Migrator().HasTable(&Log{}))
+			require.False(t, db.Migrator().HasTable(&USDAccount{}))
+			previousDB, previousLogDB, previousLogType := DB, LOG_DB, common.LogDatabaseType()
+			DB, LOG_DB = db, db
+			common.SetLogDatabaseType(common.DatabaseType(dialect))
+			t.Cleanup(func() {
+				DB, LOG_DB = previousDB, previousLogDB
+				common.SetLogDatabaseType(previousLogType)
+				assert.NoError(t, db.Migrator().DropTable(&Log{}, &USDAccount{}))
+				assert.NoError(t, sqlDB.Close())
+			})
+			require.NoError(t, db.AutoMigrate(&Log{}, &USDAccount{}))
 
-	require.NoError(t, db.Exec("CREATE TABLE logs (id INTEGER PRIMARY KEY, channel_id INTEGER, type INTEGER, quota INTEGER, created_at INTEGER)").Error)
-	rows := []struct {
-		channelId int
-		logType   int
-		quota     int64
-		createdAt int64
-	}{
-		{7, LogTypeConsume, 100, 1000},
-		{7, LogTypeRefund, 30, 1100},
-		{7, LogTypeConsume, 50, 900},
-		{7, LogTypeConsume, 40, 1300},
-		{8, LogTypeConsume, 10, 1000},
-		{8, LogTypeConsume, 1, 1200},
-		{8, LogTypeConsume, 5, 2000},
-		{9, 5, 999, 1000},
+			const usdUser = 3
+			usdLog := func(units string) string {
+				return `{"billing_currency":"USD","usd_calculated_units":` + units + `,"usd_rate_bps":5000}`
+			}
+			require.NoError(t, db.Create(&[]Log{
+				{ChannelId: 7, Type: LogTypeConsume, Quota: 100, CreatedAt: 1000},
+				{ChannelId: 7, Type: LogTypeRefund, Quota: 30, CreatedAt: 1100},
+				{ChannelId: 7, Type: LogTypeConsume, Quota: 50, CreatedAt: 900},
+				{ChannelId: 7, Type: LogTypeConsume, Quota: 40, CreatedAt: 1300},
+				{ChannelId: 8, Type: LogTypeConsume, Quota: 10, CreatedAt: 1000},
+				{ChannelId: 8, Type: LogTypeConsume, Quota: 1, CreatedAt: 1200},
+				{ChannelId: 8, Type: LogTypeConsume, Quota: 5, CreatedAt: 2000},
+				{ChannelId: 9, Type: LogTypeError, Quota: 999, CreatedAt: 1000},
+			}).Error)
+
+			ranges := []BalanceMonitorRange{{Start: 1000, End: 1200}, {Start: 1900, End: 2100}}
+			siteCurrency := map[int]BalanceMonitorChannelQuota{
+				7: {ChannelId: 7, Quota: 70, Requests: 1},
+				8: {ChannelId: 8, Quota: 15, Requests: 2},
+			}
+			got, err := SumBalanceMonitorChannelQuota([]int{7, 8, 9}, ranges)
+			require.NoError(t, err)
+			assert.Equal(t, siteCurrency, got, "refunds are subtracted; range ends are exclusive; rows inside a sampling gap and other log types are ignored")
+
+			require.NoError(t, db.Create(&USDAccount{UserID: usdUser, Rates: map[string]int{}}).Error)
+			require.NoError(t, db.Create(&[]Log{
+				{UserId: usdUser, ChannelId: 7, Type: LogTypeConsume, CreatedAt: 1000, Other: usdLog("18323")},
+				{UserId: usdUser, ChannelId: 7, Type: LogTypeConsume, CreatedAt: 1950, Other: `{"usd_calculated_units":7}`},
+				{UserId: usdUser, ChannelId: 7, Type: LogTypeConsume, CreatedAt: 1950, Other: usdLog("0")},
+				{UserId: usdUser, ChannelId: 7, Type: LogTypeConsume, CreatedAt: 1200, Other: usdLog("5000")},
+				{UserId: usdUser, ChannelId: 7, Type: LogTypeError, CreatedAt: 1000, Other: usdLog("5000")},
+				// 切换前的日志：按站内货币计费，其中一条没有产生费用。
+				{UserId: usdUser, ChannelId: 8, Type: LogTypeConsume, Quota: 20, CreatedAt: 1000, Other: `{"billing_source":"wallet"}`},
+				{UserId: usdUser, ChannelId: 8, Type: LogTypeConsume, CreatedAt: 1000},
+				// 只有美元客户用过的渠道。
+				{UserId: usdUser, ChannelId: 9, Type: LogTypeConsume, CreatedAt: 1100, Other: usdLog("2147483647")},
+				{UserId: usdUser, ChannelId: 9, Type: LogTypeConsume, CreatedAt: 1100, Other: usdLog("2147483647")},
+			}).Error)
+			got, err = SumBalanceMonitorChannelQuota([]int{7, 8, 9}, ranges)
+			require.NoError(t, err)
+			assert.Equal(t, map[int]BalanceMonitorChannelQuota{
+				7: {ChannelId: 7, Quota: 70, Requests: 4, USDRequests: 3, USDUnits: 18330},
+				8: {ChannelId: 8, Quota: 35, Requests: 4, USDRequests: 1},
+				9: {ChannelId: 9, Requests: 2, USDRequests: 2, USDUnits: 4294967294},
+			}, got, "dollars are summed apart from the site currency, over the same ranges")
+
+			empty, err := SumBalanceMonitorChannelQuota([]int{7}, nil)
+			require.NoError(t, err)
+			assert.Empty(t, empty, "no covered range means no revenue")
+		})
 	}
-	for _, row := range rows {
-		require.NoError(t, db.Exec(
-			"INSERT INTO logs (channel_id, type, quota, created_at) VALUES (?, ?, ?, ?)",
-			row.channelId, row.logType, row.quota, row.createdAt,
-		).Error)
-	}
-
-	ranges := []BalanceMonitorRange{{Start: 1000, End: 1200}, {Start: 1900, End: 2100}}
-	got, err := SumBalanceMonitorChannelQuota([]int{7, 8, 9}, ranges)
-	require.NoError(t, err)
-	assert.Len(t, got, 2)
-	assert.Equal(t, int64(70), got[7].Quota, "refunds are subtracted; rows before a range or inside a sampling gap are ignored")
-	assert.Equal(t, int64(1), got[7].Requests)
-	assert.Equal(t, int64(15), got[8].Quota, "every covered range counts and range ends are exclusive")
-	assert.Equal(t, int64(2), got[8].Requests)
-	_, ok := got[9]
-	assert.False(t, ok, "non consume/refund log types are ignored")
-
-	empty, err := SumBalanceMonitorChannelQuota([]int{7}, nil)
-	require.NoError(t, err)
-	assert.Empty(t, empty, "no covered range means no revenue")
 }

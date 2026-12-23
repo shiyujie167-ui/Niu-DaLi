@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 
 	"github.com/gin-gonic/gin"
 )
@@ -22,6 +23,9 @@ const (
 	balanceMonitorMaxWindowSeconds  = balanceMonitorSnapshotTTL
 	balanceMonitorFreshSeconds      = 2 * model.BalanceMonitorSampleIntervalSeconds
 	balanceMonitorMinCoveredSeconds = 30 * 60
+	// 美元客户每消费 1 美元计 7 元收入。人民币零售价就是官方美元价 × 7，用同一个数，
+	// 同一渠道上人民币客户和美元客户的毛利才能直接比较；它不随站内汇率变化。
+	balanceMonitorCnyPerBilledUSD = 7.0
 )
 
 type balanceMonitorSnapshotView struct {
@@ -154,7 +158,7 @@ func balanceMonitorParseRange(c *gin.Context, now int64) (start, end int64) {
 }
 
 // balanceMonitorBuildWindow 计算 [start, end] 时间段内的收入、上游成本与毛利。
-// 收入来自绑定渠道的净消费（type=2 消费减去 type=6 退款），成本来自
+// 收入来自绑定渠道的净消费（type=2 消费减去 type=6 退款，含美元客户），成本来自
 // 上游余额的下降；两者都只统计真实有采样覆盖的时间段。充值那一段的余额是上涨的，
 // 看不出同时用掉了多少，按其余时间段的成本与收入之比补算。latest 是最近一次采样
 // （含失败），用来区分"采样在跑但失败"和"采样任务停了"；只有截至现在的时间段
@@ -196,18 +200,13 @@ func balanceMonitorBuildWindow(site *model.BalanceMonitorSite, channelIds []int,
 		return view
 	}
 
-	quotaPerUnit := common.QuotaPerUnit
-	if quotaPerUnit <= 0 {
-		quotaPerUnit = 500000
-	}
-	rate := balanceMonitorCNYRate()
-	var netQuota int64
-	var requests int64
+	var total model.BalanceMonitorChannelQuota
 	for _, quota := range quotaByChannel {
-		netQuota += quota.Quota
-		requests += quota.Requests
+		total.Quota += quota.Quota
+		total.USDUnits += quota.USDUnits
+		total.Requests += quota.Requests
 	}
-	revenue := float64(netQuota) / quotaPerUnit * rate
+	revenue := balanceMonitorRevenue(total)
 	cost, topUp := spend.Spend, spend.TopUp
 	if len(spend.TopUpRanges) > 0 {
 		topUpQuotaByChannel, err := model.SumBalanceMonitorChannelQuota(channelIds, spend.TopUpRanges)
@@ -215,13 +214,19 @@ func balanceMonitorBuildWindow(site *model.BalanceMonitorSite, channelIds []int,
 			view.Reason = "load_failed"
 			return view
 		}
-		var topUpQuota int64
+		var hiddenUsage model.BalanceMonitorChannelQuota
 		for _, quota := range topUpQuotaByChannel {
-			topUpQuota += quota.Quota
+			hiddenUsage.Quota += quota.Quota
+			hiddenUsage.USDUnits += quota.USDUnits
 		}
-		if measuredQuota := netQuota - topUpQuota; topUpQuota > 0 && measuredQuota > 0 {
+		topUpRevenue := balanceMonitorRevenue(hiddenUsage)
+		measuredRevenue := balanceMonitorRevenue(model.BalanceMonitorChannelQuota{
+			Quota:    total.Quota - hiddenUsage.Quota,
+			USDUnits: total.USDUnits - hiddenUsage.USDUnits,
+		})
+		if topUpRevenue > 0 && measuredRevenue > 0 {
 			// 补算额不超过实测成本，避免其余时间段收入很少时被成倍放大。
-			hidden := spend.Spend * min(1, float64(topUpQuota)/float64(measuredQuota))
+			hidden := spend.Spend * min(1, topUpRevenue/measuredRevenue)
 			cost += hidden
 			topUp += hidden
 		}
@@ -232,7 +237,7 @@ func balanceMonitorBuildWindow(site *model.BalanceMonitorSite, channelIds []int,
 	view.CostCny = balanceMonitorRound(cost)
 	view.ProfitCny = balanceMonitorRound(revenue - cost)
 	view.TopUpCny = balanceMonitorRound(topUp)
-	view.Requests = requests
+	view.Requests = total.Requests
 	view.CoveredHours = balanceMonitorRound(float64(spend.Covered) / 3600)
 	view.Full = view.CoveredHours >= hours*0.9
 	if revenue > 0 {
@@ -241,12 +246,22 @@ func balanceMonitorBuildWindow(site *model.BalanceMonitorSite, channelIds []int,
 	}
 
 	if withChannels {
-		view.Channels = balanceMonitorBuildChannels(channelIds, quotaByChannel, quotaPerUnit, rate)
+		view.Channels = balanceMonitorBuildChannels(channelIds, quotaByChannel)
 	}
 	return view
 }
 
-func balanceMonitorBuildChannels(channelIds []int, quotaByChannel map[int]model.BalanceMonitorChannelQuota, quotaPerUnit, rate float64) []balanceMonitorChannelView {
+// balanceMonitorRevenue 把净消费折成人民币收入。
+func balanceMonitorRevenue(quota model.BalanceMonitorChannelQuota) float64 {
+	quotaPerUnit := common.QuotaPerUnit
+	if quotaPerUnit <= 0 {
+		quotaPerUnit = 500000
+	}
+	return float64(quota.Quota)/quotaPerUnit*balanceMonitorCNYRate() +
+		float64(quota.USDUnits)/relaycommon.USDQuotaPerUnit*balanceMonitorCnyPerBilledUSD
+}
+
+func balanceMonitorBuildChannels(channelIds []int, quotaByChannel map[int]model.BalanceMonitorChannelQuota) []balanceMonitorChannelView {
 	channels, err := model.GetChannelsByIds(channelIds)
 	channelMap := make(map[int]*model.Channel, len(channels))
 	if err == nil {
@@ -265,7 +280,7 @@ func balanceMonitorBuildChannels(channelIds []int, quotaByChannel map[int]model.
 		if quota, ok := quotaByChannel[id]; ok {
 			item.Quota = quota.Quota
 			item.Requests = quota.Requests
-			item.Revenue = balanceMonitorRound(float64(quota.Quota) / quotaPerUnit * rate)
+			item.Revenue = balanceMonitorRound(balanceMonitorRevenue(quota))
 		}
 		out = append(out, item)
 	}

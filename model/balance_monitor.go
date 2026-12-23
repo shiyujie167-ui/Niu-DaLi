@@ -350,11 +350,14 @@ func GetBalanceMonitorSpend(siteId int, sinceTs, untilTs int64) (*BalanceMonitor
 	return spend, nil
 }
 
-// BalanceMonitorChannelQuota 是按渠道汇总的净消费额度。
+// BalanceMonitorChannelQuota 是按渠道汇总的净消费额度。美元客户的日志 quota 固定为 0，
+// 他们的消费单独计在 USDUnits（单位同美元钱包）。
 type BalanceMonitorChannelQuota struct {
-	ChannelId int   `json:"channel_id"`
-	Quota     int64 `json:"quota"`
-	Requests  int64 `json:"requests"`
+	ChannelId   int   `json:"channel_id"`
+	Quota       int64 `json:"quota"`
+	Requests    int64 `json:"requests"`
+	USDRequests int64 `json:"usd_requests"`
+	USDUnits    int64 `json:"usd_units"`
 }
 
 // SumBalanceMonitorChannelQuota 汇总绑定渠道在给定时间段内的净消费额度
@@ -372,13 +375,18 @@ func SumBalanceMonitorChannelQuota(channelIds []int, ranges []BalanceMonitorRang
 		rangeArgs = append(rangeArgs, r.Start, r.End)
 	}
 	rangeWhere := strings.Join(rangeConds, " OR ")
+	var usdUsers []int
+	if err := DB.Model(&USDAccount{}).Pluck("user_id", &usdUsers).Error; err != nil {
+		return nil, err
+	}
 	const chunkSize = 200
 	for start := 0; start < len(channelIds); start += chunkSize {
 		end := min(start+chunkSize, len(channelIds))
 		chunk := channelIds[start:end]
 		var rows []BalanceMonitorChannelQuota
 		err := LOG_DB.Table("logs").
-			Select("channel_id, COALESCE(SUM(CASE WHEN type = ? THEN quota ELSE -quota END), 0) AS quota, COALESCE(SUM(CASE WHEN type = ? THEN 1 ELSE 0 END), 0) AS requests", LogTypeConsume, LogTypeConsume).
+			Select("channel_id, COALESCE(SUM(CASE WHEN type = ? THEN quota ELSE -quota END), 0) AS quota, COALESCE(SUM(CASE WHEN type = ? THEN 1 ELSE 0 END), 0) AS requests, COALESCE(SUM(CASE WHEN type = ? AND quota = 0 AND user_id IN ? THEN 1 ELSE 0 END), 0) AS usd_requests",
+				LogTypeConsume, LogTypeConsume, LogTypeConsume, usdUsers).
 			Where("type IN ?", []int{LogTypeConsume, LogTypeRefund}).
 			Where("channel_id IN ?", chunk).
 			Where(rangeWhere, rangeArgs...).
@@ -392,8 +400,37 @@ func SumBalanceMonitorChannelQuota(channelIds []int, ranges []BalanceMonitorRang
 			item.ChannelId = row.ChannelId
 			item.Quota += row.Quota
 			item.Requests += row.Requests
+			item.USDRequests += row.USDRequests
 			out[row.ChannelId] = item
 		}
+	}
+
+	// 美元金额只写在日志的 other 里。逐个渠道汇总，数据库就不用带着整段 other 按渠道排序。
+	var usdUnits string
+	switch common.LogDatabaseType() {
+	case common.DatabaseTypePostgreSQL:
+		// 按文本取数，比把每行 other 解析成 JSON 快一倍。
+		usdUnits = `RTRIM(SPLIT_PART(SPLIT_PART(other, '"usd_calculated_units":', 2), ',', 1), '} ')::bigint`
+	case common.DatabaseTypeClickHouse:
+		usdUnits = "JSONExtractInt(other, 'usd_calculated_units')"
+	default: // MySQL、SQLite。MySQL 会把 JSON 数值按浮点求和，先转成整数。
+		usdUnits = "CAST(JSON_EXTRACT(other, '$.usd_calculated_units') AS SIGNED)"
+	}
+	for id, item := range out {
+		if item.USDRequests == 0 {
+			continue
+		}
+		err := LOG_DB.Table("logs").
+			Select("COALESCE(SUM("+usdUnits+"), 0)").
+			Where("type = ? AND quota = 0 AND channel_id = ?", LogTypeConsume, id).
+			Where("user_id IN ?", usdUsers).
+			Where(rangeWhere, rangeArgs...).
+			Where("other LIKE ?", `%"usd_calculated_units":%`).
+			Scan(&item.USDUnits).Error
+		if err != nil {
+			return nil, err
+		}
+		out[id] = item
 	}
 	return out, nil
 }
