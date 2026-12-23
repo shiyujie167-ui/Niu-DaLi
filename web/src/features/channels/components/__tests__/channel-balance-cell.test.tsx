@@ -25,9 +25,15 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  useSystemConfigStore,
+} from '@/stores/system-config-store'
 
 import type { TaskPluginOption } from '../../api'
+import { aggregateChannelsByTag } from '../../lib/channel-utils'
 import { channelSchema, type ChannelBalanceDetail } from '../../types'
+import { ChannelRowActionsLayoutContext } from '../channel-row-actions-context'
 import { BalanceCell } from '../channels-columns'
 import { ChannelsProvider } from '../channels-provider'
 
@@ -58,11 +64,16 @@ function pluginChannel(
   })
 }
 
-function renderCell(channel: ReturnType<typeof pluginChannel>) {
+function renderCell(
+  channel: ReturnType<typeof pluginChannel>,
+  layout: 'table' | 'card' = 'table'
+) {
   return render(
     <QueryClientProvider client={client}>
       <ChannelsProvider>
-        <BalanceCell channel={channel} />
+        <ChannelRowActionsLayoutContext.Provider value={layout}>
+          <BalanceCell channel={channel} />
+        </ChannelRowActionsLayoutContext.Provider>
       </ChannelsProvider>
     </QueryClientProvider>
   )
@@ -105,6 +116,7 @@ afterEach(() => {
   cleanup()
   client.clear()
   useAuthStore.setState({ auth: originalAuth })
+  useSystemConfigStore.setState(useSystemConfigStore.getInitialState(), true)
   vi.restoreAllMocks()
 })
 
@@ -185,4 +197,42 @@ test('a plugin channel whose plugin cannot query a balance shows none and offers
   expect(tooltip).not.toHaveTextContent('Click to update balance')
   await user.click(badge)
   expect(api.get).not.toHaveBeenCalledWith('/api/channel/update_balance/5')
+})
+
+test('dollars charged through the channel follow the used quota, which stays as it was', async () => {
+  useSystemConfigStore.getState().setConfig({
+    currency: {
+      ...DEFAULT_CURRENCY_CONFIG,
+      quotaDisplayType: 'CNY',
+      usdExchangeRate: 7.3,
+    },
+  })
+  const user = userEvent.setup()
+  const channel = { ...pluginChannel('with-balance'), used_quota: 1_000_000 }
+  const view = renderCell(channel)
+  expect(await screen.findByText('¥14.6')).toBeVisible()
+
+  view.unmount()
+  const charged = { ...channel, used_usd_units: 6_172_500 }
+  const single = renderCell(charged)
+  await user.hover(await screen.findByText('¥14.6 + $12.35'))
+  expect(await screen.findByText('¥14.6')).toBeVisible()
+  expect(screen.getByText('USD Used Quota: $12.35')).toBeVisible()
+
+  // Cards leave the symbol out as long as there is one currency.
+  single.unmount()
+  const card = renderCell(channel, 'card')
+  expect(await screen.findByText('14.6')).toBeVisible()
+  card.unmount()
+  const chargedCard = renderCell(charged, 'card')
+  expect(await screen.findByText('¥14.6 + $12.35')).toBeVisible()
+
+  chargedCard.unmount()
+  const [tagRow] = aggregateChannelsByTag([
+    { ...charged, tag: 'shared' },
+    { ...channel, id: 6, tag: 'shared' },
+    { ...charged, id: 7, tag: 'shared' },
+  ])
+  renderCell(tagRow)
+  expect(await screen.findByText('¥43.8 + $24.69')).toBeVisible()
 })

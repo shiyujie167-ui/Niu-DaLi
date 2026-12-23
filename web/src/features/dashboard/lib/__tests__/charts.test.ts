@@ -16,12 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test } from 'vitest'
 
 import type { QuotaDataItem } from '@/features/dashboard/types'
 import type { TimeGranularity } from '@/lib/time'
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  useSystemConfigStore,
+} from '@/stores/system-config-store'
 
 import { processChartData, processUserChartData } from '../charts'
+import { calculateDashboardStats, usageCurrencies } from '../stats'
 
 const cases: Array<{
   granularity: TimeGranularity
@@ -152,5 +157,75 @@ describe.each(cases)('dashboard $granularity chart chronology', (scenario) => {
         )
       ).toEqual([0, 0, 0, 0, 0, 0, 8])
     }
+  })
+})
+
+describe('usage paid from two kinds of wallets', () => {
+  const quotaRow: QuotaDataItem = {
+    created_at: 1_700_000_000,
+    model_name: 'model-a',
+    username: 'yuan',
+    quota: 500_000,
+    count: 3,
+  }
+  const usdRow: QuotaDataItem = {
+    created_at: 1_700_000_000,
+    model_name: 'model-b',
+    username: 'dollar',
+    quota: 0,
+    count: 2,
+    usd_units: 6_172_500,
+  }
+
+  afterEach(() => {
+    useSystemConfigStore.setState(useSystemConfigStore.getInitialState(), true)
+  })
+
+  test('draws each currency by itself and never converts the dollars', () => {
+    useSystemConfigStore.getState().setConfig({
+      currency: {
+        ...DEFAULT_CURRENCY_CONFIG,
+        quotaDisplayType: 'CNY',
+        usdExchangeRate: 7.3,
+      },
+    })
+    const data = [quotaRow, usdRow]
+    const usageOf = (spec: { data: { values: { Usage: number }[] }[] }) =>
+      spec.data[0].values.map((value) => value.Usage).filter(Boolean)
+
+    // Without the USD customer, the quota chart shows the same amounts.
+    for (const rows of [data, [quotaRow]]) {
+      const quota = processChartData(rows, 'day')
+      expect(quota.totalQuotaDisplay).toBe('¥7.30')
+      expect(usageOf(quota.spec_line as never)).toEqual([1])
+    }
+    const usd = processChartData(data, 'day', undefined, undefined, 'usd')
+    expect(usd.totalQuotaDisplay).toBe('$12.35')
+    expect(usageOf(usd.spec_line as never)).toEqual([12.345])
+    expect(usageOf(usd.spec_area as never)).toEqual([12.345])
+    for (const spec of [usd.spec_line, usd.spec_area]) {
+      const values: { Model: string }[] = spec.data[0].values
+      expect(new Set(values.map((value) => value.Model))).toEqual(
+        new Set(['model-b'])
+      )
+    }
+    expect(usd.totalCountDisplay).toBe('5')
+
+    const users = processUserChartData(data, 'day', undefined, 10, 'usd')
+    expect(users.spec_user_rank.data[0].values).toEqual([
+      { User: 'dollar', rawQuota: 6_172_500, Usage: 12.345 },
+    ])
+    expect(users.spec_user_trend.title.subtext).toBe('Total: $12.35')
+  })
+
+  test('offers dollars only when there are any, and first when there is nothing else', () => {
+    expect(usageCurrencies([])).toEqual(['quota'])
+    expect(usageCurrencies([quotaRow])).toEqual(['quota'])
+    expect(usageCurrencies([usdRow, quotaRow])).toEqual(['quota', 'usd'])
+    expect(usageCurrencies([usdRow])).toEqual(['usd'])
+    expect(calculateDashboardStats([quotaRow, usdRow, usdRow])).toMatchObject({
+      totalQuota: 500_000,
+      totalUSDUnits: 12_345_000,
+    })
   })
 })

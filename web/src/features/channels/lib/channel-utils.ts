@@ -653,6 +653,7 @@ export function aggregateChannelsByTag(
         status: undefined as unknown as number,
         group: '',
         used_quota: 0,
+        used_usd_units: 0,
         response_time: 0,
         priority: -1 as unknown as number | null,
         weight: -1 as unknown as number | null,
@@ -676,8 +677,9 @@ export function aggregateChannelsByTag(
     tagRow.children.push(channel)
     const childCount = tagRow.children.length
 
-    // Aggregate used_quota (sum)
+    // Aggregate used_quota and used_usd_units (sum)
     tagRow.used_quota += channel.used_quota
+    tagRow.used_usd_units += channel.used_usd_units
 
     // Aggregate response_time (average)
     tagRow.response_time =

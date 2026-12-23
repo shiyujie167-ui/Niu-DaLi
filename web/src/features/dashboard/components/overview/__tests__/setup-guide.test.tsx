@@ -27,6 +27,7 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { QuotaDataItem } from '@/features/dashboard/types'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
@@ -37,6 +38,7 @@ const storageKey = 'dashboard_overview_setup_guide_expanded'
 let client: QueryClient
 let keyLookupError: Error | null
 let usdEnabled: boolean
+let recentUsage: QuotaDataItem[]
 
 beforeEach(() => {
   window.localStorage.clear()
@@ -54,6 +56,7 @@ beforeEach(() => {
   })
   keyLookupError = null
   usdEnabled = false
+  recentUsage = []
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     switch (url) {
       case '/api/token/?p=1&size=10':
@@ -82,13 +85,19 @@ beforeEach(() => {
         return {
           data: {
             success: true,
-            data: { id: 1, usd_billing: usdEnabled, usd_balance: '15.123456' },
+            data: {
+              id: 1,
+              usd_billing: usdEnabled,
+              usd_balance: '15.123456',
+              usd_used: '120.5',
+              request_count: 9,
+            },
           },
         }
       case '/api/user/models':
         return { data: { success: true, data: ['gpt-4o-mini'] } }
       case '/api/data/self':
-        return { data: { success: true, data: [] } }
+        return { data: { success: true, data: recentUsage } }
       default:
         throw new Error(`Unexpected dashboard request: ${url}`)
     }
@@ -119,12 +128,18 @@ async function renderOverview() {
 describe('overview setup guide', () => {
   it('links an enrolled user to the USD ledger instead of showing the old quota or prices', async () => {
     usdEnabled = true
+    recentUsage = [
+      { created_at: 1, quota: 0, usd_units: 5_000_000 },
+      { created_at: 2, quota: 0, usd_units: 1_172_500 },
+    ]
     await renderOverview()
     await screen.findByText('15.123456 USD')
     expect(screen.getByText('USD ledger').closest('a')).toHaveAttribute(
       'href',
       '/wallet'
     )
+    expect(await screen.findByText('$12.35')).toBeVisible()
+    expect(screen.getByText('$120.5')).toBeVisible()
     expect(screen.queryByText('Credit remaining')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Pricing' })).toBeNull()
   })

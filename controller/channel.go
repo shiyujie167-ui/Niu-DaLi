@@ -1898,7 +1898,7 @@ func GetTagModels(c *gin.Context) {
 // Optional query params:
 //
 //	suffix         - string appended to the original name (default "_copy")
-//	reset_balance  - bool, when true will reset balance & used_quota to 0 (default true)
+//	reset_balance  - bool, when true will reset balance, used_quota & used_usd_units to 0 (default true)
 func CopyChannel(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -1937,6 +1937,7 @@ func CopyChannel(c *gin.Context) {
 	if resetBalance {
 		clone.Balance = 0
 		clone.UsedQuota = 0
+		clone.UsedUSDUnits = 0
 	}
 	service.DropPluginCredentials(&clone)
 

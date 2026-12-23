@@ -378,7 +378,10 @@ export function ChannelsTable() {
   )
 
   // Reuse the same handle cell in the table and channel cards.
-  const baseColumns = useChannelsColumns({ enableSelection: batchMode })
+  const baseColumns = useChannelsColumns({
+    enableSelection: batchMode,
+    showsUSD: channels.some((channel) => channel.used_usd_units > 0),
+  })
   const columns = useMemo<ColumnDef<Channel>[]>(
     () =>
       reorderActive

@@ -20,11 +20,12 @@ import { dataScheme as vchartDefaultDataScheme } from '@visactor/vchart/esm/them
 
 import { MAX_CHART_TREND_POINTS } from '@/features/dashboard/constants'
 import type {
+  ChartCurrency,
   QuotaDataItem,
   ProcessedChartData,
   ProcessedUserChartData,
 } from '@/features/dashboard/types'
-import { getCurrencyDisplay } from '@/lib/currency'
+import { getCurrencyDisplay, USD_UNITS_PER_DOLLAR } from '@/lib/currency'
 import { formatChartTime, type TimeGranularity } from '@/lib/time'
 
 type TFunction = (key: string) => string
@@ -56,12 +57,32 @@ function renderQuotaCompat(rawQuota: number, digits = 4): string {
   const usd = rawQuota / config.quotaPerUnit
   const rate = 'exchangeRate' in meta ? meta.exchangeRate : 1
   const symbol = 'symbol' in meta ? meta.symbol : '$'
-  const value = usd * rate
+  return renderAmount(symbol, usd * rate, digits)
+}
+
+function renderAmount(symbol: string, value: number, digits: number): string {
   const fixed = value.toFixed(digits)
-  if (Number.parseFloat(fixed) === 0 && rawQuota > 0 && value > 0) {
+  if (Number.parseFloat(fixed) === 0 && value > 0) {
     return symbol + Math.pow(10, -digits).toFixed(digits)
   }
   return symbol + fixed
+}
+
+/** How a chart reads and writes the amounts of one kind of wallet. */
+function chartMoney(currency: ChartCurrency) {
+  if (currency === 'usd') {
+    return {
+      amountOf: (item: QuotaDataItem) => Number(item.usd_units) || 0,
+      perUnit: USD_UNITS_PER_DOLLAR,
+      format: (units: number, digits: number) =>
+        renderAmount('$', units / USD_UNITS_PER_DOLLAR, digits),
+    }
+  }
+  return {
+    amountOf: (item: QuotaDataItem) => Number(item.quota) || 0,
+    perUnit: getCurrencyDisplay().config.quotaPerUnit,
+    format: renderQuotaCompat,
+  }
 }
 
 /**
@@ -71,15 +92,17 @@ export function processChartData(
   data: QuotaDataItem[],
   timeGranularity: TimeGranularity = 'day',
   t?: TFunction,
-  chartCornerRadius?: number
+  chartCornerRadius?: number,
+  currency: ChartCurrency = 'quota'
 ): ProcessedChartData {
+  const money = chartMoney(currency)
   const tt: TFunction = t ?? ((x) => x)
   const otherLabel = tt('Other')
 
   const formatInt = (value: number) =>
     Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value)
-  const formatQuotaValue = (value: number) => renderQuotaCompat(value, 4)
-  const formatQuotaTotal = (value: number) => renderQuotaCompat(value, 2)
+  const formatQuotaValue = (value: number) => money.format(value, 4)
+  const formatQuotaTotal = (value: number) => money.format(value, 2)
 
   const MAX_TOOLTIP_MODELS = 15
   const isOtherTooltipKey = (key: string) =>
@@ -212,8 +235,7 @@ export function processChartData(
     }
   }
 
-  const { config } = getCurrencyDisplay()
-  const quotaPerUnit = config.quotaPerUnit
+  const quotaPerUnit = money.perUnit
 
   // Aggregate all metrics by time and model
   const timeModelMap = new Map<
@@ -234,7 +256,7 @@ export function processChartData(
       Math.min(timeTimestamps.get(timeKey) ?? timestamp, timestamp)
     )
     const model = item.model_name || 'Unknown'
-    const quota = Number(item.quota) || 0
+    const quota = money.amountOf(item)
     const count = Number(item.count) || 0
     const tokens = Number(item.token_used) || 0
 
@@ -268,8 +290,11 @@ export function processChartData(
   const sortedTimes = [...timeTimestamps]
     .sort((a, b) => a[1] - b[1])
     .map(([time]) => time)
-  const sortedModels = [...allModels].sort()
-  const modelColorDomain = [...new Set([...sortedModels, otherLabel])]
+  // Most customers do not pay in USD: leave out what they alone use.
+  const sortedModels = allModels
+    .filter((model) => currency === 'quota' || modelTotalsMap.get(model)?.quota)
+    .sort()
+  const modelColorDomain = [...new Set([...allModels.sort(), otherLabel])]
   const modelColorRange = getDashboardChartColors(modelColorDomain.length)
   const otherColor = modelColorRange[modelColorDomain.indexOf(otherLabel)]
   const otherTooltipColor =
@@ -710,13 +735,14 @@ export function processUserChartData(
   data: QuotaDataItem[],
   timeGranularity: TimeGranularity = 'day',
   t?: TFunction,
-  limit = 10
+  limit = 10,
+  currency: ChartCurrency = 'quota'
 ): ProcessedUserChartData {
   const tt: TFunction = t ?? ((x) => x)
-  const { config } = getCurrencyDisplay()
-  const quotaPerUnit = config.quotaPerUnit
+  const money = chartMoney(currency)
+  const quotaPerUnit = money.perUnit
 
-  const formatVal = (raw: number) => renderQuotaCompat(raw, 2)
+  const formatVal = (raw: number) => money.format(raw, 2)
 
   const emptyResult: ProcessedUserChartData = {
     spec_user_rank: {
@@ -759,10 +785,12 @@ export function processUserChartData(
   data.forEach((item) => {
     const username = item.username || 'unknown'
     const prev = userQuotaTotal.get(username) || 0
-    userQuotaTotal.set(username, prev + (Number(item.quota) || 0))
+    userQuotaTotal.set(username, prev + money.amountOf(item))
   })
 
-  const sorted = [...userQuotaTotal.entries()].sort((a, b) => b[1] - a[1])
+  const sorted = [...userQuotaTotal.entries()]
+    .filter(([, amount]) => currency === 'quota' || amount > 0)
+    .sort((a, b) => b[1] - a[1])
   const topUsers = sorted.slice(0, limit).map(([u]) => u)
   const topUserSet = new Set(topUsers)
   const totalQuota = sorted.slice(0, limit).reduce((s, [, q]) => s + q, 0)
@@ -795,7 +823,7 @@ export function processUserChartData(
       map = new Map()
       timeUserMap.set(timeKey, map)
     }
-    map.set(user, (map.get(user) || 0) + (Number(item.quota) || 0))
+    map.set(user, (map.get(user) || 0) + money.amountOf(item))
   })
 
   const sortedTimePoints = [...timeTimestamps]

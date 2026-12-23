@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { QuotaDataItem } from '@/features/dashboard/types'
+import type { ChartCurrency, QuotaDataItem } from '@/features/dashboard/types'
 
 /**
  * Safe division: handles NaN and Infinity cases
@@ -42,6 +42,7 @@ export function calculateDashboardStats(data: QuotaDataItem[]) {
       const cacheCreation = item.cache_creation_tokens ?? 0
       return {
         totalQuota: acc.totalQuota + (Number(item.quota) || 0),
+        totalUSDUnits: acc.totalUSDUnits + (Number(item.usd_units) || 0),
         totalCount: acc.totalCount + (Number(item.count) || 0),
         totalTokens: acc.totalTokens + (Number(item.token_used) || 0),
         totalCacheReadTokens:
@@ -54,10 +55,22 @@ export function calculateDashboardStats(data: QuotaDataItem[]) {
     },
     {
       totalQuota: 0,
+      totalUSDUnits: 0,
       totalCount: 0,
       totalTokens: 0,
       totalCacheReadTokens: 0,
       totalCacheCreationTokens: 0,
     }
   )
+}
+
+/**
+ * The kinds of wallets this usage was paid from, the one to show first in front.
+ * Without any USD charge it is always the original quota, even when that is 0.
+ */
+export function usageCurrencies(
+  rows: readonly Pick<QuotaDataItem, 'quota' | 'usd_units'>[]
+): ChartCurrency[] {
+  if (!rows.some((row) => Number(row.usd_units) > 0)) return ['quota']
+  return rows.some((row) => Number(row.quota) > 0) ? ['quota', 'usd'] : ['usd']
 }

@@ -53,6 +53,7 @@ func TestMain(m *testing.M) {
 		&Channel{},
 		&ChannelKeyUsage{},
 		&QuotaData{},
+		&USDUsage{},
 		&Ability{},
 		&TopUp{},
 		&SubscriptionPlan{},

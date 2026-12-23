@@ -31,6 +31,7 @@ import {
   TIME_GRANULARITY_OPTIONS,
   TIME_RANGE_PRESETS,
 } from '@/features/dashboard/constants'
+import { useChartCurrency } from '@/features/dashboard/hooks/use-chart-currency'
 import {
   getDefaultDays,
   saveGranularity,
@@ -38,11 +39,14 @@ import {
 } from '@/features/dashboard/lib'
 import type {
   ProcessedUserChartData,
+  QuotaDataItem,
   UserChartsFilters,
 } from '@/features/dashboard/types'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { getRollingDateRange, type TimeGranularity } from '@/lib/time'
 import { VCHART_OPTION } from '@/lib/vchart'
+
+import { ChartCurrencyTabs } from '../ui/chart-currency-tabs'
 
 let themeManagerPromise: Promise<
   (typeof import('@visactor/vchart'))['ThemeManager']
@@ -66,6 +70,8 @@ const USER_CHARTS: {
 ]
 
 const TOP_USER_LIMIT_OPTIONS = [5, 10, 20, 50]
+
+const NO_USAGE: QuotaDataItem[] = []
 
 interface UserChartsProps {
   filters: UserChartsFilters
@@ -145,15 +151,18 @@ export function UserCharts(props: UserChartsProps) {
     staleTime: 60_000,
   })
 
+  const chartCurrency = useChartCurrency(userData ?? NO_USAGE)
+  const { currency } = chartCurrency
   const chartData = useMemo(
     () =>
       processUserChartData(
         isLoading ? [] : (userData ?? []),
         timeGranularity,
         t,
-        topUserLimit
+        topUserLimit,
+        currency
       ),
-    [userData, isLoading, timeGranularity, t, topUserLimit]
+    [userData, isLoading, timeGranularity, t, topUserLimit, currency]
   )
 
   return (
@@ -218,6 +227,8 @@ export function UserCharts(props: UserChartsProps) {
           </TabsList>
         </Tabs>
 
+        <ChartCurrencyTabs {...chartCurrency} />
+
         {isLoading && (
           <Loader2 className='text-muted-foreground size-4 animate-spin' />
         )}
@@ -246,7 +257,7 @@ export function UserCharts(props: UserChartsProps) {
                   themeReady &&
                   spec && (
                     <VChart
-                      key={`user-${chart.value}-${topUserLimit}-${resolvedTheme}`}
+                      key={`user-${chart.value}-${currency}-${topUserLimit}-${resolvedTheme}`}
                       spec={{
                         ...spec,
                         theme: resolvedTheme === 'dark' ? 'dark' : 'light',

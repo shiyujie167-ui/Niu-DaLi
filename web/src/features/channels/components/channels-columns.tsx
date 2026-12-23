@@ -51,6 +51,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import {
   formatCurrencyFromUSD,
   formatQuotaWithCurrency,
+  formatUSDUnits,
   getCurrencyLabel,
 } from '@/lib/currency'
 import { formatTimestampToDate } from '@/lib/format'
@@ -382,25 +383,36 @@ export function BalanceCell({ channel }: { channel: Channel }) {
     abbreviate: false,
     showSymbol: layout !== 'card',
   } as const
+  // Next to an amount in USD, the used quota needs its symbol on cards too.
+  const showUsedSymbol = layout !== 'card' || channel.used_usd_units > 0
   // Precise values are kept for the tooltip; long values are shown compactly inline.
   const usedFull = withSuffix(
     formatQuotaWithCurrency(usedQuota, {
       digitsLarge: 2,
       digitsSmall: 4,
       abbreviate: true,
-      showSymbol: layout !== 'card',
+      showSymbol: showUsedSymbol,
     })
   )
-  const usedDisplay =
+  let usedDisplay =
     usedFull.length > MAX_INLINE_BALANCE_CHARS
       ? withSuffix(
           formatQuotaWithCurrency(usedQuota, {
             compact: true,
             locale,
-            showSymbol: layout !== 'card',
+            showSymbol: showUsedSymbol,
           })
         )
       : usedFull
+  let usedUSDLabel: string | undefined
+  if (channel.used_usd_units > 0) {
+    const usedUSD = formatUSDUnits(channel.used_usd_units)
+    usedUSDLabel = `${t('USD Used Quota')}: ${usedUSD}`
+    usedDisplay +=
+      usedUSD.length > MAX_INLINE_BALANCE_CHARS
+        ? ` + ${formatUSDUnits(channel.used_usd_units, { compact: true, locale })}`
+        : ` + ${usedUSD}`
+  }
   let remainingFull = withSuffix(
     formatCurrencyFromUSD(balance, balanceFormatOptions)
   )
@@ -462,8 +474,9 @@ export function BalanceCell({ channel }: { channel: Channel }) {
               />
             }
           />
-          <TooltipContent>
+          <TooltipContent className='flex-col items-start'>
             <p>{sensitiveVisible ? usedLabel : maskedUsedLabel}</p>
+            {sensitiveVisible && usedUSDLabel && <p>{usedUSDLabel}</p>}
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>
@@ -590,8 +603,9 @@ export function BalanceCell({ channel }: { channel: Channel }) {
               />
             }
           />
-          <TooltipContent>
+          <TooltipContent className='flex-col items-start'>
             <p>{sensitiveVisible ? usedLabel : maskedUsedLabel}</p>
+            {sensitiveVisible && usedUSDLabel && <p>{usedUSDLabel}</p>}
           </TooltipContent>
         </Tooltip>
         <Tooltip>
@@ -673,14 +687,17 @@ export function BalanceCell({ channel }: { channel: Channel }) {
 export function useChannelsColumns(
   options: {
     enableSelection?: boolean
+    /** Makes room for a second currency in the used quota. */
+    showsUSD?: boolean
   } = {}
 ): ColumnDef<Channel>[] {
   const { t, i18n } = useTranslation()
   const { sensitiveVisible } = useChannels()
   const enableSelection = options.enableSelection ?? true
+  const balanceSize = options.showsUSD ? 250 : 180
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  // The column definitions only depend on the translation function, the active
-  // locale, and sensitive-data visibility. Memoizing keeps the array (and every
+  // The column definitions only depend on the options, the translation function,
+  // the active locale, and sensitive-data visibility. Memoizing keeps the array (and every
   // cell renderer reference) stable across unrelated re-renders, so react-table
   // does not invalidate the whole row model on each parent render.
   return useMemo<ColumnDef<Channel>[]>(
@@ -1232,7 +1249,7 @@ export function useChannelsColumns(
         accessorKey: 'balance',
         header: t('Used / Remaining'),
         cell: ({ row }) => <BalanceCell channel={row.original} />,
-        size: 180,
+        size: balanceSize,
       },
 
       // Response Time column
@@ -1323,6 +1340,6 @@ export function useChannelsColumns(
         meta: { pinned: 'right' as const },
       },
     ],
-    [enableSelection, t, locale, sensitiveVisible]
+    [enableSelection, balanceSize, t, locale, sensitiveVisible]
   )
 }
