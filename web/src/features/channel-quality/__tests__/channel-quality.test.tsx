@@ -424,6 +424,14 @@ test('pasted signatures are decoded without testing an upstream', async () => {
           entropy: 0,
           repeated: true,
           fields: [],
+          matches: [
+            {
+              name: 'f17: fixed value',
+              status: 'warn',
+              expected: '1',
+              actual: '9',
+            },
+          ],
         },
       ],
     },
@@ -442,6 +450,9 @@ test('pasted signatures are decoded without testing an upstream', async () => {
   expect(await within(dialog).findByText('Reused signature')).toBeVisible()
   expect(within(dialog).getByText('Bad signature')).toBeVisible()
   expect(within(dialog).getByText('a1b2c3d4e5f6')).toBeVisible()
+  expect(
+    within(dialog).getByRole('row', { name: 'f17: fixed value 1 Warning9' })
+  ).toBeVisible()
   expect(post).toHaveBeenCalledWith('/api/channel/quality/signature', {
     text: 'EqQB EqQB',
   })

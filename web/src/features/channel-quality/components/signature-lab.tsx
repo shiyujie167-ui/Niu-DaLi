@@ -31,11 +31,13 @@ import type {
   CheckId,
   Forgery,
   QualityState,
+  ReplyClock,
   SignatureSample,
   SignatureState,
 } from '../types'
 import { TonePill } from './check-state'
 import { Pop } from './motion-primitives'
+import { ReplyClockTable, SignatureFieldTable } from './signature-fields'
 import { ForgeryGrid, SignatureLedger } from './signature-ledger'
 import { SignaturePipeline } from './signature-pipeline'
 
@@ -67,6 +69,7 @@ export function SignatureLab(props: {
   const samples = (checks.sig_fresh?.metrics?.samples ??
     []) as SignatureSample[]
   const forgeries = (checks.sig_verify?.metrics?.forgeries ?? []) as Forgery[]
+  const clocks = (checks.sig_time?.metrics?.clocks ?? []) as ReplyClock[]
   const states = [...new Set(samples.map((sample) => sample.state))]
 
   return (
@@ -95,6 +98,14 @@ export function SignatureLab(props: {
             </div>
             <SignatureLedger samples={samples} />
             {forgeries.length > 0 && <ForgeryGrid forgeries={forgeries} />}
+            <SignatureFieldTable
+              signatures={samples.flatMap((sample, index) =>
+                sample.signature
+                  ? [{ name: `#${index + 1}`, signature: sample.signature }]
+                  : []
+              )}
+            />
+            <ReplyClockTable clocks={clocks} />
           </>
         ) : (
           <dl className='grid flex-1 content-center gap-2.5 sm:grid-cols-2'>

@@ -107,7 +107,7 @@ export const SWITCHES: {
     name: 'fingerprint',
     labelKey: 'Fingerprints and hidden shells',
     hintKey:
-      'Zero injection, clean shell, fresh, reused and bad signatures, conversation binding',
+      'Zero injection, clean shell, fresh, reused and bad signatures, signature fields, timestamps, conversation binding',
   },
   {
     name: 'audit',

@@ -130,6 +130,9 @@ export const LEVEL_META: Record<
   },
 }
 
+/** The field whose value is a time, by its name in the gateway. */
+export const SIGNING_TIME_FIELD = 'f21: signing time'
+
 /** What a signed turn proved to be. */
 export const SIGNATURE_META: Record<
   SignatureState,

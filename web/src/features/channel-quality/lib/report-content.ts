@@ -33,7 +33,13 @@ const ADDRESS =
   /\b[a-z][a-z+]*:\/\/\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b(?:[\w-]+\.)+[a-z]{2,}\b/gi
 
 /** The metrics an anonymous report keeps: they hold no upstream errors or headers. */
-const SHARED_METRICS = new Set(['samples', 'forgeries', 'items', 'turns'])
+const SHARED_METRICS = new Set([
+  'samples',
+  'forgeries',
+  'clocks',
+  'items',
+  'turns',
+])
 
 export function subjectName(options: ReportOptions): string {
   if (options.anonymous) return options.t('Anonymous channel')

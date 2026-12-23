@@ -140,7 +140,13 @@ describe('settings', () => {
 
   test('signatures are tested by default, and replayed officially with a key', () => {
     expect(planned({})).toEqual(
-      expect.arrayContaining(['sig_fresh', 'sig_verify', 'sig_binding'])
+      expect.arrayContaining([
+        'sig_fresh',
+        'sig_verify',
+        'sig_binding',
+        'sig_fields',
+        'sig_time',
+      ])
     )
     expect(planned({})).not.toContain('sig_official')
     expect(planned({}, 'sk-ant')).toContain('sig_official')

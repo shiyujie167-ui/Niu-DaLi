@@ -9,10 +9,12 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"math/big"
 	"math/bits"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,6 +56,8 @@ type fakeUpstream struct {
 	declines        bool          // the safety filter stops files and cached prompts
 	signer          string        // model named in the signatures, as Claude 5.0 and older ones do
 	signedAgo       time.Duration // how old those signatures are
+	answeredAgo     time.Duration // how old the message ids are
+	madeUpIDs       bool          // gives replies ids that only look native
 	loseFirstMarker bool
 	failAfter       int // replies with failStatus after this many requests
 	failStatus      int
@@ -370,8 +374,12 @@ func (u *fakeUpstream) answer(w http.ResponseWriter, body map[string]any, countO
 	if text != "" {
 		content = append(content, map[string]any{"type": "text", "text": text})
 	}
+	id := newMessageID(time.Now().Add(-u.answeredAgo))
+	if u.madeUpIDs {
+		id = "msg_01AbCdEfGhIjKlMnOpQrStUv"
+	}
 	message := map[string]any{
-		"id": "msg_01AbCdEfGhIjKlMnOpQrStUv", "type": "message", "role": "assistant", "model": model, "content": content,
+		"id": id, "type": "message", "role": "assistant", "model": model, "content": content,
 		"stop_reason": stopReason, "stop_sequence": stopSequence, "usage": usage,
 	}
 	if bound {
@@ -420,8 +428,25 @@ func countTokens(text string) int {
 	return 2 * len(strings.Fields(text))
 }
 
+// newMessageID returns an id like those of the Anthropic API: a version 7 UUID in
+// base 58.
+func newMessageID(at time.Time) string {
+	uuid := make([]byte, 16)
+	_, _ = rand.Read(uuid)
+	binary.BigEndian.PutUint64(uuid, uint64(at.UnixMilli())<<16|0x7000|uint64(uuid[7]))
+	uuid[8] = uuid[8]&0x3f | 0x80
+	number, digits := new(big.Int).SetBytes(uuid), make([]byte, 22)
+	for i := range digits {
+		digit := new(big.Int)
+		number.DivMod(number, big.NewInt(58), digit)
+		digits[len(digits)-1-i] = base58Digits[digit.Int64()]
+	}
+	return "msg_01" + string(digits)
+}
+
 // sign returns a signature laid out like a real one: a header, a nonce and
-// encrypted data in one protobuf message.
+// encrypted data in one protobuf message. With a signer it has the format of
+// Claude 5.0 and older models, otherwise that of newer ones.
 func (u *fakeUpstream) sign(signer, conversation string) string {
 	if u.reusesSignature {
 		for signature := range u.signed {
@@ -431,12 +456,17 @@ func (u *fakeUpstream) sign(signer, conversation string) string {
 	nonce, sealed := make([]byte, 12), make([]byte, 100)
 	_, _ = rand.Read(nonce)
 	_, _ = rand.Read(sealed)
-	header := []byte{0x08, 20}
+	header, format := []byte{0x08, 36, 0x18, 2}, []byte{0x08, 4}
 	if signer != "" {
+		format = nil
 		header = append(append(header, 0x32, byte(len(signer))), signer...)
 		// The tag of the next field is an 8 in ASCII, which is not part of the name.
-		header = append(header, 0x38, 0)
+		header = append(append(header, 0x38, 0, 0x42, 8), "thinking"...)
+		header = append(append(header, 0x88, 1, 1, 0x9a, 1, byte(len(signer)+2), 0x0a, byte(len(signer))), signer...)
 		header = binary.AppendUvarint(append(header, 0xa8, 1), uint64(time.Now().Add(-u.signedAgo).Unix()))
+		header = append(header, 0xb0, 1, 2)
+	} else {
+		header = append(append(header, 0x38, 1, 0x42, 8), "thinking"...)
 	}
 	message := append([]byte{0x0a, byte(len(header))}, header...)
 	message = append(append(message, 0x12, 12), nonce...)
@@ -444,7 +474,7 @@ func (u *fakeUpstream) sign(signer, conversation string) string {
 		message = append(append(message, 0x22, byte(u.metadata)), strings.Repeat("m", u.metadata)...)
 	}
 	message = append(append(message, 0x2a, 100), sealed...)
-	signature := base64.StdEncoding.EncodeToString(append(append([]byte{0x12, byte(len(message)&0x7f) | 0x80, byte(len(message) >> 7)}, message...), 0x18, 1))
+	signature := base64.StdEncoding.EncodeToString(slices.Concat(format, []byte{0x12, byte(len(message)&0x7f) | 0x80, byte(len(message) >> 7)}, message, []byte{0x18, 1}))
 	u.signed[signature] = conversation
 	return signature
 }
@@ -651,9 +681,31 @@ func TestRunJudgesUpstream(t *testing.T) {
 			states:   map[SignatureState]int{SignatureReused: 5},
 		},
 		{
-			name: "signatures that name their model and time", upstream: &fakeUpstream{signer: "claude-opus-5-5"}, options: everything,
-			level: LevelGenuine, minScore: 100, maxScore: 100, verdicts: genuine,
-			states: map[SignatureState]int{SignatureFresh: 5},
+			// Opus 5.5 encrypts what these signatures leave readable.
+			name: "signatures in the format of older models", upstream: &fakeUpstream{signer: "claude-opus-5-5"}, options: everything,
+			level: LevelDoubtful, minScore: 90, maxScore: 97,
+			verdicts: Verdicts{Injection: StatusPass, Signature: StatusFail, Authenticity: StatusWarn, Intelligence: StatusPass},
+			statuses: map[string]Status{"sig_fresh": StatusPass, "sig_fields": StatusFail, "sig_time": StatusPass},
+			states:   map[SignatureState]int{SignatureFresh: 5},
+		},
+		{
+			// The message ids prove that the clocks agree.
+			name: "signatures from two minutes ago", upstream: &fakeUpstream{signer: "claude-opus-5-5", signedAgo: 2 * time.Minute}, options: everything,
+			level: LevelRisky, minScore: 45, maxScore: 55,
+			verdicts: Verdicts{Injection: StatusPass, Signature: StatusFail, Authenticity: StatusFail, Intelligence: StatusPass},
+			statuses: map[string]Status{"sig_fresh": StatusPass, "sig_time": StatusFail},
+		},
+		{
+			name: "replies from an hour ago", upstream: &fakeUpstream{answeredAgo: time.Hour}, options: everything,
+			level: LevelRisky, minScore: 45, maxScore: 55,
+			verdicts: Verdicts{Injection: StatusPass, Signature: StatusFail, Authenticity: StatusFail, Intelligence: StatusPass},
+			statuses: map[string]Status{"sig_fields": StatusPass, "sig_time": StatusFail},
+		},
+		{
+			// A relay may write its own ids, which proves nothing of the backend.
+			name: "message ids that only look native", upstream: &fakeUpstream{madeUpIDs: true}, options: everything,
+			level: LevelGenuine, minScore: 96, maxScore: 98, verdicts: genuine,
+			statuses: map[string]Status{"origin": StatusPass, "sig_fields": StatusPass, "sig_time": StatusWarn},
 		},
 		{
 			name: "input billed a tenth too high", upstream: &fakeUpstream{inflates: true}, options: everything,
@@ -856,6 +908,88 @@ func TestDecodeSignatures(t *testing.T) {
 		assert.Equal(t, format, decoded[0].Format, text)
 	}
 	assert.Empty(t, DecodeSignatures(`{"content": "no signature here"}`))
+}
+
+func TestCompareSignature(t *testing.T) {
+	const native, bedrock = "msg_01AbCdEfGhIjKlMnOpQrStUv", "msg_bdrk_abc"
+	sent := time.Unix(1798011900, 0)
+	text := func(number int, value string) []byte {
+		return slices.Concat(binary.AppendUvarint(nil, uint64(number)<<3|2), []byte{byte(len(value))}, []byte(value))
+	}
+	number := func(number int, value uint64) []byte {
+		return binary.AppendUvarint(binary.AppendUvarint(nil, uint64(number)<<3), value)
+	}
+	readable := func(model, modelTwo string, signedAt, f17 uint64) []byte {
+		return slices.Concat(number(3, 2), text(6, model), number(7, 0), text(8, "thinking"), number(17, f17), text(19, string(text(1, modelTwo))), number(21, signedAt), number(22, 2))
+	}
+	encrypted := slices.Concat(number(3, 2), number(7, 1), text(8, "thinking"))
+	seal := func(format, header []byte, added string) string {
+		message := slices.Concat(text(1, string(header)), text(2, strings.Repeat("n", 12)), text(5, strings.Repeat("\xc8", 40)))
+		return base64.StdEncoding.EncodeToString(slices.Concat(format, []byte{0x12, byte(len(message)&0x7f) | 0x80, byte(len(message) >> 7)}, message, []byte{0x18, 1}, []byte(added)))
+	}
+	opus48 := readable("claude-opus-4-8", "claude-opus-4-8", 1798011904, 1)
+	cases := []struct {
+		name      string
+		signature string
+		model     string
+		messageID string
+		differs   map[string]Status // the fields that do not pass
+	}{
+		{"every field of an older model matches", seal(nil, opus48, ""), "claude-opus-4-8", native, nil},
+		{"Bedrock leaves out f17, f19 and f22", seal(nil, slices.Concat(number(2, 1), number(3, 2), text(6, "claude-inner-name"), number(7, 0), text(8, "thinking"), number(21, 1798011904)), ""), "claude-opus-4-8", bedrock,
+			map[string]Status{"f17": StatusUnknown, "f19": StatusUnknown, "f22": StatusUnknown}},
+		{"a Bedrock signature under a native message id", seal(slices.Concat(number(1, 4)), slices.Concat(number(2, 1), encrypted), ""), "claude-opus-5-6", native,
+			map[string]Status{"f2": StatusWarn, "f6": StatusSkip, "f17": StatusSkip, "f19": StatusSkip, "f21": StatusSkip, "f22": StatusSkip}},
+		{"no f19 without the mark of a cloud platform", seal(nil, slices.Concat(number(3, 2), text(6, "claude-opus-4-8"), number(7, 0), text(8, "thinking"), number(21, 1798011904)), ""), "claude-opus-4-8", native,
+			map[string]Status{"f17": StatusUnknown, "f19": StatusWarn, "f22": StatusUnknown}},
+		{"f19 names another model", seal(nil, readable("claude-opus-4-8", "claude-haiku-4-5", 1798011904, 1), ""), "claude-opus-4-8", native, map[string]Status{"f19": StatusFail}},
+		{"f17 has an unknown value", seal(nil, readable("claude-opus-4-8", "claude-opus-4-8", 1798011904, 9), ""), "claude-opus-4-8", native, map[string]Status{"f17": StatusWarn}},
+		{"f21 lies before the request", seal(nil, readable("claude-opus-4-8", "claude-opus-4-8", 1798008300, 1), ""), "claude-opus-4-8", native, map[string]Status{"f21": StatusFail}},
+		{"a new model encrypts its fields", seal(number(1, 4), encrypted, ""), "claude-opus-5-6", native,
+			map[string]Status{"f6": StatusSkip, "f17": StatusSkip, "f19": StatusSkip, "f21": StatusSkip, "f22": StatusSkip}},
+		{"a new model under the name of an old one", seal(number(1, 4), encrypted, ""), "claude-opus-4-8", native,
+			map[string]Status{"Field 1": StatusFail, "f6": StatusFail, "f17": StatusFail, "f19": StatusFail, "f21": StatusFail, "f22": StatusFail}},
+		{"data of a relay behind the last field", seal(nil, opus48, `{"route":"a"}`), "claude-opus-4-8", native, map[string]Status{"Bytes added to the signature": StatusWarn}},
+		{"a field of a relay", seal(nil, opus48, "\xfa\x07\x03abc"), "claude-opus-4-8", native, map[string]Status{"Bytes added to the signature": StatusWarn}},
+		{"a second part of a relay after a dot", seal(nil, opus48, "") + ".eyJyb3V0ZSI6ImEifQ==", "claude-opus-4-8", native, map[string]Status{"Bytes added to the signature": StatusWarn}},
+		{"no structure at all", base64.StdEncoding.EncodeToString([]byte("\xff made up")), "claude-opus-4-8", native, map[string]Status{"Signature structure": StatusWarn}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			items := decodeSignature(tc.signature).compare(signedRequest{model: tc.model, messageID: tc.messageID, sent: sent, received: sent.Add(6 * time.Second), deviation: StatusWarn})
+
+			differs := map[string]Status{}
+			for _, item := range items {
+				if item.Status != StatusPass {
+					label, _, _ := strings.Cut(item.Name, ":")
+					differs[label] = item.Status
+				}
+			}
+			if tc.differs == nil {
+				tc.differs = map[string]Status{}
+			}
+			assert.Equal(t, tc.differs, differs, "%v", items)
+		})
+	}
+}
+
+func TestMintedAt(t *testing.T) {
+	// The version 7 UUID of RFC 9562, made on 2022-02-22 at 19:22:22 UTC.
+	at, ok := mintedAt("msg_011BihbxwwQ4NZZpKRH9JDCz")
+	require.True(t, ok)
+	assert.Equal(t, int64(1645557742000), at.UnixMilli())
+
+	for name, id := range map[string]string{
+		"random digits":          "msg_01AbCdEfGhJkLmNpQrStUvWx",
+		"digits outside base 58": "msg_010OIl0OIl0OIl0OIl0OIl0O",
+		"too long":               "msg_011BihbxwwQ4NZZpKRH9JDCz11",
+		"larger than a UUID":     "msg_01zzzzzzzzzzzzzzzzzzzzzz",
+		"an id of Bedrock":       "msg_bdrk_2z4diwttnetq",
+		"empty":                  "",
+	} {
+		_, ok := mintedAt(id)
+		assert.False(t, ok, name)
+	}
 }
 
 // panickingTransport fails every request after the first with a panic.

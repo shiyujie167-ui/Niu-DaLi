@@ -43,6 +43,7 @@ type Exchange struct {
 	LatencyMs int64             `json:"latency_ms"`
 
 	reply    reply
+	sent     time.Time
 	answered bool
 	inputs   int      // count_tokens result
 	models   []string // model list result
@@ -58,6 +59,11 @@ type streamAudit struct {
 	deltas    int
 	first     time.Time
 	last      time.Time
+}
+
+// received is when the last byte of the reply came in.
+func (x *Exchange) received() time.Time {
+	return x.sent.Add(time.Duration(x.LatencyMs) * time.Millisecond)
 }
 
 // errorType is the Anthropic error type of a refusal, empty in another format.
@@ -282,6 +288,7 @@ func (r *run) attempt(ctx context.Context, req request, body map[string]any) (x 
 	}
 
 	started := time.Now()
+	x.sent = started
 	resp, err := client.Do(httpReq)
 	if err != nil {
 		x.LatencyMs = time.Since(started).Milliseconds()

@@ -137,6 +137,8 @@ var catalog = []Check{
 	{ID: "sig_fresh", Domain: "signature", Weight: 12, group: groupFingerprint},
 	{ID: "sig_verify", Domain: "signature", Weight: 14, group: groupFingerprint},
 	{ID: "sig_binding", Domain: "signature", Weight: 6, group: groupFingerprint},
+	{ID: "sig_fields", Domain: "signature", Weight: 6, group: groupFingerprint},
+	{ID: "sig_time", Domain: "signature", Weight: 6, group: groupFingerprint},
 	{ID: "sig_official", Domain: "signature", Weight: 14, group: groupOfficial},
 	{ID: "tokenizer", Domain: "billing", Weight: 5, group: groupAudit},
 	{ID: "usage", Domain: "billing", Weight: 4, group: groupAudit},
@@ -267,6 +269,7 @@ func (r *run) probe(ctx context.Context) {
 	// These read what the other probes collected.
 	r.run(ctx, "usage", r.checkUsage)
 	r.run(ctx, "origin", r.checkOrigin)
+	r.run(ctx, "sig_time", r.checkTimes)
 	r.run(ctx, "perf", r.checkPerf)
 }
 

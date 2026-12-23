@@ -32,6 +32,7 @@ import { TonePill } from './check-state'
 import { Rise } from './motion-primitives'
 import { SignatureBarcode } from './signature-barcode'
 import { SignatureFacts } from './signature-facts'
+import { SignatureFieldTable } from './signature-fields'
 
 function DecodedSignature(props: {
   signature: ThinkingSignature
@@ -62,6 +63,13 @@ function DecodedSignature(props: {
           <TonePill tone='warning' label={t('Doubtful')} />
         )}
       </div>
+      {signature.matches && (
+        <div className='mt-3'>
+          <SignatureFieldTable
+            signatures={[{ name: signature.digest, signature }]}
+          />
+        </div>
+      )}
       {signature.fields.length > 0 && (
         <details className='mt-2 text-xs'>
           <summary className='text-muted-foreground cursor-pointer'>

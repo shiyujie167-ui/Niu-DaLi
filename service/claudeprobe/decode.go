@@ -38,9 +38,13 @@ type Signature struct {
 	Sealed     int              `json:"sealed"`              // bytes of the longest encrypted field
 	Entropy    float64          `json:"entropy"`             // bits per byte of that field
 	Repeated   bool             `json:"repeated"`
+	Added      int              `json:"added,omitempty"`      // bytes that a relay put behind the signature
+	Generation string           `json:"generation,omitempty"` // readable or encrypted, for the native format
+	Matches    []Item           `json:"matches,omitempty"`    // the fields next to those of genuine signatures
 	Fields     []SignatureField `json:"fields"`
 
-	nonce string
+	nonce  string
+	values map[string]string // the numbers and texts among the fields by their path
 }
 
 // SignatureField is one protobuf field, named by its path of field numbers.
@@ -66,6 +70,7 @@ func DecodeSignatures(text string) []*Signature {
 	signatures := make([]*Signature, 0, min(len(found), maxDecodedSignatures))
 	for _, value := range found[:min(len(found), maxDecodedSignatures)] {
 		signature := decodeSignature(value)
+		signature.Matches = signature.compare(signedRequest{deviation: StatusWarn})
 		for _, earlier := range signatures {
 			signature.Repeated = signature.Repeated || signature.sameAs(earlier)
 		}
@@ -81,21 +86,29 @@ func (s *Signature) sameAs(other *Signature) bool {
 }
 
 func decodeSignature(text string) *Signature {
-	raw := decodeBase64(text)
+	// Relays append data of their own, in a second part after a dot or behind the
+	// last field.
+	own, _, _ := strings.Cut(text, ".")
+	raw := decodeBase64(own)
 	sum := sha256.Sum256([]byte(text))
 	signature := &Signature{
 		Digest: hex.EncodeToString(sum[:6]), Preview: text[:min(len(text), 48)],
-		Characters: len(text), Bytes: len(raw), Format: "invalid", Fields: []SignatureField{},
+		Characters: len(text), Bytes: len(raw), Format: "invalid", Fields: []SignatureField{}, values: map[string]string{},
 	}
 	if len(raw) == 0 {
 		return signature
 	}
 	signature.Format = "opaque"
 	sealed := raw
-	if fields, ok := protobufFields(raw, "", 0); ok {
+	length := signatureLength(raw)
+	signature.Added = len(raw) - length + len(text) - len(own)
+	if fields, ok := protobufFields(raw[:length], "", 0); ok {
 		signature.Format, signature.Fields = "protobuf", fields
 		sealed = sealedField(fields)
 		for _, field := range fields {
+			if _, seen := signature.values[field.Path]; !seen && (field.Kind == "number" || field.Kind == "text") {
+				signature.values[field.Path] = field.Value
+			}
 			switch {
 			case field.Path == "2.2" && field.Size == 12:
 				signature.Format, signature.nonce = "native", field.Value
@@ -106,6 +119,12 @@ func decodeSignature(text string) *Signature {
 			}
 		}
 	}
+	if signature.Format == "native" {
+		signature.Generation = generationEncrypted
+		if signature.Model != "" || signature.SignedAt > 0 {
+			signature.Generation = generationReadable
+		}
+	}
 	signature.Sealed, signature.Entropy = len(sealed), entropy(sealed)
 	for i, field := range signature.Fields {
 		if len(field.Value) > 64 {
@@ -113,6 +132,33 @@ func decodeSignature(text string) *Signature {
 		}
 	}
 	return signature
+}
+
+// signatureLength is where a signature itself ends. Anthropic writes the fields
+// 1 to 3, the second one holding everything else, and what follows was added. It
+// is the whole length for data that is not laid out like this.
+func signatureLength(raw []byte) int {
+	at, complete := 0, false
+	for at < len(raw) {
+		tag, tagSize := binary.Uvarint(raw[at:])
+		if tagSize <= 0 || tag>>3 < 1 || tag>>3 > 3 || tag&7 != 0 && tag&7 != 2 {
+			break
+		}
+		value, valueSize := binary.Uvarint(raw[at+tagSize:])
+		end := at + tagSize + valueSize
+		if valueSize <= 0 || tag&7 == 2 && value > uint64(len(raw)-end) {
+			break
+		}
+		if tag&7 == 2 {
+			end += int(value)
+			complete = complete || tag>>3 == 2
+		}
+		at = end
+	}
+	if !complete {
+		return len(raw)
+	}
+	return at
 }
 
 // sealedField is the longest field of bytes: the encrypted part of a signature.
@@ -129,7 +175,7 @@ func sealedField(fields []SignatureField) []byte {
 // sealedOffset is the middle of the encrypted field of a signature, or of the
 // whole signature when its layout cannot be read.
 func sealedOffset(raw []byte) int {
-	fields, ok := protobufFields(raw, "", 0)
+	fields, ok := protobufFields(raw[:signatureLength(raw)], "", 0)
 	if !ok {
 		return len(raw) / 2
 	}
