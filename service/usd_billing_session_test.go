@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -172,6 +173,69 @@ func TestUSDBillingSession(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	assert.Equal(t, model.USDQuote{TokenID: tokenID, Group: "same-rate", Model: "priced", Version: 1, RateBPS: 6000, PriceVersion: "p1"}, entries[0].USDQuote)
+}
+
+// A USD customer's requests count like anyone else's, but their charges are
+// written in USD and stay out of the site-currency totals.
+func TestUSDConsumeCountsRequestAndNamesUSD(t *testing.T) {
+	truncate(t)
+	const userID, tokenID, channelID = 721, 722, 723
+	const legacy = 10_000_000
+	require.NoError(t, model.DB.AutoMigrate(&model.USDAccount{}, &model.USDDraft{}, &model.USDEntry{}))
+	t.Cleanup(func() {
+		assert.NoError(t, model.DB.Where("user_id = ?", userID).Delete(&model.USDEntry{}).Error)
+		assert.NoError(t, model.DB.Where("user_id = ?", userID).Delete(&model.USDAccount{}).Error)
+	})
+	general := operation_setting.GetGeneralSetting()
+	oldDisplay, oldRate := general.QuotaDisplayType, operation_setting.USDExchangeRate
+	t.Cleanup(func() { general.QuotaDisplayType, operation_setting.USDExchangeRate = oldDisplay, oldRate })
+	general.QuotaDisplayType, operation_setting.USDExchangeRate = operation_setting.QuotaDisplayTypeCNY, 7.3
+	seedUser(t, userID, legacy)
+	seedToken(t, tokenID, userID, "usd-consume", legacy)
+	seedChannel(t, channelID)
+
+	// 1000 input tokens at $10 per 1M plus two $10/1000 searches, all at 50%.
+	const charge = 2500 + 5000
+	consume := func(ref string, usd *relaycommon.USDPricing) {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+		info := &relaycommon.RelayInfo{
+			UserId: userID, TokenId: tokenID, TokenKey: "usd-consume", RequestId: ref, StartTime: time.Now(),
+			OriginModelName: "usd-consume-model", BillingModelName: "usd-consume-model", UsingGroup: "half", USD: usd,
+			ChannelMeta:           &relaycommon.ChannelMeta{ChannelId: channelID},
+			PriceData:             hosttypes.PriceData{GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 0.5}},
+			TieredBillingSnapshot: makeSnapshot(`tier("standard", p * 10)`, 0.5, 0, 0),
+			ResponsesUsageInfo: &relaycommon.ResponsesUsageInfo{
+				BuiltInTools: map[string]*relaycommon.BuildInToolInfo{"web_search": {CallCount: 2}},
+			},
+		}
+		require.Nil(t, PreConsumeBilling(ctx, charge, info))
+		PostTextConsumeQuota(ctx, info, &dto.Usage{PromptTokens: 1000, TotalTokens: 1000}, nil)
+	}
+	assertTotals := func(requests int) {
+		t.Helper()
+		used, count := getUserUsageAccounting(t, userID)
+		assert.Equal(t, requests, count)
+		assert.EqualValues(t, charge, used, "only the first request was paid in site currency")
+		assert.EqualValues(t, charge, getChannelUsedQuota(t, channelID))
+	}
+
+	consume("site", nil)
+	assertTotals(1)
+	assert.Contains(t, getLastLog(t).Content, "web_search called 2 times, cost ¥0.073000")
+
+	rates := map[string]int{"half": 5000}
+	require.NoError(t, model.PrepareUSDAccount(userID, 0, rates, "p1"))
+	require.NoError(t, model.CreditUSD(userID, 100_000, "fund-consume"))
+	require.NoError(t, model.ActivateUSDAccount(userID, 1, "p1"))
+	consume("usd", &relaycommon.USDPricing{Version: 1, Rates: rates, RateBPS: 5000, PriceVersion: "p1"})
+	assertTotals(2)
+	log := getLastLog(t)
+	assert.Zero(t, log.Quota)
+	assert.Contains(t, log.Content, "web_search called 2 times, cost $0.010000")
+	account, err := model.GetUSDAccount(userID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 100_000-charge, account.Balance)
 }
 
 // journalOutage fails journal transactions the way a database outage does: the

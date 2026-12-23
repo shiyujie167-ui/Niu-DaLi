@@ -14,6 +14,7 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -316,6 +317,14 @@ func ValidateUSDStorage(storage common.BodyStorage) error {
 		return errors.New("Cannot verify USD request pricing")
 	}
 	return ValidateUSDOptions(data)
+}
+
+// formatChargeQuota writes a charge in the currency the request is paid in.
+func formatChargeQuota(info *relaycommon.RelayInfo, quota int) string {
+	if info.USD == nil {
+		return logger.FormatQuota(quota)
+	}
+	return fmt.Sprintf("$%.6f", float64(quota)/relaycommon.USDQuotaPerUnit)
 }
 
 // A legacy consumption log is also aggregated as site-currency turnover.
