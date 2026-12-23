@@ -1093,6 +1093,7 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 		tooMany    = "max_tokens: 200000 > 128000, which is the maximum allowed number of output tokens for claude-sonnet-5-5"
 		tooLong    = "prompt is too long: 1107318 tokens > 1000000 maximum"
 		unread     = "Failed to read request body"
+		noAccounts = "No available accounts: no available accounts (request id: r)"
 		bedrock    = "InvokeModel: operation error Bedrock Runtime: InvokeModel, https response error StatusCode: 400, RequestID: r, ValidationException: "
 		openObject = "output_config.format.schema: For 'object' type, 'additionalProperties' must be explicitly set to false"
 		user       = `{"role":"user","content":"hi"}`
@@ -1138,6 +1139,27 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 			body:       messages(user, callTurn, resultTurn, callTurn, user),
 			want: messages(user, callTurn, resultTurn, callTurn,
 				`{"role":"user","content":[{"type":"tool_result","tool_use_id":"a"},{"type":"text","text":"hi"}]}`),
+		},
+		{
+			name:       "an assistant turn split after its tool call is joined when an account pool hides the rejection",
+			rejections: []string{noAccounts},
+			body: messages(user, callTurn, `{"role":"assistant","content":"<ok>"}`, resultTurn,
+				`{"role":"assistant","content":[{"type":"thinking","thinking":"x","signature":"s"},{"type":"text","text":"b"}]}`, callTurn, resultTurn,
+				callTurn, `{"role":"assistant","content":" "}`, `{"role":"assistant","content":[{"type":"text","text":"c","cache_control":{"type":"ephemeral"}}]}`, resultTurn),
+			want: messages(user, `{"role":"assistant","content":[`+call+`,{"type":"text","text":"<ok>"}]}`, resultTurn,
+				`{"role":"assistant","content":[{"type":"thinking","thinking":"x","signature":"s"},{"type":"text","text":"b"}]}`, callTurn, resultTurn,
+				`{"role":"assistant","content":[`+call+`,{"type":"text","text":"c","cache_control":{"type":"ephemeral"}}]}`, resultTurn),
+		},
+		{
+			name:       "an account pool that still has no accounts gets the joined turn once",
+			rejections: []string{noAccounts, noAccounts},
+			body:       messages(user, callTurn, `{"role":"assistant","content":"<ok>"}`, resultTurn),
+			resends:    1,
+		},
+		{
+			name:       "a busy account pool gets a sound request once",
+			rejections: []string{noAccounts},
+			body:       `{ "messages": [` + user + `, ` + callTurn + `, ` + resultTurn + `] }`,
 		},
 		{
 			name:       "a tool result after other content moves to the front",

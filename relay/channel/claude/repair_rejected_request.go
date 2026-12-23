@@ -59,6 +59,9 @@ type rejectedRequestRepair struct {
 var rejectedRequestRepairs = []rejectedRequestRepair{
 	{"blocks in the latest assistant message cannot be modified", dropThinkingBlocks},
 	{"ids were found without `tool_result` blocks", addMissingToolResults},
+	// An account pool can hide a rejection behind this answer. Only a request
+	// with the mistake changes, so a pool that is busy is retried as before.
+	{"No available accounts", joinSplitToolTurns},
 	{"tool_use.input: ", repairToolInputs},
 	{"must contain non-whitespace text", dropBlankText},
 	{"must have non-empty content", dropBlankText},
@@ -550,6 +553,49 @@ func addMissingToolResults(body []byte, _ string) ([]byte, error) {
 		repaired = append(repaired, turn)
 	}
 	return sjson.SetRawBytes(body, "messages", []byte(rawArray(repaired)))
+}
+
+// joinSplitToolTurns puts an assistant turn that calls a tool and goes on in
+// another assistant message back into one message. Some upstreams look for the
+// tool results right after the message with the call. Nothing is dropped except
+// blank text, which Claude rejects.
+func joinSplitToolTurns(body []byte, _ string) ([]byte, error) {
+	messages := gjson.GetBytes(body, "messages").Array()
+	joined := make([]string, 0, len(messages))
+	changed := false
+	for i := 0; i < len(messages); {
+		start := i
+		called, split := false, false
+		var blocks []string
+		for ; i < len(messages) && messages[i].Get("role").String() == "assistant"; i++ {
+			split = split || called
+			for _, block := range contentBlocks(messages[i]) {
+				kind := block.Get("type").String()
+				if kind == "text" && strings.TrimSpace(block.Get("text").String()) == "" {
+					continue
+				}
+				called = called || kind == "tool_use"
+				blocks = append(blocks, block.Raw)
+			}
+		}
+		if !split {
+			i = max(i, start+1)
+			for _, message := range messages[start:i] {
+				joined = append(joined, message.Raw)
+			}
+			continue
+		}
+		turn, err := sjson.SetRaw(messages[start].Raw, "content", rawArray(blocks))
+		if err != nil {
+			return nil, err
+		}
+		joined = append(joined, turn)
+		changed = true
+	}
+	if !changed {
+		return body, nil
+	}
+	return sjson.SetRawBytes(body, "messages", []byte(rawArray(joined)))
 }
 
 // repairInputSchemas rewrites the tool schemas Claude rejects. The others keep
