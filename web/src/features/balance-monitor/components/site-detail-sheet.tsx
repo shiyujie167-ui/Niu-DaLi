@@ -52,7 +52,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatLocalCurrencyAmount } from '@/lib/currency'
+import { formatLocalCurrencyAmount, formatUSDAmount } from '@/lib/currency'
 import { useChartTheme } from '@/lib/use-chart-theme'
 import { cn } from '@/lib/utils'
 import { VCHART_OPTION } from '@/lib/vchart'
@@ -178,6 +178,15 @@ export function SiteDetailSheet(props: {
                             </TableCell>
                             <TableCell className='text-end tabular-nums'>
                               {formatLocalCurrencyAmount(channel.revenue_cny)}
+                              {channel.revenue_usd > 0 && (
+                                <div className='text-muted-foreground text-xs'>
+                                  {t('Incl. {{amount}}', {
+                                    amount: formatUSDAmount(
+                                      channel.revenue_usd
+                                    ),
+                                  })}
+                                </div>
+                              )}
                             </TableCell>
                           </TableRow>
                         ))}
@@ -246,6 +255,13 @@ function WindowSummary(props: { window?: BalanceMonitorWindow }) {
         <Metric
           label={t('Revenue')}
           value={formatLocalCurrencyAmount(window.revenue_cny)}
+          note={
+            window.revenue_usd > 0
+              ? t('Incl. {{amount}}', {
+                  amount: formatUSDAmount(window.revenue_usd),
+                })
+              : undefined
+          }
         />
         <Metric
           label={t('Cost')}
@@ -277,6 +293,7 @@ function WindowSummary(props: { window?: BalanceMonitorWindow }) {
 function Metric(props: {
   label: string
   value: string
+  note?: string
   tone?: 'success' | 'danger'
 }) {
   return (
@@ -291,6 +308,11 @@ function Metric(props: {
         {props.value}
       </div>
       <div className='text-muted-foreground mt-0.5 text-xs'>{props.label}</div>
+      {props.note && (
+        <div className='text-muted-foreground text-xs tabular-nums'>
+          {props.note}
+        </div>
+      )}
     </div>
   )
 }

@@ -69,6 +69,7 @@ For commercial licensing, please contact support@quantumnous.com
  * | Billing history Payment | Local currency | `formatNumber()` | Just show number, no symbol |
  * | Model pricing | USD | `formatBillingCurrencyFromUSD()` | Never show as tokens |
  * | Raw quota from API | Tokens | `formatQuotaWithCurrency()` | Convert tokens → USD → display |
+ * | USD wallet and its charges | USD | `formatUSDAmount()` | Paid in USD, never converted |
  *
  * ## Critical Rules
  *
@@ -140,6 +141,13 @@ const DEFAULT_FORMAT_OPTIONS: ResolvedCurrencyFormatOptions = {
   locale: undefined,
 }
 
+const USD_DISPLAY_META: DisplayMeta = {
+  kind: 'currency',
+  symbol: '$',
+  currencyCode: 'USD',
+  exchangeRate: 1,
+}
+
 const DISPLAY_TYPE_VALUES = ['USD', 'CNY', 'TOKENS', 'CUSTOM'] as const
 type DisplayTypeLiteral = (typeof DISPLAY_TYPE_VALUES)[number]
 
@@ -206,24 +214,14 @@ function getDisplayMeta(config: CurrencyConfig): DisplayMeta {
       }
     case 'USD':
     default:
-      return {
-        kind: 'currency',
-        symbol: '$',
-        currencyCode: 'USD',
-        exchangeRate: 1,
-      }
+      return USD_DISPLAY_META
   }
 }
 
 function getBillingDisplayMeta(config: CurrencyConfig): DisplayMeta {
   const meta = getDisplayMeta(config)
   if (meta.kind === 'tokens') {
-    return {
-      kind: 'currency',
-      symbol: '$',
-      currencyCode: 'USD',
-      exchangeRate: 1,
-    }
+    return USD_DISPLAY_META
   }
   return meta
 }
@@ -483,6 +481,25 @@ export function formatBillingCurrencyFromUSD(
       : amountUSD
 
   return formatCurrencyValue(value, merged, meta)
+}
+
+/**
+ * Format an amount of a USD wallet: its balance, its charges and the prices
+ * behind them. The customer pays these in USD, so the site's display currency
+ * and exchange rate do not apply.
+ *
+ * @param amount - Dollars, as a number or as the decimal string the API returns
+ * @param options - Optional formatting configuration
+ * @returns Formatted string, always in USD
+ */
+export function formatUSDAmount(
+  amount: number | string | null | undefined,
+  options?: CurrencyFormatOptions
+): string {
+  const value = Number(amount ?? Number.NaN)
+  if (Number.isNaN(value)) return '-'
+
+  return formatCurrencyValue(value, mergeOptions(options), USD_DISPLAY_META)
 }
 
 /**

@@ -85,6 +85,11 @@ func TestUSDAccountHTTP(t *testing.T) {
 	router.GET("/api/user/:id/usd", GetUSDBilling)
 	router.POST("/api/user/:id/usd/credit", CreditUSDBilling)
 	router.GET("/api/user/self/usd", GetUSDBilling)
+	router.GET("/api/user/", GetAllUsers)
+	router.GET("/api/user/search", SearchUsers)
+	router.GET("/api/user/self", GetSelf)
+	router.GET("/api/user/:id", GetUser)
+	router.GET("/api/log/stat", GetLogsStat)
 	router.GET("/subscription", GetSubscription)
 	router.GET("/usage", GetUsage)
 	router.POST("/voucher", RequireLegacyWallet, func(c *gin.Context) { c.Status(http.StatusNoContent) })
@@ -226,6 +231,22 @@ func TestUSDAccountHTTP(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, legacyQuota-spentBefore, u.Quota)
 	require.Equal(t, spentBefore, u.UsedQuota)
+	// The USD wallet shows up wherever the original wallet does, and only for
+	// the customer who has one.
+	const wallet = `"usd_billing":true,"usd_balance":"9","usd_used":"1"`
+	self = send("GET", "/api/user/self", "", 200)
+	require.Contains(t, self, `"usd_balance":"9"`)
+	require.Contains(t, self, `"usd_used":"1"`)
+	role, id = common.RoleRootUser, 999
+	require.Contains(t, send("GET", "/api/user/501", "", 200), wallet)
+	require.NotContains(t, send("GET", "/api/user/502", "", 200), "usd_")
+	for _, list := range []string{"/api/user/", "/api/user/search?keyword=fixture"} {
+		users := send("GET", list, "", 200)
+		require.Contains(t, users, `"username":"fixture502"`)
+		require.Equal(t, 1, strings.Count(users, wallet), users)
+	}
+	require.Contains(t, send("GET", "/api/log/stat", "", 200), `"usd_used":"1"`)
+	role, id = common.RoleCommonUser, user
 	// Send the identical payload through the same mock with no USD enrollment.
 	// The other customer still pays the retail $28 equivalent (no 25% rate).
 	id = legacy

@@ -65,7 +65,11 @@ await i18n.init({
   initAsync: false,
 })
 
-function QuotaTable(props: { remaining: number; used: number }) {
+function QuotaTable(props: {
+  remaining: number
+  used: number
+  usd?: Pick<User, 'usd_billing' | 'usd_balance' | 'usd_used'>
+}) {
   const columns = useUsersColumns().filter((column) =>
     ['quota', 'used_quota'].includes(
       column.id ?? ('accessorKey' in column ? String(column.accessorKey) : '')
@@ -82,6 +86,7 @@ function QuotaTable(props: { remaining: number; used: number }) {
         status: 1,
         quota: props.remaining,
         used_quota: props.used,
+        ...props.usd,
         request_count: 0,
         group: 'default',
       } as User,
@@ -200,6 +205,37 @@ it.each([0, 500000])(
     ).toBeInTheDocument()
   }
 )
+
+it('shows the USD wallet in dollars below the original one on a CNY site', async () => {
+  useSystemConfigStore.getState().setConfig({
+    currency: {
+      ...DEFAULT_CURRENCY_CONFIG,
+      quotaDisplayType: 'CNY',
+      usdExchangeRate: 7.3,
+    },
+  })
+  const usd = { usd_billing: true, usd_balance: '9637.789', usd_used: '12.5' }
+  const { rerender } = render(
+    <I18nextProvider i18n={i18n}>
+      <QuotaTable remaining={500000} used={1000000} usd={usd} />
+    </I18nextProvider>
+  )
+  const cell = screen.getAllByRole('cell')[0]
+  expect(cell).toHaveTextContent('7.3Used amount14.6$9,637.79Used amount$12.5')
+  await userEvent.click(within(cell).getByRole('button'))
+  const detail = await screen.findByRole('dialog')
+  expect(detail).toHaveTextContent('USD Balance$9,637.79USD Used Quota$12.5')
+
+  // Someone who only ever paid in USD has no original quota to list.
+  rerender(
+    <I18nextProvider i18n={i18n}>
+      <QuotaTable remaining={0} used={0} usd={usd} />
+    </I18nextProvider>
+  )
+  expect(screen.getAllByRole('cell')[0]).toHaveTextContent(
+    /^\$9,637\.79Used amount\$12\.5$/
+  )
+})
 
 it('preserves negative balances in details opened with the keyboard', async () => {
   render(

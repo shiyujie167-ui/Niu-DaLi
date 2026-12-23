@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 
 import { StaticDataTable } from '@/components/data-table'
 import { Badge } from '@/components/ui/badge'
+import { formatUSDAmount } from '@/lib/currency'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -95,6 +96,8 @@ type DynamicPricingBreakdownProps = {
   /** Expand complete image size rules into final prices in the marketplace. */
   showImageResolutionPrices?: boolean
   usageSchema?: BillingUsageSchema
+  /** List USD prices as they are, for a request paid from a USD wallet. */
+  inUSD?: boolean
   taskPriceOptions?: Pick<
     DynamicPriceOptions,
     'showRechargePrice' | 'priceRate' | 'usdExchangeRate'
@@ -210,14 +213,23 @@ function formatBreakdownPrice(
   rate: number,
   t: (key: string) => string,
   taskPriceOptions: DynamicPricingBreakdownProps['taskPriceOptions'],
-  language: string
+  language: string,
+  inUSD: boolean
 ): string {
-  const amount =
+  let amount = `${symbol}${(value * rate).toFixed(4)}`
+  if (
     field.labelKind === 'schema' ||
     field.unit === 'request' ||
     field.unit === 'image'
-      ? formatTaskUsageUnitPrice(value, { tokenUnit: 'M', ...taskPriceOptions })
-      : `${symbol}${(value * rate).toFixed(4)}`
+  ) {
+    amount = inUSD
+      ? formatUSDAmount(value, {
+          digitsLarge: 4,
+          digitsSmall: 6,
+          abbreviate: false,
+        })
+      : formatTaskUsageUnitPrice(value, { tokenUnit: 'M', ...taskPriceOptions })
+  }
   if (field.unit === 'second') return `${amount}/${t('s')}`
   if (field.unit === 'count') {
     return `${amount}/${taskUsageUnitLabel(field, language, t('unit'))}`
@@ -299,6 +311,7 @@ export function DynamicPricingBreakdown({
   compact = false,
   showImageResolutionPrices = false,
   usageSchema,
+  inUSD = false,
   taskPriceOptions,
   usageFacts,
 }: DynamicPricingBreakdownProps) {
@@ -307,6 +320,7 @@ export function DynamicPricingBreakdown({
   const currency = useSystemConfigStore((s) => s.config.currency)
 
   const { symbol, rate } = useMemo(() => {
+    if (inUSD) return { symbol: '$', rate: 1 }
     if (currency.quotaDisplayType === 'CNY') {
       return { symbol: '¥', rate: currency.usdExchangeRate || 7 }
     }
@@ -317,7 +331,7 @@ export function DynamicPricingBreakdown({
       }
     }
     return { symbol: '$', rate: 1 }
-  }, [currency])
+  }, [currency, inUSD])
 
   const { tiers, ruleGroups } = useMemo(() => {
     if (
@@ -619,7 +633,8 @@ export function DynamicPricingBreakdown({
                                   rate,
                                   t,
                                   taskPriceOptions,
-                                  i18n.language
+                                  i18n.language,
+                                  inUSD
                                 )
                               : '-'}
                           </div>
@@ -738,7 +753,8 @@ export function DynamicPricingBreakdown({
                         rate,
                         t,
                         taskPriceOptions,
-                        i18n.language
+                        i18n.language,
+                        inUSD
                       )}
                     </span>
                   ) : (

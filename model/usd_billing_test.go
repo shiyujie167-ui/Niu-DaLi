@@ -173,6 +173,11 @@ func exerciseUSDWallet(t *testing.T, id, other int) {
 	for _, ref := range []string{"expired-charge", "expired-refund", "renewed", "recent"} {
 		require.NoError(t, StartUSD(id, ref, 10, quote))
 	}
+	// Open holds lower the balance but are not spent; a customer who is only
+	// prepared for USD has no wallet to show.
+	wallets, err := USDWallets([]int{id, other, other + 100})
+	require.NoError(t, err)
+	assert.Equal(t, map[int]USDWallet{id: {UserID: id, Balance: -15 + 100 - 40, Spent: 115}}, wallets)
 	require.NoError(t, DB.Model(&USDEntry{}).Where("user_id = ? AND reference <> ?", id, "recent").Update("created_at", 1000).Error)
 	require.NoError(t, ReserveUSD(id, "renewed", 20, quote))
 	holds, err := ExpiredUSDHolds(1000, 1001)

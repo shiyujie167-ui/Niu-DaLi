@@ -22,7 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatLocalCurrencyAmount } from '@/lib/currency'
+import { formatLocalCurrencyAmount, formatUSDAmount } from '@/lib/currency'
 import { formatTimestampRelative } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
@@ -130,6 +130,13 @@ export function SiteCard(props: {
             <SiteStat
               label={t('Revenue')}
               value={formatLocalCurrencyAmount(siteWindow.revenue_cny)}
+              note={
+                siteWindow.revenue_usd > 0
+                  ? t('Incl. {{amount}}', {
+                      amount: formatUSDAmount(siteWindow.revenue_usd),
+                    })
+                  : undefined
+              }
             />
             <SiteStat
               label={t('Cost')}
@@ -212,6 +219,7 @@ export function SiteCard(props: {
 function SiteStat(props: {
   label: string
   value: string
+  note?: string
   tone?: 'success' | 'danger'
 }) {
   return (
@@ -228,6 +236,11 @@ function SiteStat(props: {
       <div className='text-muted-foreground mt-0.5 text-[11px]'>
         {props.label}
       </div>
+      {props.note && (
+        <div className='text-muted-foreground text-[11px] tabular-nums'>
+          {props.note}
+        </div>
+      )}
     </div>
   )
 }

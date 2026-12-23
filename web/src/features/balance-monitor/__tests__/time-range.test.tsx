@@ -73,6 +73,7 @@ const site: BalanceMonitorSite = {
     hours: 6,
     available: true,
     revenue_cny: 12,
+    revenue_usd: 0,
     cost_cny: 5,
     profit_cny: 7,
     topup_cny: 0,
@@ -88,6 +89,7 @@ const site: BalanceMonitorSite = {
 const state: BalanceMonitorState = {
   currency: 'CNY',
   exchange_rate: 7.3,
+  cny_per_billed_usd: 7,
   quota_per_unit: 500_000,
   sample_interval: 300,
   updated_at: END,
@@ -96,6 +98,7 @@ const state: BalanceMonitorState = {
   totals: {
     balance_cny: 100,
     revenue_cny: 12,
+    revenue_usd: 0,
     cost_cny: 5,
     profit_cny: 7,
     topup_cny: 0,
@@ -117,15 +120,39 @@ const detail: BalanceMonitorSiteDetail = {
   sample_interval: 300,
 }
 
-function renderMonitor() {
+function renderMonitor(revenueUSD = 0) {
+  const paidInUSD: BalanceMonitorSite = {
+    ...site,
+    window: {
+      ...site.window,
+      revenue_usd: revenueUSD,
+      channels: [
+        {
+          channel_id: 7,
+          name: 'Channel A',
+          type: 14,
+          status: 1,
+          quota: 0,
+          requests: 40,
+          revenue_cny: 12,
+          revenue_usd: revenueUSD,
+        },
+      ],
+    },
+  }
   const get = vi.spyOn(api, 'get').mockImplementation(async (url: string) => ({
     data: {
       success: true,
       message: '',
       data:
         url === '/api/balance-monitor/'
-          ? { ...state, updated_at: Math.floor(Date.now() / 1000) }
-          : detail,
+          ? {
+              ...state,
+              totals: { ...state.totals, revenue_usd: revenueUSD },
+              sites: [paidInUSD],
+              updated_at: Math.floor(Date.now() / 1000),
+            }
+          : { ...detail, site: paidInUSD },
     },
   }))
   render(
@@ -201,6 +228,22 @@ test('coverage on the summary and the card is counted against the chosen time ra
   renderMonitor()
 
   expect(await screen.findAllByText('3.0h of 6h covered')).toHaveLength(2)
+})
+
+test('revenue names the part that USD customers paid, and stays as it was without one', async () => {
+  renderMonitor(1.5)
+
+  expect(await screen.findByText('Incl. $1.5 at ¥7 per $1')).toBeVisible()
+  expect(screen.getByText('Incl. $1.5')).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'Details' }))
+  const sheet = await screen.findByRole('dialog', { name: /Upstream A/ })
+  expect(await within(sheet).findAllByText('Incl. $1.5')).toHaveLength(2)
+
+  cleanup()
+  renderMonitor()
+
+  expect(await screen.findByText('Net quota of bound channels')).toBeVisible()
+  expect(screen.queryByText(/^Incl\./)).toBeNull()
 })
 
 test('choosing another time range asks for it, and Today goes back to the default', async () => {

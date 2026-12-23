@@ -39,6 +39,8 @@ export interface BalanceMonitorChannel {
   quota: number
   requests: number
   revenue_cny: number
+  /** 美元客户付的部分，已折进 revenue_cny */
+  revenue_usd: number
 }
 
 /** 毛利统计的时间段，起止都是秒级时间戳；不传的一端由后端补上（默认截至现在的 24 小时）。 */
@@ -54,6 +56,8 @@ export interface BalanceMonitorWindow {
   available: boolean
   reason?: string
   revenue_cny: number
+  /** 美元客户付的部分，已折进 revenue_cny */
+  revenue_usd: number
   cost_cny: number
   profit_cny: number
   topup_cny: number
@@ -93,6 +97,8 @@ export interface BalanceMonitorSite {
 export interface BalanceMonitorTotals {
   balance_cny: number
   revenue_cny: number
+  /** 美元客户付的部分，已折进 revenue_cny */
+  revenue_usd: number
   cost_cny: number
   profit_cny: number
   topup_cny: number
@@ -104,6 +110,8 @@ export interface BalanceMonitorTotals {
 export interface BalanceMonitorState {
   currency: string
   exchange_rate: number
+  /** 美元收入折人民币的固定价 */
+  cny_per_billed_usd: number
   quota_per_unit: number
   sample_interval: number
   updated_at: number

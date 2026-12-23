@@ -344,8 +344,13 @@ func GetAllUsers(c *gin.Context) {
 		return
 	}
 
+	items, err := withUSDWallets(users)
+	if err != nil {
+		usdError(c, err)
+		return
+	}
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(users)
+	pageInfo.SetItems(items)
 
 	common.ApiSuccess(c, pageInfo)
 	return
@@ -374,8 +379,13 @@ func SearchUsers(c *gin.Context) {
 		return
 	}
 
+	items, err := withUSDWallets(users)
+	if err != nil {
+		usdError(c, err)
+		return
+	}
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(users)
+	pageInfo.SetItems(items)
 	common.ApiSuccess(c, pageInfo)
 	return
 }
@@ -401,10 +411,15 @@ func GetUser(c *gin.Context) {
 		return
 	}
 	user.AdminPermissions = authz.Capabilities(user.Id, user.Role)
+	items, err := withUSDWallets([]*model.User{user})
+	if err != nil {
+		usdError(c, err)
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"data":    user,
+		"data":    items[0],
 	})
 	return
 }
@@ -478,7 +493,13 @@ func GetSelf(c *gin.Context) {
 		return
 	} else if usd != nil {
 		responseData["usd_billing"] = true
-		responseData["usd_balance"] = formatUSD(usd.Balance)
+		wallets, err := model.USDWallets([]int{id})
+		if err != nil {
+			usdError(c, err)
+			return
+		}
+		responseData["usd_balance"] = formatUSD(wallets[id].Balance)
+		responseData["usd_used"] = formatUSD(wallets[id].Spent)
 	}
 	// The authenticated role is loaded from GetUserCache. It should equal the
 	// row role, but use it for capabilities so GetSelf and login/refresh remain

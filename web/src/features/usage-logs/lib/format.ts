@@ -28,6 +28,8 @@ import {
   getCachePriceLabels,
   getTierCachePricingMode,
 } from '@/features/pricing/lib/cache-pricing'
+import { formatBillingCurrencyFromUSD, formatUSDAmount } from '@/lib/currency'
+import { formatLogQuota } from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
 
 import type { UsageLog } from '../data/schema'
@@ -35,6 +37,42 @@ import type { LogOtherData } from '../types'
 import { buildQuotaAuditOperation } from './quota-audit-operation'
 
 export { normalizeTierLabel }
+
+/** Digits that keep the cost of a very small request visible */
+export const LOG_AMOUNT_FORMAT = {
+  digitsLarge: 4,
+  digitsSmall: 6,
+  abbreviate: false,
+}
+
+const USD_UNITS_PER_DOLLAR = 500_000
+
+/** Whether a log was paid from a USD wallet. */
+export function isUSDLog(other: LogOtherData | null): boolean {
+  return other?.billing_currency === 'USD'
+}
+
+/** What a log cost, in the currency of the wallet it was charged to. */
+export function formatLogCost(
+  quota: number,
+  other: LogOtherData | null
+): string {
+  if (!isUSDLog(other)) return formatLogQuota(quota)
+  return formatUSDAmount(
+    (other?.usd_calculated_units ?? 0) / USD_UNITS_PER_DOLLAR,
+    LOG_AMOUNT_FORMAT
+  )
+}
+
+/** A price a log was billed at, in the currency of the wallet it was charged to. */
+export function formatLogPrice(
+  priceUSD: number,
+  other: LogOtherData | null
+): string {
+  return isUSDLog(other)
+    ? formatUSDAmount(priceUSD, LOG_AMOUNT_FORMAT)
+    : formatBillingCurrencyFromUSD(priceUSD, LOG_AMOUNT_FORMAT)
+}
 
 const PARAM_OVERRIDE_ACTION_MAP: Record<string, string> = {
   set: 'Set',

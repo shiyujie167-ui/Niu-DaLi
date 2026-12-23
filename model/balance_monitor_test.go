@@ -260,6 +260,14 @@ func TestSumBalanceMonitorChannelQuota(t *testing.T) {
 				9: {ChannelId: 9, Requests: 2, USDRequests: 2, USDUnits: 4294967294},
 			}, got, "dollars are summed apart from the site currency, over the same ranges")
 
+			// 使用日志页的用量统计按同样的口径取美元，并跟着筛选条件走。
+			stat, err := SumUsedQuota(LogTypeUnknown, 1000, 2000, "", "", "", 0, "")
+			require.NoError(t, err)
+			assert.Equal(t, Stat{Quota: 176, USDUnits: 18330 + 5000 + 4294967294}, stat)
+			stat, err = SumUsedQuota(LogTypeUnknown, 1000, 1199, "", "", "", 7, "")
+			require.NoError(t, err)
+			assert.Equal(t, Stat{Quota: 100, USDUnits: 18323}, stat)
+
 			empty, err := SumBalanceMonitorChannelQuota([]int{7}, nil)
 			require.NoError(t, err)
 			assert.Empty(t, empty, "no covered range means no revenue")
