@@ -347,6 +347,8 @@ func migrateDB() error {
 		&USDAccount{},
 		&USDDraft{},
 		&USDEntry{},
+		&USDUsage{},
+		&USDUsageCursor{},
 		&UserSession{},
 		&AuthFlow{},
 		&ExternalIdentityClaim{},

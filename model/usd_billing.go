@@ -184,24 +184,28 @@ func usdUserIDs() (ids []int, err error) {
 	return ids, err
 }
 
-// sumLoggedUSD adds up the USD charges of these customers in the consume logs
-// that logs selects. Their logs have a zero quota; the charge is only in the
-// metadata.
-func sumLoggedUSD(logs *gorm.DB, usdUsers []int) (units int64, err error) {
+// loggedUSD narrows logs to the consume logs of these customers and returns the
+// SQL that adds up the USD charges in them. Their logs have a zero quota; the
+// charge is only in the metadata.
+func loggedUSD(logs *gorm.DB, usdUsers []int) (charged *gorm.DB, units string) {
 	logs = logs.Where("type = ? AND quota = 0 AND user_id IN ?", LogTypeConsume, usdUsers)
 	const marked = `other LIKE '%"usd_calculated_units":%'`
 	switch common.LogDatabaseType() {
 	case common.DatabaseTypePostgreSQL:
 		// A busy customer writes 100,000 such logs a day. Cutting out the text
 		// takes a fraction of the time of LIKE or of parsing the JSON.
-		logs = logs.Select(`COALESCE(SUM(NULLIF(RTRIM(SPLIT_PART(SPLIT_PART(other, '"usd_calculated_units":', 2), ',', 1), '} '), '')::bigint), 0)`)
+		return logs, `COALESCE(SUM(NULLIF(RTRIM(SPLIT_PART(SPLIT_PART(other, '"usd_calculated_units":', 2), ',', 1), '} '), '')::bigint), 0)`
 	case common.DatabaseTypeClickHouse:
-		logs = logs.Select("COALESCE(SUM(JSONExtractInt(other, 'usd_calculated_units')), 0)").Where(marked)
+		return logs.Where(marked), "COALESCE(SUM(JSONExtractInt(other, 'usd_calculated_units')), 0)"
 	default: // MySQL and SQLite. MySQL adds up JSON numbers as floats, so cast first.
-		logs = logs.Select("COALESCE(SUM(CAST(JSON_EXTRACT(other, '$.usd_calculated_units') AS SIGNED)), 0)").Where(marked)
+		return logs.Where(marked), "COALESCE(SUM(CAST(JSON_EXTRACT(other, '$.usd_calculated_units') AS SIGNED)), 0)"
 	}
-	err = logs.Scan(&units).Error
-	return units, err
+}
+
+func sumLoggedUSD(logs *gorm.DB, usdUsers []int) (total int64, err error) {
+	logs, units := loggedUSD(logs, usdUsers)
+	err = logs.Select(units).Scan(&total).Error
+	return total, err
 }
 
 // CloseUSDHold ends a hold nobody else will: it posts the logged charge, or

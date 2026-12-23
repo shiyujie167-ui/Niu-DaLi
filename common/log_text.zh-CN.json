@@ -475,6 +475,7 @@
   "failed to clone channel: %s": "复制渠道失败: %s",
   "failed to close database: %s": "关闭数据库失败: %s",
   "failed to close response body: %s": "关闭响应体失败: %s",
+  "failed to collect USD usage: %s": "汇总美元用量失败：%s",
   "failed to compensate reserved token quota: result=%d error=%v": "回补缓存中已预扣的令牌额度失败: result=%d error=%v",
   "failed to compensate reserved user quota: result=%d error=%v": "回补缓存中已预扣的用户额度失败: result=%d error=%v",
   "failed to configure trusted proxies: %s": "设置可信代理失败: %s",

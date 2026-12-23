@@ -191,6 +191,27 @@ func TestCopyChannelRejectsInvalidLegacyProxySettings(t *testing.T) {
 	assert.Equal(t, int64(1), channelCount)
 }
 
+func TestCopyChannelStartsWithoutUsage(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	origin := &model.Channel{Type: constant.ChannelTypeOpenAI, Name: "used channel", Key: "test-key", Models: "gpt-test", Group: "default", UsedQuota: 5, UsedUSDUnits: 7}
+	require.NoError(t, db.Create(origin).Error)
+
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Params = gin.Params{{Key: "id", Value: fmt.Sprintf("%d", origin.Id)}}
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/channel/copy", nil)
+
+	CopyChannel(ctx)
+
+	require.Contains(t, recorder.Body.String(), `"success":true`)
+	var channels []model.Channel
+	require.NoError(t, db.Order("id").Find(&channels).Error)
+	require.Len(t, channels, 2)
+	assert.EqualValues(t, 7, channels[0].UsedUSDUnits)
+	assert.Zero(t, channels[1].UsedQuota)
+	assert.Zero(t, channels[1].UsedUSDUnits)
+}
+
 func TestDeleteChannelResetsProxyCacheWhenPreReadFails(t *testing.T) {
 	db := setupModelListControllerTestDB(t)
 	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.AuditLog{}))

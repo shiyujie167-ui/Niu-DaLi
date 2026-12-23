@@ -33,6 +33,7 @@ import type {
   DashboardFilters,
 } from '@/features/dashboard/types'
 import { toIntlLocale } from '@/i18n/languages'
+import { formatUSDUnits } from '@/lib/currency'
 import { formatCompactNumber, formatNumber, formatQuota } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { computeTimeRange } from '@/lib/time'
@@ -60,7 +61,7 @@ function formatStatNumber(value: number, locale: Intl.LocalesArgument) {
 }
 
 export function LogStatCards(props: LogStatCardsProps) {
-  const { i18n } = useTranslation()
+  const { t, i18n } = useTranslation()
   const statCardsConfig = useModelStatCardsConfig()
   const user = useAuthStore((state) => state.auth.user)
   // Read-only admins also see site-wide usage (backend: ViewerAuth).
@@ -123,23 +124,34 @@ export function LogStatCards(props: LogStatCardsProps) {
     cacheCreation: stats?.totalCacheCreationTokens ?? 0,
   }
 
+  const usdUsage = stats?.totalUSDUnits
+    ? formatUSDUnits(stats.totalUSDUnits)
+    : undefined
+
   const items = statCardsConfig.map((config) => {
     const rawValue = config.getValue(adaptedStats, timeRangeMinutes)
     const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-    const formatted =
-      config.key === 'quota'
-        ? {
-            displayValue: formatQuota(rawValue),
-            fullValue: formatQuota(rawValue),
-          }
-        : formatStatNumber(rawValue, locale)
+    let formatted = formatStatNumber(rawValue, locale)
+    let desc = config.description
+    let secondValue: string | undefined
+    if (config.key === 'quota') {
+      let value = formatQuota(rawValue)
+      if (usdUsage && rawValue > 0) {
+        secondValue = usdUsage
+      } else if (usdUsage) {
+        value = usdUsage
+        desc = t('USD Usage')
+      }
+      formatted = { displayValue: value, fullValue: value }
+    }
 
     return {
       key: config.key,
       title: config.title,
       value: formatted.displayValue,
       fullValue: formatted.fullValue,
-      desc: config.description,
+      secondValue,
+      desc,
       icon: config.icon,
       iconTone: config.iconTone,
     }
@@ -178,6 +190,14 @@ export function LogStatCards(props: LogStatCardsProps) {
                 >
                   {it.value}
                 </div>
+                {it.secondValue && (
+                  <div
+                    className='text-foreground max-w-full truncate font-mono text-xs font-semibold tabular-nums sm:text-sm'
+                    title={`${t('USD Usage')}: ${it.secondValue}`}
+                  >
+                    + {it.secondValue}
+                  </div>
+                )}
                 <div className='text-muted-foreground/60 mt-1 hidden text-xs md:block'>
                   {it.desc}
                 </div>

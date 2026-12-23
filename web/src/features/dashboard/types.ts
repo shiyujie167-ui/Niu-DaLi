@@ -33,6 +33,8 @@ export interface QuotaDataItem {
   token_used?: number
   count?: number
   quota?: number
+  /** What USD customers were charged; left out when nothing */
+  usd_units?: number
 }
 
 export interface FlowQuotaDataItem {
@@ -48,9 +50,13 @@ export interface FlowQuotaDataItem {
   token_used?: number
   count?: number
   quota?: number
+  usd_units?: number
 }
 
-export type FlowMetric = 'quota' | 'tokens' | 'requests'
+/** The two kinds of wallets. Their amounts are never added up. */
+export type ChartCurrency = 'quota' | 'usd'
+
+export type FlowMetric = ChartCurrency | 'tokens' | 'requests'
 
 export type FlowOverflowMode = 'aggregate' | 'hide'
 
@@ -101,6 +107,7 @@ export interface DashboardFlowNode {
   value: number
   requests: number
   quota: number
+  usd: number
   tokens: number
   color: string
   colorKey: string
@@ -114,6 +121,7 @@ export interface DashboardFlowLink {
   value: number
   requests: number
   quota: number
+  usd: number
   tokens: number
   sourceLabel: string
   targetLabel: string
@@ -156,6 +164,7 @@ export interface FlowFilterOptions {
 
 export interface FlowSummary {
   quota: number
+  usd: number
   tokens: number
   requests: number
 }

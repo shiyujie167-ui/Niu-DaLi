@@ -49,7 +49,6 @@ import {
   CardStaggerItem,
 } from '@/components/page-transition'
 import { Button } from '@/components/ui/button'
-import { Card, CardHeader, CardTitle, CardAction } from '@/components/ui/card'
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { fetchTokenKey, getApiKeys } from '@/features/keys/api'
 import type { ApiKey } from '@/features/keys/types'
@@ -74,6 +73,7 @@ import { FAQPanel } from './faq-panel'
 import { PerformanceHealthPanel } from './performance-health-panel'
 import { SummaryCards } from './summary-cards'
 import { UptimePanel } from './uptime-panel'
+import { USDWalletCard } from './usd-wallet-card'
 
 const SETUP_GUIDE_VISIBILITY_STORAGE_KEY =
   'dashboard_overview_setup_guide_expanded'
@@ -803,22 +803,7 @@ export function OverviewDashboard() {
           {usdEnabled && owner.isError && !owner.data && (
             <ErrorState onRetry={() => void owner.refetch()} />
           )}
-          {usdAccount && (
-            <Card>
-              <CardHeader>
-                <h3 className='text-muted-foreground'>{t('USD wallet')}</h3>
-                <CardTitle className='text-2xl font-semibold tabular-nums'>
-                  {owner.data?.usd_balance} USD
-                </CardTitle>
-                <CardAction>
-                  <Button render={<Link to='/wallet' />}>
-                    {t('USD ledger')}
-                    <ArrowRight data-icon='inline-end' />
-                  </Button>
-                </CardAction>
-              </CardHeader>
-            </Card>
-          )}
+          {usdAccount && owner.data && <USDWalletCard owner={owner.data} />}
           {(!usdEnabled || (owner.data && !usdAccount)) && <SummaryCards />}
 
           {showContentPanels && (

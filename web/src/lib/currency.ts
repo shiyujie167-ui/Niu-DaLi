@@ -502,6 +502,17 @@ export function formatUSDAmount(
   return formatCurrencyValue(value, mergeOptions(options), USD_DISPLAY_META)
 }
 
+/** USD charges are counted in units; this many make a dollar. */
+export const USD_UNITS_PER_DOLLAR = 500_000
+
+/** Format USD charges that the API reports in units. Always in USD. */
+export function formatUSDUnits(
+  units: number,
+  options?: CurrencyFormatOptions
+): string {
+  return formatUSDAmount(units / USD_UNITS_PER_DOLLAR, options)
+}
+
 /**
  * Format raw quota values (token units) to display currency.
  *

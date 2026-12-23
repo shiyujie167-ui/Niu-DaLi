@@ -32,6 +32,7 @@ import type {
   FlowSummary,
   ProcessedFlowData,
 } from '@/features/dashboard/types'
+import { formatUSDUnits } from '@/lib/currency'
 
 import { getDashboardChartColors } from './charts'
 
@@ -40,12 +41,14 @@ type VChartSpec = Record<string, any>
 
 type FlowMetrics = {
   quota: number
+  usd: number
   tokens: number
   requests: number
 }
 
 type FlowSankeyLabels = {
   quota: string
+  usd: string
   tokens: string
   requests: string
   share: string
@@ -93,6 +96,7 @@ const DEFAULT_FLOW_OVERFLOW_MODE: FlowOverflowMode = 'aggregate'
 
 const DEFAULT_FLOW_SANKEY_LABELS: FlowSankeyLabels = {
   quota: 'Quota',
+  usd: 'USD Usage',
   tokens: 'Tokens',
   requests: 'Requests',
   share: 'Share',
@@ -160,14 +164,22 @@ function isFlowNodeKind(value: unknown): value is FlowNodeKind {
 function rowMetrics(row: FlowQuotaDataItem): FlowMetrics {
   return {
     quota: numberValue(row.quota),
+    usd: numberValue(row.usd_units),
     tokens: numberValue(row.token_used),
     requests: numberValue(row.count),
   }
 }
 
+/** Each currency's chart leaves out what was only paid for in the other. */
+function paidInMetric(metrics: FlowMetrics, metric: FlowMetric): boolean {
+  if (metric === 'usd') return metrics.usd > 0
+  return metric !== 'quota' || metrics.quota > 0 || metrics.usd === 0
+}
+
 function metricValue(metrics: FlowMetrics, metric: FlowMetric): number {
   if (metric === 'requests') return metrics.requests
   if (metric === 'tokens') return metrics.tokens
+  if (metric === 'usd') return metrics.usd
   return metrics.quota
 }
 
@@ -430,6 +442,7 @@ function addNode(
     value: 0,
     requests: 0,
     quota: 0,
+    usd: 0,
     tokens: 0,
     color,
     colorKey,
@@ -437,6 +450,7 @@ function addNode(
   previous.value += metricValue(metrics, metric)
   previous.requests += metrics.requests
   previous.quota += metrics.quota
+  previous.usd += metrics.usd
   previous.tokens += metrics.tokens
   map.set(pathNode.id, previous)
 }
@@ -457,6 +471,7 @@ function addLink(
     value: 0,
     requests: 0,
     quota: 0,
+    usd: 0,
     tokens: 0,
     sourceLabel: source.label,
     targetLabel: target.label,
@@ -470,6 +485,7 @@ function addLink(
   previous.value += metricValue(metrics, metric)
   previous.requests += metrics.requests
   previous.quota += metrics.quota
+  previous.usd += metrics.usd
   previous.tokens += metrics.tokens
   map.set(key, previous)
 }
@@ -531,12 +547,14 @@ function buildSummary(rows: FlowQuotaDataItem[]): FlowSummary {
     (summary, row) => {
       const metrics = rowMetrics(row)
       summary.quota += metrics.quota
+      summary.usd += metrics.usd
       summary.tokens += metrics.tokens
       summary.requests += metrics.requests
       return summary
     },
     {
       quota: 0,
+      usd: 0,
       tokens: 0,
       requests: 0,
     }
@@ -811,10 +829,12 @@ function buildFlowGraph(
     )
   )
 
-  const flowLinks = [...links.values()].sort(
-    (a, b) =>
-      a.source.localeCompare(b.source) || a.target.localeCompare(b.target)
-  )
+  const flowLinks = [...links.values()]
+    .filter((link) => paidInMetric(link, metric))
+    .sort(
+      (a, b) =>
+        a.source.localeCompare(b.source) || a.target.localeCompare(b.target)
+    )
   const firstStepSources = new Set(
     preparedPaths
       .map((prepared) => prepared.path[0]?.id)
@@ -829,7 +849,9 @@ function buildFlowGraph(
   assignLinkDisplayColors(flowLinks)
 
   return {
-    nodes: [...nodes.values()].sort(byValueThenLabel),
+    nodes: [...nodes.values()]
+      .filter((node) => paidInMetric(node, metric))
+      .sort(byValueThenLabel),
     links: flowLinks,
   }
 }
@@ -838,6 +860,10 @@ function formatNumber(value: number): string {
   return Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(
     value
   )
+}
+
+function formatOptionValue(value: number, metric: FlowMetric): string {
+  return metric === 'usd' ? formatUSDUnits(value) : formatNumber(value)
 }
 
 function buildUserFilterOptions(
@@ -876,7 +902,7 @@ function buildUserFilterOptions(
     .map(([value, user]) => ({
       value,
       label: user.label,
-      valueLabel: formatNumber(user.value),
+      valueLabel: formatOptionValue(user.value, metric),
       valueRaw: user.value,
       color: user.color,
     }))
@@ -937,7 +963,7 @@ function buildNodeFilterOptions(
         kind: rank.node.kind,
         value: rank.node.id,
         label: rank.node.label,
-        valueLabel: formatNumber(rank.value),
+        valueLabel: formatOptionValue(rank.value, metric),
         valueRaw: rank.value,
         color: colors.get(rank.node.id) ?? colorAt(0, palette),
       })
@@ -1103,6 +1129,12 @@ function tooltipMetricLines(
         valueFormatter(metricValue(datum, 'quota')),
     },
     {
+      key: labels.usd,
+      value: (datum: Record<string, unknown>) =>
+        formatUSDUnits(metricValue(datum, 'usd')),
+      visible: (datum: Record<string, unknown>) => hasMetric(datum, 'usd'),
+    },
+    {
       key: labels.tokens,
       value: (datum: Record<string, unknown>) =>
         formattedNumber(datum, 'tokens'),
@@ -1147,6 +1179,7 @@ export function buildFlowSankeySpec(
               value: node.value,
               requests: node.requests,
               quota: node.quota,
+              usd: node.usd,
               tokens: node.tokens,
               color: node.color,
               colorKey: node.colorKey,
@@ -1173,6 +1206,7 @@ export function buildFlowSankeySpec(
                   value: link.value,
                   requests: link.requests,
                   quota: link.quota,
+                  usd: link.usd,
                   tokens: link.tokens,
                   color: link.color,
                   linkColor: link.linkColor,

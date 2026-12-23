@@ -31,6 +31,7 @@ import type { Credit } from './lib/forms'
 export type UsdOwner = UserWalletData & {
   usd_billing?: boolean
   usd_balance?: string
+  usd_used?: string
 }
 
 export function useWalletOwner(enabled: boolean) {

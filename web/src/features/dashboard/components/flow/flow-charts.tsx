@@ -23,6 +23,7 @@ import {
   Activity,
   ChevronRight,
   CircleAlert,
+  DollarSign,
   EyeOff,
   GitBranch,
   Hash,
@@ -69,6 +70,7 @@ import {
   flowSankeyDatumValue,
   getDefaultDays,
   getFlowStages,
+  usageCurrencies,
 } from '@/features/dashboard/lib'
 import {
   compactFlowSelectionLabel,
@@ -84,6 +86,7 @@ import type {
   FlowOverflowMode,
   FlowRole,
 } from '@/features/dashboard/types'
+import { formatUSDUnits } from '@/lib/currency'
 import { formatQuota } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -104,12 +107,14 @@ interface FlowChartsProps {
 
 const FLOW_METRIC_OPTIONS = [
   { value: 'quota', labelKey: 'By quota', icon: WalletCards },
+  { value: 'usd', labelKey: 'By USD usage', icon: DollarSign },
   { value: 'tokens', labelKey: 'By tokens', icon: Hash },
   { value: 'requests', labelKey: 'By requests', icon: Activity },
 ] as const
 
 const FLOW_METRIC_LABEL_KEYS: Record<FlowMetric, string> = {
   quota: 'Quota',
+  usd: 'USD Usage',
   tokens: 'Tokens',
   requests: 'Requests',
 }
@@ -270,7 +275,7 @@ export function FlowCharts(props: FlowChartsProps) {
   } else if (isSiteView) {
     flowRole = 'viewer'
   }
-  const [metric, setMetric] = useState<FlowMetric>('quota')
+  const [chosenMetric, setMetric] = useState<FlowMetric>()
   const [topNodeLimit, setTopNodeLimit] = useState(DEFAULT_FLOW_TOP_NODE_LIMIT)
   const [overflowMode, setOverflowMode] =
     useState<FlowOverflowMode>('aggregate')
@@ -350,6 +355,14 @@ export function FlowCharts(props: FlowChartsProps) {
     staleTime: 60_000,
   })
 
+  const currencies = useMemo(() => usageCurrencies(flowRows ?? []), [flowRows])
+  const metricOptions = FLOW_METRIC_OPTIONS.filter(
+    ({ value }) =>
+      value === 'tokens' || value === 'requests' || currencies.includes(value)
+  )
+  const metric: FlowMetric =
+    metricOptions.find(({ value }) => value === chosenMetric)?.value ??
+    currencies[0]
   const maskSensitive = props.sensitiveVisible === false
   const flowData = useMemo(
     () =>
@@ -401,8 +414,11 @@ export function FlowCharts(props: FlowChartsProps) {
   )
   const metricLabel = t(FLOW_METRIC_LABEL_KEYS[metric])
   const formatNodeMetricValue = useCallback(
-    (value: number) =>
-      metric === 'quota' ? formatQuota(value) : formatFlowMetricNumber(value),
+    (value: number) => {
+      if (metric === 'quota') return formatQuota(value)
+      if (metric === 'usd') return formatUSDUnits(value)
+      return formatFlowMetricNumber(value)
+    },
     [metric]
   )
   // Explicit filters (the chips/dropdown control) narrow the rows that feed the
@@ -468,6 +484,7 @@ export function FlowCharts(props: FlowChartsProps) {
         formatQuota,
         {
           quota: t('Quota'),
+          usd: t('USD Usage'),
           tokens: t('Tokens'),
           requests: t('Requests'),
           share: t('Share'),
@@ -578,7 +595,7 @@ export function FlowCharts(props: FlowChartsProps) {
               className='shrink-0'
             >
               <TabsList aria-label={t('Flow width metric')}>
-                {FLOW_METRIC_OPTIONS.map((option) => {
+                {metricOptions.map((option) => {
                   const Icon = option.icon
                   return (
                     <TabsTrigger

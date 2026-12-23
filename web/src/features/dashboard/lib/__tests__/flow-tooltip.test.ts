@@ -19,7 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 import { DomTooltipHandler } from '@visactor/vchart'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import type { FlowQuotaDataItem } from '@/features/dashboard/types'
+import type {
+  DashboardFlowGraph,
+  FlowQuotaDataItem,
+} from '@/features/dashboard/types'
 
 import { buildDashboardFlowData, buildFlowSankeySpec } from '../flow'
 
@@ -86,5 +89,69 @@ describe('flow sankey tooltip', () => {
 
     expect(root.querySelector('b')).toBeNull()
     expect(root.textContent).toContain(markupName)
+  })
+
+  test('lists dollars apart from the quota, and only where there are any', () => {
+    const charged = { ...row, user_id: 2, username: 'bob', quota: 0 }
+    const rows = [row, { ...charged, usd_units: 6_172_500 }]
+    const { flow, summary, filterOptions } = buildDashboardFlowData(
+      rows,
+      'usd',
+      { role: 'admin' }
+    )
+    const byQuota = buildDashboardFlowData(rows, 'quota', { role: 'admin' })
+    const linesOf = (graph: DashboardFlowGraph, id: string) => {
+      const spec = buildFlowSankeySpec(graph, 'Flow')
+      const { nodes } = spec.data[0].values[0]
+      const node = nodes.find((item: { key: string }) => item.key === id)
+      const lines: Array<{
+        key: string
+        value: (datum: unknown) => string
+        visible?: (datum: unknown) => boolean
+      }> = spec.tooltip.mark.content
+      return lines
+        .filter((line) => line.visible?.(node) ?? true)
+        .map((line) => `${line.key} ${line.value(node)}`)
+    }
+
+    expect(summary).toEqual({
+      quota: 100,
+      usd: 6_172_500,
+      tokens: 80,
+      requests: 4,
+    })
+    // Each customer appears under the currency they pay in, the channel they
+    // share under both.
+    expect(byQuota.flow.nodes.map((node) => node.id)).not.toContain('user:2')
+    expect(linesOf(byQuota.flow, 'user:1')).toEqual([
+      'Quota 100',
+      'Tokens 40',
+      'Requests 2',
+    ])
+    expect(flow.nodes.map((node) => node.id)).not.toContain('user:1')
+    expect(linesOf(flow, 'user:2')).toEqual([
+      'Quota 0',
+      'USD Usage $12.35',
+      'Tokens 40',
+      'Requests 2',
+    ])
+    for (const graph of [flow, byQuota.flow]) {
+      const ids = new Set(graph.nodes.map((node) => node.id))
+      expect(
+        graph.links.every(
+          (link) => ids.has(link.source) && ids.has(link.target)
+        )
+      ).toBe(true)
+      expect(linesOf(graph, 'channel:101')).toEqual([
+        'Quota 100',
+        'USD Usage $12.35',
+        'Tokens 80',
+        'Requests 4',
+      ])
+    }
+    expect(filterOptions.users.map((user) => user.valueLabel)).toEqual([
+      '$12.35',
+      '$0',
+    ])
   })
 })

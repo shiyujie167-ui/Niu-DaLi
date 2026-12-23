@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
@@ -20,6 +21,7 @@ type FlowQuotaData struct {
 	TokenUsed   int    `json:"token_used" gorm:"column:token_used"`
 	Count       int    `json:"count" gorm:"column:count"`
 	Quota       int    `json:"quota" gorm:"column:quota"`
+	USDUnits    int64  `json:"usd_units,omitempty" gorm:"column:usd_units"`
 }
 
 func GetFlowQuotaData(startTime int64, endTime int64, username string, userID int, role int) ([]*FlowQuotaData, error) {
@@ -35,38 +37,88 @@ func GetFlowQuotaData(startTime int64, endTime int64, username string, userID in
 	}
 }
 
-func flowQuotaBaseQuery(startTime int64, endTime int64) *gorm.DB {
-	query := DB.Table("quota_data").
-		Where("use_group <> ''").
-		Where("created_at >= ? and created_at <= ?", startTime, endTime)
-	return query
+// sumFlowQuotaData adds up the flow data that meets the conditions, with one row
+// for each combination of the columns.
+func sumFlowQuotaData(columns string, startTime int64, endTime int64, conditions map[string]any) ([]*FlowQuotaData, error) {
+	rows, charges := make([]*FlowQuotaData, 0), make([]*FlowQuotaData, 0)
+	matching := func(query *gorm.DB) *gorm.DB {
+		return query.Where("use_group <> ''").
+			Where("created_at >= ? and created_at <= ?", startTime, endTime).
+			Where(conditions)
+	}
+	err := matching(DB.Table("quota_data")).
+		Select(columns + ", sum(count) as count, sum(quota) as quota, sum(token_used) as token_used").
+		Group(columns).
+		Order("quota DESC").
+		Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	// The logs behind USD usage do not name the node.
+	columns = strings.Replace(columns, "node_name, ", "", 1)
+	err = matching(DB.Model(&USDUsage{})).
+		Select(columns + ", sum(usd_units) as usd_units").
+		Group(columns).
+		Order("usd_units DESC").
+		Find(&charges).Error
+	if err != nil {
+		return nil, err
+	}
+	return addFlowUSD(rows, charges), nil
+}
+
+// addFlowUSD adds the charges to the rows they belong to. Where several nodes
+// served the same usage, they share the charge by their number of requests.
+func addFlowUSD(rows []*FlowQuotaData, charges []*FlowQuotaData) []*FlowQuotaData {
+	type rowKey struct {
+		userID, tokenID, channelID    int
+		username, useGroup, modelName string
+	}
+	keyOf := func(row *FlowQuotaData) rowKey {
+		return rowKey{row.UserID, row.TokenID, row.ChannelID, row.Username, row.UseGroup, row.ModelName}
+	}
+	byKey := make(map[rowKey][]*FlowQuotaData, len(rows))
+	for _, row := range rows {
+		byKey[keyOf(row)] = append(byKey[keyOf(row)], row)
+	}
+	for _, charge := range charges {
+		nodes := byKey[keyOf(charge)]
+		if len(nodes) == 0 {
+			rows = append(rows, charge)
+			continue
+		}
+		requests := 0
+		for _, node := range nodes {
+			requests += node.Count
+		}
+		// Whatever rounding leaves over goes to the first node.
+		rest := charge.USDUnits
+		for _, node := range nodes[1:] {
+			node.USDUnits = int64(float64(charge.USDUnits) * float64(node.Count) / float64(max(requests, 1)))
+			rest -= node.USDUnits
+		}
+		nodes[0].USDUnits = rest
+	}
+	return rows
 }
 
 func getSelfFlowQuotaData(startTime int64, endTime int64, userID int) ([]*FlowQuotaData, error) {
-	rows := make([]*FlowQuotaData, 0)
-	err := flowQuotaBaseQuery(startTime, endTime).
-		Select("token_id, use_group, model_name, sum(count) as count, sum(quota) as quota, sum(token_used) as token_used").
-		Where("user_id = ?", userID).
-		Group("token_id, use_group, model_name").
-		Order("quota DESC").
-		Find(&rows).Error
+	rows, err := sumFlowQuotaData("token_id, use_group, model_name", startTime, endTime, map[string]any{"user_id": userID})
 	if err != nil {
 		return nil, err
 	}
 	return rows, fillFlowTokenNames(rows)
 }
 
-func getAdminFlowQuotaData(startTime int64, endTime int64, username string) ([]*FlowQuotaData, error) {
-	rows := make([]*FlowQuotaData, 0)
-	query := flowQuotaBaseQuery(startTime, endTime).
-		Select("user_id, username, use_group, model_name, channel_id, sum(count) as count, sum(quota) as quota, sum(token_used) as token_used")
-	if username != "" {
-		query = query.Where("username = ?", username)
+func flowUserConditions(username string) map[string]any {
+	if username == "" {
+		return nil
 	}
-	err := query.
-		Group("user_id, username, use_group, model_name, channel_id").
-		Order("quota DESC").
-		Find(&rows).Error
+	return map[string]any{"username": username}
+}
+
+func getAdminFlowQuotaData(startTime int64, endTime int64, username string) ([]*FlowQuotaData, error) {
+	rows, err := sumFlowQuotaData("user_id, username, use_group, model_name, channel_id", startTime, endTime, flowUserConditions(username))
 	if err != nil {
 		return nil, err
 	}
@@ -76,33 +128,11 @@ func getAdminFlowQuotaData(startTime int64, endTime int64, username string) ([]*
 // getViewerFlowQuotaData is the site-wide flow for read-only viewers. It never
 // selects channel_id, so upstream channels are absent from the projection.
 func getViewerFlowQuotaData(startTime int64, endTime int64, username string) ([]*FlowQuotaData, error) {
-	rows := make([]*FlowQuotaData, 0)
-	query := flowQuotaBaseQuery(startTime, endTime).
-		Select("user_id, username, use_group, model_name, sum(count) as count, sum(quota) as quota, sum(token_used) as token_used")
-	if username != "" {
-		query = query.Where("username = ?", username)
-	}
-	err := query.
-		Group("user_id, username, use_group, model_name").
-		Order("quota DESC").
-		Find(&rows).Error
-	if err != nil {
-		return nil, err
-	}
-	return rows, nil
+	return sumFlowQuotaData("user_id, username, use_group, model_name", startTime, endTime, flowUserConditions(username))
 }
 
 func getRootFlowQuotaData(startTime int64, endTime int64, username string) ([]*FlowQuotaData, error) {
-	rows := make([]*FlowQuotaData, 0)
-	query := flowQuotaBaseQuery(startTime, endTime).
-		Select("user_id, username, node_name, token_id, use_group, model_name, channel_id, sum(count) as count, sum(quota) as quota, sum(token_used) as token_used")
-	if username != "" {
-		query = query.Where("username = ?", username)
-	}
-	err := query.
-		Group("user_id, username, node_name, token_id, use_group, model_name, channel_id").
-		Order("quota DESC").
-		Find(&rows).Error
+	rows, err := sumFlowQuotaData("user_id, username, node_name, token_id, use_group, model_name, channel_id", startTime, endTime, flowUserConditions(username))
 	if err != nil {
 		return nil, err
 	}
