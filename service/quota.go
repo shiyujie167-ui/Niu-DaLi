@@ -94,6 +94,18 @@ func addChannelUsedQuota(relayInfo *relaycommon.RelayInfo, quota int) {
 	}
 }
 
+// addRequestUsage counts a finished request and adds its charge to the user's
+// and the channel's totals. Those totals are in the site currency, so a USD
+// charge stays out: it is totalled from the consume log instead.
+func addRequestUsage(relayInfo *relaycommon.RelayInfo, quota int) {
+	if relayInfo.USD != nil {
+		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, 0)
+		return
+	}
+	model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, quota)
+	addChannelUsedQuota(relayInfo, quota)
+}
+
 // PreWssConsumeQuota charges the usage of one Realtime response and returns
 // the quota it charged.
 func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage) (int, error) {
@@ -244,9 +256,8 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		logContent = append(logContent, common.NewMessage("Possibly an upstream timeout"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d",
 			relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, modelName, relayInfo.FinalPreConsumedQuota))
-	} else if relayInfo.USD == nil {
-		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, quota)
-		addChannelUsedQuota(relayInfo, quota)
+	} else {
+		addRequestUsage(relayInfo, quota)
 	}
 
 	if err := SettleBilling(ctx, relayInfo, quota); err != nil {
@@ -383,11 +394,11 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		logContent = append(logContent, common.NewMessage("Possibly an upstream timeout"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d",
 			relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, billingModelName, relayInfo.FinalPreConsumedQuota))
-	} else if relayInfo.USD == nil {
-		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, quota)
-		addChannelUsedQuota(relayInfo, quota)
 	} else {
-		setUSDListPrice(relayInfo, tieredResult, nil)
+		addRequestUsage(relayInfo, quota)
+		if relayInfo.USD != nil {
+			setUSDListPrice(relayInfo, tieredResult, nil)
+		}
 	}
 	if err := SettleBilling(ctx, relayInfo, quota); err != nil {
 		logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
