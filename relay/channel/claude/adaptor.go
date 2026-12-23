@@ -347,6 +347,7 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 			return nil, err
 		}
 	}
+	logHiddenRejection(c, requestBody, resp)
 	// Never reconstruct a different response format (and its usage) on a
 	// fixed route. Do not consume a JSON error as if it were an SSE stream.
 	if common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) && resp.StatusCode == http.StatusOK {
