@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // The Claude API's messages for thinking types a model does not have.
@@ -23,6 +24,9 @@ const (
 	taskBudgetBeta    = "task-budgets-2026-03-13"
 	minTaskBudget     = 20000
 )
+
+// messageEfforts are the levels a message's output_config.effort takes.
+var messageEfforts = []string{"low", "medium", "high", "xhigh", "max"}
 
 // officialParamRejection returns the message with which the Claude API
 // answers a 400 when the request sets thinking or sampling the model does not
@@ -59,7 +63,7 @@ func officialParamRejection(model string, request *dto.ClaudeRequest, betas []st
 				return fmt.Sprintf("messages.%d.output_config: Extra inputs are not permitted", i)
 			}
 			effort := gjson.GetBytes(message.OutputConfig, "effort")
-			if effort.Exists() && (effort.Type != gjson.String || !slices.Contains([]string{"low", "medium", "high", "xhigh", "max"}, effort.Str)) {
+			if effort.Exists() && (effort.Type != gjson.String || !slices.Contains(messageEfforts, effort.Str)) {
 				return fmt.Sprintf("messages.%d.output_config.effort: Input should be 'low', 'medium', 'high', 'xhigh' or 'max'", i)
 			}
 		}
@@ -97,4 +101,42 @@ func officialParamRejection(model string, request *dto.ClaudeRequest, betas []st
 		return "`top_k` is deprecated for this model."
 	}
 	return ""
+}
+
+// promoteUnannouncedEffort is promoteMessageEffort for a request that has not
+// been sent yet, and reports whether it changed the request. It leaves one with
+// any per-message setting other than a valid effort as it is, for the caller to
+// reject.
+func promoteUnannouncedEffort(request *dto.ClaudeRequest) bool {
+	messages := make([]dto.ClaudeMessage, 0, len(request.Messages))
+	last := ""
+	for _, message := range request.Messages {
+		if len(message.OutputConfig) == 0 {
+			messages = append(messages, message)
+			continue
+		}
+		config := gjson.ParseBytes(message.OutputConfig)
+		effort := config.Get("effort")
+		if len(config.Map()) != 1 || effort.Type != gjson.String || !slices.Contains(messageEfforts, effort.Str) {
+			return false
+		}
+		last = effort.Str
+		// A system message without content is there only for its effort.
+		blocks, isBlocks := message.Content.([]any)
+		if message.Role == "system" && (message.Content == nil || message.Content == "" || (isBlocks && len(blocks) == 0)) {
+			continue
+		}
+		message.OutputConfig = nil
+		messages = append(messages, message)
+	}
+	if last == "" {
+		return false
+	}
+	outputConfig, err := sjson.SetBytes(request.OutputConfig, "effort", last)
+	if err != nil {
+		return false
+	}
+	request.Messages = messages
+	request.OutputConfig = outputConfig
+	return true
 }

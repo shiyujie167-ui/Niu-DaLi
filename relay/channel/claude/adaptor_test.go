@@ -295,6 +295,119 @@ func TestConvertClaudeRequestPreservesMessageOutputConfig(t *testing.T) {
 	assert.NotContains(t, upstream.Messages[2], "output_config")
 }
 
+// TestConvertClaudeRequestPromotesUnannouncedMessageEffort covers a channel with
+// both claude_official_params and claude_request_repair: per-message effort sent
+// without its beta header becomes the request's effort instead of the 400 the
+// gateway would answer. Everything else is still rejected.
+func TestConvertClaudeRequestPromotesUnannouncedMessageEffort(t *testing.T) {
+	const (
+		user        = `{"role":"user","content":"hi"}`
+		effortOnly  = `{"role":"system","content":[],"output_config":{"effort":"high"}}`
+		notAllowed  = "messages.1.output_config: Extra inputs are not permitted"
+		messageBeta = "mid-conversation-output-config-2026-07-01"
+	)
+	both := dto.ChannelOtherSettings{ClaudeOfficialParams: true, ClaudeRequestRepair: true}
+	cases := []struct {
+		name      string
+		settings  dto.ChannelOtherSettings
+		channelID int
+		betas     string
+		messages  string
+		extra     string
+		want      string // the messages and output_config sent, "" when rejected
+		rejection string
+	}{
+		{
+			name: "the last effort wins and other output settings stay", settings: both, betas: "context-1m-2025-08-07",
+			messages: user + `,` + effortOnly + `,{"role":"assistant","content":"ok"},` + user + `,{"role":"system","content":"be brief","output_config":{"effort":"low"}}`,
+			extra:    `,"output_config":{"effort":"max","format":{"type":"json_schema"}}`,
+			want: `{"messages":[` + user + `,{"role":"assistant","content":"ok"},` + user + `,{"role":"system","content":"be brief"}],` +
+				`"output_config":{"effort":"low","format":{"type":"json_schema"}}}`,
+		},
+		{
+			name: "a request without output settings gets them", settings: both,
+			messages: user + `,` + effortOnly,
+			want:     `{"messages":[` + user + `],"output_config":{"effort":"high"}}`,
+		},
+		{
+			name: "announced effort goes on as sent", settings: both, betas: "context-1m-2025-08-07, " + messageBeta,
+			messages: user + `,` + effortOnly,
+			want:     `{"messages":[` + user + `,` + effortOnly + `]}`,
+		},
+		{
+			name: "without official params the upstream decides", settings: dto.ChannelOtherSettings{ClaudeRequestRepair: true},
+			messages: user + `,` + effortOnly,
+			want:     `{"messages":[` + user + `,` + effortOnly + `]}`,
+		},
+		{
+			name: "without request repair", settings: dto.ChannelOtherSettings{ClaudeOfficialParams: true},
+			messages: user + `,` + effortOnly, rejection: notAllowed,
+		},
+		{
+			name: "on the channel that keeps signed history as sent", settings: both, channelID: aggregatedClaudeChannelID,
+			messages: user + `,` + effortOnly, rejection: notAllowed,
+		},
+		{
+			name: "an unknown effort", settings: both,
+			messages: user + `,{"role":"system","content":[],"output_config":{"effort":"not_a_level"}}`, rejection: notAllowed,
+		},
+		{
+			name: "a setting other than effort", settings: both,
+			messages: user + `,{"role":"system","content":[],"output_config":{"effort":"low","format":{"type":"json_schema"}}}`, rejection: notAllowed,
+		},
+		{
+			name: "another parameter the official API rejects", settings: both,
+			messages: user + `,` + effortOnly, extra: `,"temperature":0.5`, rejection: "`temperature` is deprecated for this model.",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"model":"claude-opus-5-5","max_tokens":64,"messages":[` + tc.messages + `]` + tc.extra + `}`
+			var req, original dto.ClaudeRequest
+			require.NoError(t, common.UnmarshalJsonStr(body, &req))
+			require.NoError(t, common.UnmarshalJsonStr(body, &original))
+			info := &relaycommon.RelayInfo{
+				OriginModelName: req.Model,
+				Request:         &original,
+				ChannelMeta: &relaycommon.ChannelMeta{
+					ChannelId:            tc.channelID,
+					UpstreamModelName:    req.Model,
+					ChannelOtherSettings: tc.settings,
+				},
+			}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			if tc.betas != "" {
+				c.Request.Header.Set("anthropic-beta", tc.betas)
+			}
+
+			out, err := (&Adaptor{}).ConvertClaudeRequest(c, info, &req)
+			// A retry on another channel starts from the client's request.
+			kept, marshalErr := common.Marshal(&original)
+			require.NoError(t, marshalErr)
+			assert.JSONEq(t, body, string(kept))
+			if tc.rejection != "" {
+				var apiErr *types.NewAPIError
+				require.ErrorAs(t, err, &apiErr)
+				assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+				assert.Equal(t, tc.rejection, apiErr.ToClaudeError().Message)
+				return
+			}
+			require.NoError(t, err)
+			sent, err := common.Marshal(out)
+			require.NoError(t, err)
+			for _, field := range []string{"messages", "output_config"} {
+				want := gjson.Get(tc.want, field)
+				got := gjson.GetBytes(sent, field)
+				require.Equal(t, want.Exists(), got.Exists(), field)
+				if want.Exists() {
+					assert.JSONEq(t, want.Raw, got.Raw, field)
+				}
+			}
+		})
+	}
+}
+
 func TestConvertClaudeRequestZeroMaxTokensStillRaisesThinkingBudget(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
