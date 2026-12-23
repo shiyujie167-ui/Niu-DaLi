@@ -77,12 +77,12 @@ func (r *run) checkStream(ctx context.Context, check *Check) {
 	x := r.ask(ctx, check, request{label: "longer streamed request", body: map[string]any{
 		"max_tokens": answerTokens, "stream": true, "messages": []any{userMessage("Write the numbers from one to eighty in English words, separated by commas.")},
 	}})
-	if x.Status == http.StatusOK && x.Events == nil {
-		check.conclude(StatusFail, "The upstream ignored the streaming request")
-		return
-	}
 	if !x.answered {
 		check.inconclusive(x)
+		return
+	}
+	if x.Events == nil {
+		check.conclude(StatusFail, "The upstream ignored the streaming request")
 		return
 	}
 	var missing []string
@@ -127,10 +127,17 @@ func (r *run) checkParams(ctx context.Context, check *Check) {
 	// Relays that rebuild the reply often lose the matched sequence and nothing else.
 	check.expect("stop_sequence", stop.reply.StopSequence == "delta", r.tolerance(), "delta", stop.reply.StopSequence)
 	check.expect("Text ends before the stop sequence", !strings.Contains(stop.reply.text(), "delta"), StatusFail, "alpha bravo charlie", stop.reply.text())
-	check.expect("Invalid role is refused", invalid.Status == http.StatusBadRequest, StatusFail, "HTTP 400", invalid.outcome())
-	check.expect("Error format", invalid.errorType() == "invalid_request_error", StatusWarn, "invalid_request_error", invalid.errorType())
+	// Without an answer nothing is known of the refusal, without its body only the status.
+	refused, format := StatusFail, StatusWarn
+	if invalid.Status == 0 || invalid.Status == http.StatusTooManyRequests || invalid.Status >= 500 {
+		refused, format = StatusUnknown, StatusUnknown
+	} else if invalid.Response == nil {
+		format = StatusUnknown
+	}
+	check.expect("Invalid role is refused", invalid.Status == http.StatusBadRequest, refused, "HTTP 400", invalid.outcome())
+	check.expect("Error format", invalid.errorType() == "invalid_request_error", format, "invalid_request_error", invalid.errorType())
 	check.judge()
-	if check.Status == StatusPass {
+	if check.Status == StatusPass && format != StatusUnknown {
 		check.conclude(StatusPass, "Parameters and errors behave like the Anthropic API")
 	}
 }
@@ -241,6 +248,8 @@ func (r *run) checkErrors(ctx context.Context, check *Check) {
 			status = r.tolerance()
 		case x.Status == http.StatusBadRequest && x.errorType() == "invalid_request_error":
 			status = StatusPass
+		case x.Status == http.StatusBadRequest && x.Response == nil:
+			// Refused, but the body that tells the type was not read.
 		case x.Status >= 400 && x.Status < 500 && x.Status != http.StatusTooManyRequests:
 			status = StatusWarn
 		}
