@@ -8608,6 +8608,9 @@
     "{{count}} samples": "{{count}} 個取樣",
     "{{online}} of {{total}} online": "{{total}} 個中 {{online}} 個在線",
     "{{hours}}h covered": "統計 {{hours}} 小時",
-    "{{covered}}h of {{hours}}h covered": "{{hours}} 小時中可用 {{covered}} 小時"
+    "{{covered}}h of {{hours}}h covered": "{{hours}} 小時中可用 {{covered}} 小時",
+    "Top-up records": "儲值記錄",
+    "Balance after top-up": "儲值後餘額",
+    "Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs.": "「已用」只統計美元扣費。先前以原貨幣消費的部分請在使用日誌中查看。"
   }
 }

@@ -42,6 +42,10 @@ type tokenRequest struct {
 type tokenResponse struct {
 	*model.Token
 	AutoGroups []string `json:"auto_groups"`
+	// UsedUSDUnits is set for a customer who pays in USD, whose remain_quota is
+	// in USD units too. used_quota also holds what they spent before that in the
+	// site currency, so it is not an amount in either.
+	UsedUSDUnits *int64 `json:"used_usd_units,omitempty"`
 }
 
 func maxTokenQuota() int {
@@ -71,12 +75,31 @@ func buildMaskedTokenResponse(token *model.Token) *tokenResponse {
 	return &tokenResponse{Token: &maskedToken, AutoGroups: autoGroups}
 }
 
-func buildMaskedTokenResponses(tokens []*model.Token) []*tokenResponse {
+func buildMaskedTokenResponses(userID int, tokens []*model.Token) ([]*tokenResponse, error) {
+	account, err := service.USDAccountForUser(userID)
+	if err != nil {
+		return nil, err
+	}
+	var spent map[int]int64
+	if account != nil {
+		ids := make([]int, 0, len(tokens))
+		for _, token := range tokens {
+			ids = append(ids, token.Id)
+		}
+		if spent, err = model.USDUsageByToken(userID, ids); err != nil {
+			return nil, err
+		}
+	}
 	maskedTokens := make([]*tokenResponse, 0, len(tokens))
 	for _, token := range tokens {
-		maskedTokens = append(maskedTokens, buildMaskedTokenResponse(token))
+		maskedToken := buildMaskedTokenResponse(token)
+		if account != nil {
+			units := spent[token.Id]
+			maskedToken.UsedUSDUnits = &units
+		}
+		maskedTokens = append(maskedTokens, maskedToken)
 	}
-	return maskedTokens
+	return maskedTokens, nil
 }
 
 func getTokenRequestUserGroup(c *gin.Context) (string, error) {
@@ -138,8 +161,13 @@ func GetAllTokens(c *gin.Context) {
 		return
 	}
 	total, _ := model.CountUserTokens(userId)
+	items, err := buildMaskedTokenResponses(userId, tokens)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(buildMaskedTokenResponses(tokens))
+	pageInfo.SetItems(items)
 	common.ApiSuccess(c, pageInfo)
 }
 
@@ -155,8 +183,13 @@ func SearchTokens(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	items, err := buildMaskedTokenResponses(userId, tokens)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(buildMaskedTokenResponses(tokens))
+	pageInfo.SetItems(items)
 	common.ApiSuccess(c, pageInfo)
 }
 
@@ -172,7 +205,12 @@ func GetToken(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	common.ApiSuccess(c, buildMaskedTokenResponse(token))
+	items, err := buildMaskedTokenResponses(userId, []*model.Token{token})
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, items[0])
 }
 
 func GetTokenAutoGroups(c *gin.Context) {

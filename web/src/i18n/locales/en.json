@@ -8608,6 +8608,9 @@
     "{{count}} samples": "{{count}} samples",
     "{{online}} of {{total}} online": "{{online}} of {{total}} online",
     "{{hours}}h covered": "{{hours}}h covered",
-    "{{covered}}h of {{hours}}h covered": "{{covered}}h of {{hours}}h covered"
+    "{{covered}}h of {{hours}}h covered": "{{covered}}h of {{hours}}h covered",
+    "Top-up records": "Top-up records",
+    "Balance after top-up": "Balance after top-up",
+    "Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs.": "Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs."
   }
 }

@@ -93,10 +93,11 @@ export type UsdUpdate =
 
 export async function loadAccount(
   target: number | 'self',
-  offset: number
+  offset: number,
+  kind?: 'credit'
 ): Promise<UsdAccount> {
   const response = await api.get(`/api/user/${target}/usd`, {
-    params: { offset, limit: 30 },
+    params: { offset, limit: 30, kind },
     disableDuplicate: true,
   })
   const result = requireServerSuccess(response.data)

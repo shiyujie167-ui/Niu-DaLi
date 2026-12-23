@@ -8608,6 +8608,9 @@
     "{{count}} samples": "{{count}} 个采样",
     "{{online}} of {{total}} online": "{{total}} 个中 {{online}} 个在线",
     "{{hours}}h covered": "统计 {{hours}} 小时",
-    "{{covered}}h of {{hours}}h covered": "{{hours}} 小时中可用 {{covered}} 小时"
+    "{{covered}}h of {{hours}}h covered": "{{hours}} 小时中可用 {{covered}} 小时",
+    "Top-up records": "充值记录",
+    "Balance after top-up": "充值后余额",
+    "Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs.": "“已用”只统计美元扣费。此前用原货币消费的部分请在使用日志中查看。"
   }
 }

@@ -114,11 +114,11 @@ func exerciseUSDWallet(t *testing.T, id, other int) {
 	require.NoError(t, SettleUSD(id, "task", 60, final, ""))
 	assert.ErrorIs(t, SettleUSD(id, "task", 65, final, ""), ErrUSDConflict)
 	assert.ErrorIs(t, RefundUSD(id, "task"), ErrUSDConflict)
-	entries, err := ListUSDEntries(id, 0, 20)
+	entries, err := ListUSDEntries(id, "", 0, 20)
 	require.NoError(t, err)
 	require.Len(t, entries, 5)
 	assert.Equal(t, final, entries[0].USDQuote)
-	page, err := ListUSDEntries(id, 2, 2)
+	page, err := ListUSDEntries(id, "", 2, 2)
 	require.NoError(t, err)
 	assert.Equal(t, entries[2:4], page)
 	for i, want := range []struct {

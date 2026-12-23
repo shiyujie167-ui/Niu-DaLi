@@ -396,12 +396,18 @@ func SetUSDRates(userID, expectedVersion int, rates map[string]int, priceVersion
 	return nil
 }
 
-func ListUSDEntries(userID, offset, limit int) ([]USDEntry, error) {
+// ListUSDEntries returns the newest entries first, of one kind unless kind is
+// empty.
+func ListUSDEntries(userID int, kind string, offset, limit int) ([]USDEntry, error) {
 	if userID <= 0 || offset < 0 || limit <= 0 {
 		return nil, ErrUSDInvalid
 	}
+	query := DB.Where("user_id = ?", userID)
+	if kind != "" {
+		query = query.Where("kind = ?", kind)
+	}
 	var entries []USDEntry
-	err := DB.Where("user_id = ?", userID).Order("id DESC").Offset(offset).Limit(limit).Find(&entries).Error
+	err := query.Order("id DESC").Offset(offset).Limit(limit).Find(&entries).Error
 	return entries, err
 }
 

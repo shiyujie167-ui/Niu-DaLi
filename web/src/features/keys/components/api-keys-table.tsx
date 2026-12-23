@@ -219,7 +219,6 @@ export function ApiKeysTable() {
   const { t } = useTranslation()
   const { refreshTrigger } = useApiKeys()
   const [now, setNow] = useState(() => Date.now())
-  const columns = useApiKeysColumns(now)
 
   useEffect(() => {
     const intervalId = window.setInterval(() => {
@@ -303,6 +302,10 @@ export function ApiKeysTable() {
   })
 
   const apiKeys = data?.items || []
+  const columns = useApiKeysColumns(
+    now,
+    apiKeys.some((apiKey) => apiKey.used_usd_units !== undefined)
+  )
 
   const { table } = useDataTable({
     data: apiKeys,

@@ -8608,6 +8608,9 @@
     "{{count}} samples": "{{count}} mẫu",
     "{{online}} of {{total}} online": "{{online}}/{{total}} trực tuyến",
     "{{hours}}h covered": "Đã tính {{hours}} giờ",
-    "{{covered}}h of {{hours}}h covered": "Đã tính {{covered}} / {{hours}} giờ"
+    "{{covered}}h of {{hours}}h covered": "Đã tính {{covered}} / {{hours}} giờ",
+    "Top-up records": "Lịch sử nạp tiền",
+    "Balance after top-up": "Số dư sau khi nạp",
+    "Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs.": "Số tiền đã dùng chỉ tính các khoản trừ bằng USD. Chi tiêu trước đó bằng đơn vị tiền gốc có trong nhật ký sử dụng."
   }
 }
