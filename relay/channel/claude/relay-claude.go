@@ -151,14 +151,14 @@ func normalizeClaudeMessageID(info *relaycommon.RelayInfo, data, path string) st
 
 // Inspect the refusal signal before any optional stop_details completion.
 // Details-only refusals are audit evidence, not a change to performance accounting.
-func maybeMarkClaudeRefusal(c *gin.Context, info *relaycommon.RelayInfo, stopReason, detailsType, source string) {
+func maybeMarkClaudeRefusal(c *gin.Context, info *relaycommon.RelayInfo, stopReason string, details gjson.Result, source string) {
 	if c == nil {
 		return
 	}
 	reason := "claude_stop_reason=refusal"
 	if strings.EqualFold(stopReason, "refusal") {
 		info.PerformanceBusinessRejection = true
-	} else if source != "" && detailsType == "refusal" {
+	} else if source != "" && details.Get("type").String() == "refusal" {
 		reason = "claude_stop_details.type=refusal"
 	} else {
 		return
@@ -167,21 +167,50 @@ func maybeMarkClaudeRefusal(c *gin.Context, info *relaycommon.RelayInfo, stopRea
 		reason += "; source=" + source
 	}
 	common.SetContextKey(c, constant.ContextKeyAdminRejectReason, reason)
+	info.ClaudeReply.Refused = true
+	// A category decides whether a refusal before any output is billable, and an
+	// explicit null is an answer too. A later event without one changes nothing.
+	if category := details.Get("category"); category.Exists() {
+		name := cmp.Or(category.String(), "null")
+		if len(name) > 64 {
+			name = "invalid"
+		}
+		info.ClaudeReply.RefusalCategory = name
+	}
+}
+
+// observeClaudeReplyBlock notes whether the model produced output, which decides
+// if a refusal is billable, and how many hosted steps the reply went through.
+func observeClaudeReplyBlock(info *relaycommon.RelayInfo, block *dto.ClaudeMediaMessage) {
+	switch block.Type {
+	case "text":
+		if block.GetText() == "" {
+			return
+		}
+	case "fallback":
+		// Marks the switch to another model; the model wrote nothing.
+		return
+	case "server_tool_use", "mcp_tool_use", "compaction":
+		info.ClaudeReply.HostedSteps++
+	}
+	info.ClaudeReply.HasOutput = true
 }
 
 func observeClaudeStreamStop(c *gin.Context, info *relaycommon.RelayInfo, response *dto.ClaudeResponse, data, source string) {
 	if response.StopReason != "" {
-		maybeMarkClaudeRefusal(c, info, response.StopReason, "", source)
+		maybeMarkClaudeRefusal(c, info, response.StopReason, gjson.Get(data, "stop_details"), source)
 	}
-	var reason, detailsType string
-	if response.Delta != nil && response.Delta.StopReason != nil {
-		reason = *response.Delta.StopReason
+	if response.ContentBlock != nil {
+		observeClaudeReplyBlock(info, response.ContentBlock)
 	}
-	if source != "" && response.Type == "message_delta" {
-		detailsType = gjson.Get(data, "delta.stop_details.type").String()
+	if response.Delta == nil {
+		return
 	}
-	if reason != "" || detailsType != "" {
-		maybeMarkClaudeRefusal(c, info, reason, detailsType, source)
+	if response.Delta.GetText() != "" || lo.FromPtr(response.Delta.Thinking) != "" || lo.FromPtr(response.Delta.PartialJson) != "" {
+		info.ClaudeReply.HasOutput = true
+	}
+	if response.Type == "message_delta" || response.Delta.StopReason != nil {
+		maybeMarkClaudeRefusal(c, info, lo.FromPtr(response.Delta.StopReason), gjson.Get(data, "delta.stop_details"), source)
 	}
 }
 
@@ -480,8 +509,9 @@ func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, clau
 	// Claude input_tokens excludes cache reads and writes, so a fully cached
 	// prompt reports zero input; the prompt is uncounted only when the total
 	// with cache is zero as well. Zero output is uncounted only when content
-	// was streamed, so a refusal before any output keeps its zeros.
-	missingInputUsage := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage).PromptTokens == 0
+	// was streamed. A refusal before any output keeps its zeros, because
+	// upstreams, and the gateway's own block, report an uncharged one that way.
+	missingInputUsage := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage).PromptTokens == 0 && !info.ClaudeReply.RefusedBeforeOutput()
 	missingOutputUsage := claudeInfo.Usage.CompletionTokens == 0 && claudeInfo.ResponseText.Len() > 0
 	if missingInputUsage || missingOutputUsage || !claudeInfo.Done {
 		if common.DebugEnabled {
@@ -797,11 +827,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 		info.ObserveResponseModel(claudeResponse.Model)
 	}
-	var detailsType string
-	if source != "" {
-		detailsType = gjson.GetBytes(data, "stop_details.type").String()
-	}
-	maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason, detailsType, source)
+	maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason, gjson.GetBytes(data, "stop_details"), source)
 	data = normalizeNativeClaudeResponse(info, &claudeResponse, data)
 	if claudeInfo.Usage == nil {
 		claudeInfo.Usage = &dto.Usage{}
@@ -890,6 +916,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	for i := range claudeResponse.Content {
 		block := &claudeResponse.Content[i]
 		countClaudeContentBlockTools(info, block)
+		observeClaudeReplyBlock(info, block)
 		if block.Type == "thinking" && source != gatewaySafetySource && trackThinking(c, info) {
 			if binding == nil {
 				binding = issuedPrefix(info, httpResp != nil && bindingHeader(httpResp.Request))

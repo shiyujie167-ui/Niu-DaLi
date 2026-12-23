@@ -389,6 +389,7 @@
   "channels update done": "所有渠道的余额更新完成",
   "charging the difference after pre-consume: %s (actual %s, pre-consumed %s)": "预扣费后补扣费：%s（实际消耗：%s，预扣费：%s）",
   "claude response usage is not complete, maybe upstream error": "Claude 响应里的用量信息不完整，可能是上游出错",
+  "claude_usage_anomaly: reported input exceeds the context window: action=%s input=%d charged=%d window=%d calls=%d estimated=%d refused=%t quota=%d reported_quota=%d user=%d channel=%d model=%s": "claude_usage_anomaly: 上报输入超过模型上下文上限: action=%s input=%d charged=%d window=%d calls=%d estimated=%d refused=%t quota=%d reported_quota=%d user=%d channel=%d model=%s",
   "closed %d active websocket connection(s), channels=%v, kinds=%v, reason=%s": "已关闭 %d 个使用中的 WebSocket 连接: channels=%v, kinds=%v, reason=%s",
   "closed USD hold after a failed write (userId=%d, requestId=%s)": "写库失败后已补上美元预扣的结算或退款 (userId=%d, requestId=%s)",
   "closed expired USD hold (userId=%d, requestId=%s, held=%d, charged=%d)": "已了结过期的美元预扣 (userId=%d, requestId=%s, 预扣=%d, 实扣=%d)",

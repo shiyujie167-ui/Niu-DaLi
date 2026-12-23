@@ -1,8 +1,10 @@
 package claude
 
 import (
+	"cmp"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +14,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -19,10 +23,13 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/tokenkit"
+	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
+	"gorm.io/gorm"
 )
 
 func commonPointer[T any](value T) *T {
@@ -1277,6 +1284,249 @@ func TestClaudeRefusalStopDetails(t *testing.T) {
 	})
 }
 
+// Settlement follows Anthropic's refusal billing and never charges input that no
+// model call could have read. The client still gets the upstream's reply as sent.
+func TestClaudeChargeFollowsRefusalAndContextWindow(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldDB, oldLogDB, oldRedis, oldLogConsume := model.DB, model.LOG_DB, common.RedisEnabled, common.LogConsumeEnabled
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	model.DB, model.LOG_DB, common.RedisEnabled, common.LogConsumeEnabled = db, db, false, true
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB, common.RedisEnabled, common.LogConsumeEnabled = oldDB, oldLogDB, oldRedis, oldLogConsume
+		_ = sqlDB.Close()
+	})
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.Log{}, &model.UserSubscription{}, &model.USDAccount{}, &model.USDDraft{}, &model.USDEntry{}))
+	const funds = 1_000_000_000
+	const walletUser, usdUser = 1, 2
+	for _, id := range []int{walletUser, usdUser} {
+		require.NoError(t, db.Create(&model.User{Id: id, Username: fmt.Sprint("charge", id), AffCode: fmt.Sprint(id), Quota: funds, Status: common.UserStatusEnabled}).Error)
+		require.NoError(t, db.Create(&model.Token{Id: id, UserId: id, Key: fmt.Sprint("charge", id), RemainQuota: funds, Status: common.TokenStatusEnabled, ExpiredTime: -1}).Error)
+	}
+	rates := map[string]int{"default": 10_000}
+	require.NoError(t, model.PrepareUSDAccount(usdUser, 0, rates, "p1"))
+	require.NoError(t, model.CreditUSD(usdUser, funds, "fund"))
+	require.NoError(t, model.ActivateUSDAccount(usdUser, 1, "p1"))
+	require.NoError(t, db.Create(&model.Channel{Id: 1, Name: "charge", Key: "k", Status: common.ChannelStatusEnabled}).Error)
+
+	const estimate = 600_000
+	const text = `{"type":"text","text":"partial"}`
+	const search = `{"type":"server_tool_use","id":"s","name":"web_search","input":{}}`
+	const notCharged = "Refused before any output, not charged"
+	refused := func(category string) string {
+		return `"refusal","stop_details":{"type":"refusal","category":` + category + `,"explanation":null}`
+	}
+	billed := func(category string, beforeOutput bool) map[string]any {
+		return map[string]any{"category": category, "before_output": beforeOutput, "billable": true, "estimated_input_tokens": float64(estimate)}
+	}
+	free := func(category, reason string, reportedQuota float64) map[string]any {
+		return map[string]any{"category": category, "before_output": true, "billable": false, "estimated_input_tokens": float64(estimate), "free_reason": reason, "reported_quota": reportedQuota}
+	}
+	anomaly := func(action string, input, charged, window, calls, reportedQuota float64) map[string]any {
+		return map[string]any{"kind": "input_over_context_window", "action": action, "needs_review": true, "input_tokens": input, "charged_input_tokens": charged,
+			"context_window": window, "model_calls": calls, "estimated_input_tokens": float64(estimate), "reported_quota": reportedQuota}
+	}
+	// Every reply also reports 4 output tokens. Prices per token are 1 for input,
+	// 0.1 for a cache read, 1.25 for a 5-minute and 2 for a 1-hour cache write,
+	// and 5 for output.
+	for _, tc := range []struct {
+		name, model, stop        string
+		blocks                   []string
+		input, read, write       int
+		write1h                  int // of write
+		noEstimate               bool
+		expr                     string // instead of the prices above
+		wantQuota                float64
+		wantPrompt               int
+		wantContent              string
+		wantRefusal, wantAnomaly map[string]any
+	}{
+		{name: "refusal in a free category", stop: refused(`"cyber"`), input: 20, read: 900_000, wantPrompt: 20, wantContent: notCharged, wantRefusal: free("cyber", "category_not_billed", 90_040)},
+		{name: "refusal with a null category", stop: refused(`null`), input: 20, wantPrompt: 20, wantContent: notCharged, wantRefusal: free("null", "category_not_billed", 40)},
+		{name: "refusal without details", stop: `"refusal"`, input: 20, wantPrompt: 20, wantContent: notCharged, wantRefusal: free("missing", "category_not_billed", 40)},
+		{name: "refusal in an unknown category", stop: refused(`"later_kind"`), input: 20, wantPrompt: 20, wantContent: notCharged, wantRefusal: free("later_kind", "category_not_billed", 40)},
+		{name: "refusal in a billed category", stop: refused(`"bio"`), input: 20, read: 1_000, wantPrompt: 20, wantQuota: 140, wantRefusal: billed("bio", true)},
+		{name: "refusal after output in a free category", stop: refused(`"cyber"`), blocks: []string{text}, input: 20, wantPrompt: 20, wantQuota: 40, wantRefusal: billed("cyber", false)},
+		{name: "refusal that reports no input is not estimated", stop: refused(`"bio"`), wantQuota: 20, wantRefusal: billed("bio", true)},
+		{name: "inflated refusal in a free category", stop: refused(`"cyber"`), input: 2, read: 9_000_000, write: 200_000, wantPrompt: 2, wantContent: notCharged,
+			wantRefusal: free("cyber", "category_not_billed", 1_150_022), wantAnomaly: anomaly("not_charged", 9_200_002, 0, 1_000_000, 1, 1_150_022)},
+		{name: "inflated refusal in a billed category", stop: refused(`"bio"`), input: 2, read: 9_000_000, write: 200_000, wantPrompt: 2, wantContent: notCharged,
+			wantRefusal: free("bio", "input_over_context_window", 1_150_022), wantAnomaly: anomaly("not_charged", 9_200_002, 0, 1_000_000, 1, 1_150_022)},
+		// 586,956 read and 13,043 written.
+		{name: "inflated refusal after output", stop: refused(`"cyber"`), blocks: []string{text}, input: 2, read: 9_000_000, write: 200_000, wantQuota: 75_019.35,
+			wantContent: "Reported input exceeds the context window, charged as 600000 input tokens", wantRefusal: billed("cyber", false),
+			wantAnomaly: anomaly("scaled_to_estimate", 9_200_002, estimate, 1_000_000, 1, 1_150_022)},
+		{name: "full context", stop: `"end_turn","stop_details":null`, blocks: []string{text}, input: 100_000, read: 800_000, write: 100_000, wantPrompt: 100_000, wantQuota: 305_020},
+		// 60,000 input, 479,999 read and 59,999 written.
+		{name: "one token too many", stop: `"end_turn"`, blocks: []string{text}, input: 100_001, read: 800_000, write: 100_000, wantPrompt: 60_000, wantQuota: 183_018.65,
+			wantContent: "Reported input exceeds the context window, charged as 600000 input tokens", wantAnomaly: anomaly("scaled_to_estimate", 1_000_001, estimate, 1_000_000, 1, 305_021)},
+		// 100,000 input, 799,999 read and 99,999 written.
+		{name: "too many tokens without an estimate", stop: `"end_turn"`, blocks: []string{text}, input: 100_001, read: 800_000, write: 100_000, noEstimate: true, wantPrompt: 100_000, wantQuota: 305_018.65,
+			wantContent: "charged as 1000000 input tokens", wantAnomaly: anomaly("capped_to_window", 1_000_001, 1_000_000, 1_000_000, 1, 305_021)},
+		// 796 input and 199,203 read. The estimate is above this window.
+		{name: "200K model", model: "claude-haiku-4-5-20251001", stop: `"end_turn"`, blocks: []string{text}, input: 1_000, read: 250_000, wantPrompt: 796, wantQuota: 20_736.3,
+			wantContent: "charged as 200000 input tokens", wantAnomaly: anomaly("capped_to_window", 251_000, 200_000, 200_000, 1, 26_020)},
+		{name: "1M beta of a 200K model", model: "claude-sonnet-4-5-20250929", stop: `"end_turn"`, blocks: []string{text}, input: 1_000, read: 700_000, wantPrompt: 1_000, wantQuota: 71_020},
+		{name: "hosted search rereads the context", stop: `"end_turn"`, blocks: []string{search, search, text}, input: 5_000, read: 2_700_000, wantPrompt: 5_000, wantQuota: 275_020},
+		// 2,218 input and 1,197,781 read.
+		{name: "more than one hosted search can reread", stop: `"end_turn"`, blocks: []string{search, text}, input: 5_000, read: 2_700_000, wantPrompt: 2_218, wantQuota: 122_016.1,
+			wantContent: "charged as 1200000 input tokens", wantAnomaly: anomaly("scaled_to_estimate", 2_705_000, 2*estimate, 1_000_000, 2, 275_020)},
+		// 550,000 read, 20,000 written for 5 minutes and 30,000 for 1 hour.
+		{name: "too many tokens with 1-hour cache writes", stop: `"end_turn"`, blocks: []string{text}, read: 1_100_000, write: 100_000, write1h: 60_000, wantQuota: 140_020,
+			wantContent: "charged as 600000 input tokens", wantAnomaly: anomaly("scaled_to_estimate", 1_200_000, estimate, 1_000_000, 1, 280_020)},
+		{name: "too many tokens under a per-request price", stop: `"end_turn"`, blocks: []string{text}, input: 1_000, read: 1_500_000, expr: `tier("request", fixed(0.01))`, wantPrompt: 1_000, wantQuota: 5_000,
+			wantAnomaly: anomaly("kept_reported", 1_501_000, 1_501_000, 1_000_000, 1, 5_000)},
+		{name: "too many tokens when short input costs more", stop: `"end_turn"`, blocks: []string{text}, input: 1_000, read: 1_500_000, expr: `len <= 700000 ? tier("short", p * 20 + c * 10 + cr * 20) : tier("long", p * 2 + c * 10 + cr * 0.2)`, wantPrompt: 1_000, wantQuota: 151_020,
+			wantAnomaly: anomaly("kept_reported", 1_501_000, 1_501_000, 1_000_000, 1, 151_020)},
+		{name: "refusal under a per-request price", stop: refused(`null`), input: 20, expr: `tier("request", fixed(0.01))`, wantPrompt: 20, wantContent: notCharged, wantRefusal: free("null", "category_not_billed", 5_000)},
+		{name: "refusal of another vendor's model", model: "other-model", stop: refused(`"cyber"`), input: 20, wantPrompt: 20, wantQuota: 40, wantRefusal: billed("cyber", true)},
+		{name: "not a Claude model", model: "other-model", stop: `"end_turn"`, blocks: []string{text}, input: 1_000, read: 1_500_000, wantPrompt: 1_000, wantQuota: 151_020},
+	} {
+		for i := range 12 {
+			stream := i%2 == 1
+			client := []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI}[i/2%2]
+			billing := []string{"ratio", "expression", "usd"}[i/4]
+			if tc.expr != "" && billing == "ratio" {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s/%s client/stream %t/%s", tc.name, client, stream, billing), func(t *testing.T) {
+				modelName := cmp.Or(tc.model, "claude-opus-5-5")
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				userID := walletUser
+				if billing == "usd" {
+					userID = usdUser
+				}
+				info := &relaycommon.RelayInfo{
+					UserId: userID, TokenId: userID, TokenKey: fmt.Sprint("charge", userID), RequestId: t.Name(), OriginModelName: modelName, UsingGroup: "default",
+					StartTime: time.Now(), IsStream: stream, RelayFormat: client,
+					// A failed attempt before this one must leave nothing behind.
+					ClaudeReply: relaycommon.ClaudeReplyAudit{Refused: true, RefusalCategory: "bio", HasOutput: true, HostedSteps: 9},
+					PriceData: hosttypes.PriceData{ModelRatio: 1, CompletionRatio: 5, CacheRatio: 0.1, CacheCreationRatio: 1.25, CacheCreation5mRatio: 1.25, CacheCreation1hRatio: 2,
+						GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}},
+				}
+				if billing != "ratio" {
+					expr := cmp.Or(tc.expr, `tier("base", p * 2 + c * 10 + cr * 0.2 + cc * 2.5 + cc1h * 4)`)
+					info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), GroupRatio: 1, QuotaPerUnit: relaycommon.USDQuotaPerUnit}
+				}
+				if billing == "usd" {
+					info.USD = &relaycommon.USDPricing{Version: 1, Rates: rates, RateBPS: 10_000, PriceVersion: "p1"}
+				}
+				info.InitChannelMeta(c)
+				info.ChannelMeta = &relaycommon.ChannelMeta{ChannelId: 1, UpstreamModelName: modelName}
+				if !tc.noEstimate {
+					info.SetEstimatePromptTokens(estimate)
+				}
+
+				type balances struct{ wallet, used, token, usd, held int }
+				read := func() balances {
+					var user model.User
+					var token model.Token
+					require.NoError(t, db.First(&user, userID).Error)
+					require.NoError(t, db.First(&token, userID).Error)
+					account, err := model.GetUSDAccount(usdUser)
+					require.NoError(t, err)
+					return balances{user.Quota, user.UsedQuota, token.RemainQuota, int(account.Balance), int(account.Held)}
+				}
+				before := read()
+				const hold = 50
+				require.Nil(t, service.PreConsumeBilling(c, hold, info))
+				require.Equal(t, before.token-hold, read().token)
+
+				state := &ClaudeResponseInfo{Usage: &dto.Usage{}}
+				usage := fmt.Sprintf(`{"input_tokens":%d,"cache_read_input_tokens":%d,"cache_creation_input_tokens":%d,"cache_creation":{"ephemeral_5m_input_tokens":%d,"ephemeral_1h_input_tokens":%d},"output_tokens":4}`,
+					tc.input, tc.read, tc.write, tc.write-tc.write1h, tc.write1h)
+				if stream {
+					events := []string{fmt.Sprintf(`{"type":"message_start","message":{"id":"msg_1","model":%q,"content":[],"usage":%s}}`, modelName, usage)}
+					for i, block := range tc.blocks {
+						if block == text {
+							events = append(events, fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":{"type":"text","text":""}}`, i),
+								fmt.Sprintf(`{"type":"content_block_delta","index":%d,"delta":{"type":"text_delta","text":"partial"}}`, i))
+						} else {
+							events = append(events, fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":%s}`, i, block))
+						}
+					}
+					events = append(events, fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":%s},"usage":%s}`, tc.stop, usage), `{"type":"message_stop"}`)
+					info.StreamStatus = relaycommon.NewStreamStatus()
+					for _, event := range events {
+						require.Nil(t, HandleStreamResponseData(c, info, state, event))
+					}
+					info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
+					HandleStreamFinalResponse(c, info, state)
+					if client == types.RelayFormatClaude {
+						assert.Contains(t, w.Body.String(), `"usage":`+usage, "the client gets the reported usage")
+					}
+				} else {
+					body := fmt.Sprintf(`{"id":"msg_1","type":"message","role":"assistant","model":%q,"content":[%s],"stop_reason":%s,"usage":%s}`, modelName, strings.Join(tc.blocks, ","), tc.stop, usage)
+					require.Nil(t, HandleClaudeResponseData(c, info, state, nil, []byte(body)))
+					if client == types.RelayFormatClaude {
+						assert.Equal(t, body, w.Body.String())
+					}
+				}
+				service.PostTextConsumeQuota(c, info, state.Usage, nil)
+				after := read()
+
+				var log model.Log
+				require.NoError(t, db.Order("id desc").First(&log).Error)
+				var other struct {
+					Admin    map[string]any `json:"admin_info"`
+					USDUnits int            `json:"usd_calculated_units"`
+				}
+				require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+				quota := log.Quota
+				want := before
+				if billing == "usd" {
+					quota = other.USDUnits
+					want.usd -= quota
+					assert.Equal(t, tc.wantQuota == 0, info.USD.ListUSD == "", "an uncharged reply has no list price")
+				} else {
+					want.wallet -= quota
+					want.used += quota
+				}
+				want.token -= quota
+				assert.Equal(t, want, after, "only the charge is taken, and the rest of the hold is released")
+				if tc.wantQuota == 0 {
+					assert.Zero(t, quota)
+				} else {
+					assert.InDelta(t, tc.wantQuota, quota, 1)
+				}
+				assert.Equal(t, tc.wantPrompt, log.PromptTokens)
+				assert.Equal(t, 4, log.CompletionTokens)
+				if tc.wantContent == "" {
+					assert.Empty(t, log.Content)
+				} else {
+					assert.Contains(t, log.Content, tc.wantContent)
+				}
+				if tc.wantRefusal == nil {
+					assert.NotContains(t, other.Admin, "claude_refusal")
+				} else {
+					assert.Equal(t, tc.wantRefusal, other.Admin["claude_refusal"])
+				}
+				if tc.wantAnomaly == nil {
+					assert.NotContains(t, other.Admin, "claude_usage_anomaly")
+					return
+				}
+				wantAnomaly := maps.Clone(tc.wantAnomaly)
+				if tc.noEstimate {
+					wantAnomaly["estimated_input_tokens"] = 0.0
+				}
+				wantAnomaly["reported_usage"] = map[string]any{"input_tokens": float64(tc.input), "cache_read_tokens": float64(tc.read),
+					"cache_write_tokens": float64(tc.write), "cache_write_1h_tokens": float64(tc.write1h), "output_tokens": 4.0}
+				got, ok := other.Admin["claude_usage_anomaly"].(map[string]any)
+				require.True(t, ok)
+				assert.InDelta(t, wantAnomaly["reported_quota"], got["reported_quota"], 1)
+				wantAnomaly["reported_quota"] = got["reported_quota"]
+				assert.Equal(t, wantAnomaly, got)
+				assert.LessOrEqual(t, float64(quota), got["reported_quota"], "never above the charge at the reported numbers")
+			})
+		}
+	}
+}
+
 func TestClaudeSafetyRefusal(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -1364,8 +1614,10 @@ func TestClaudeSafetyRefusal(t *testing.T) {
 			require.True(t, ok)
 			assert.NotContains(t, resp.Header, safetyBlockHeader)
 
-			_, apiErr := adaptor.DoResponse(c, resp, info)
+			info.SetEstimatePromptTokens(1200)
+			usage, apiErr := adaptor.DoResponse(c, resp, info)
 			require.Nil(t, apiErr)
+			assert.Zero(t, usage.(*dto.Usage).PromptTokens, "a request that never went upstream has no input to charge")
 			assert.Equal(t, "claude_stop_reason=refusal; source=gateway_safety", common.GetContextKeyString(c, constant.ContextKeyAdminRejectReason))
 			assert.Empty(t, c.GetString(common.UpstreamRequestIdKey))
 			assert.Empty(t, common.GetContextKeyString(c, constant.ContextKeyPublicAwsRequestId))
