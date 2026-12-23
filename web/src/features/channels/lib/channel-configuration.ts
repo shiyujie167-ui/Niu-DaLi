@@ -73,6 +73,7 @@ const CONFIGURATION_BLOCKS = {
       'claude_signature_repair',
       'claude_official_params',
       'claude_upstream_rejections',
+      'claude_error_passthrough',
       'claude_required_fields',
       'claude_client_version_check',
       'claude_system_binding',
@@ -200,6 +201,7 @@ export function getChannelConfigurationState(
           values.claude_signature_repair ||
           values.claude_official_params ||
           values.claude_upstream_rejections ||
+          values.claude_error_passthrough ||
           values.claude_required_fields ||
           values.claude_client_version_check ||
           values.claude_system_binding ||

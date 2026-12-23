@@ -2,6 +2,9 @@ package service
 
 import (
 	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -9,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
@@ -113,6 +117,14 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 	if c.Request != nil && c.Request.URL != nil {
 		other.SetPublic("request_path", c.Request.URL.Path)
 	}
+	privacy := common.NewUpstreamErrorPrivacy(c)
+	// The log's owner sees the error the client got.
+	if public := PassthroughClaudeError(c, err); public != nil {
+		if public.Error() != err.Error() {
+			other.SetAdmin("reject_reason", privacy.MaskAddresses(fmt.Sprintf("status_code=%d, %s: %s", err.StatusCode, err.ToClaudeError().Type, err.Error())))
+		}
+		err = public
+	}
 	other.SetPublic("error_type", err.GetErrorType())
 	other.SetPublic("error_code", err.GetErrorCode())
 	other.SetPublic("status_code", err.StatusCode)
@@ -127,6 +139,78 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 	useTimeSeconds := int(time.Since(startTime).Seconds())
 	// Keep the client's own parameters readable; only upstream addresses are
 	// masked. Users' log views hide upstream balance errors separately.
-	content := fmt.Sprintf("status_code=%d, %s", err.StatusCode, common.NewUpstreamErrorPrivacy(c).MaskAddresses(err.Error()))
+	content := fmt.Sprintf("status_code=%d, %s", err.StatusCode, privacy.MaskAddresses(err.Error()))
 	model.RecordErrorLog(c, userId, channelId, modelName, tokenName, content, tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
+}
+
+// claudeErrorTypes are the error types the Anthropic API documents, except those
+// about the account of the API key: the key is the upstream's, not the client's.
+var claudeErrorTypes = []string{
+	"invalid_request_error",
+	"permission_error",
+	"not_found_error",
+	"conflict_error",
+	"request_too_large",
+	"rate_limit_error",
+	"api_error",
+	"timeout_error",
+	"overloaded_error",
+}
+
+var (
+	// Every relay an error passes may append its own request ID; see
+	// common.MessageWithRequestId.
+	relayRequestIdSuffix = regexp.MustCompile(`(?i)(?:\s*\(request id: [^()]*\))+\s*$`)
+	// The rate limit error of the official API names the organization of the key.
+	claudeOrganizationId = regexp.MustCompile(`(?i)(\borg(?:anization)?\b[^0-9a-z]{1,4})[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`)
+	// What a relay writes about itself, its accounts or the cloud behind it.
+	// Relays give such errors official types too.
+	relayErrorWording = regexp.MustCompile(`(?i)\bupstream\b|\bno available (?:account|channel)|\borganization has been disabled\b|\bfor this organization\b|\bbedrock\b|\bpublisher model\b|渠道|分组|账号|令牌`)
+)
+
+// PassthroughClaudeError returns the error the client of a channel with
+// claude_error_passthrough gets, or nil when the setting is off or apiErr is the
+// gateway's own, such as a user without balance. An error of the official API
+// keeps its type, message and status, without the request IDs of the relays it
+// passed. Any other failure says something about the upstream, so a general
+// message with the gateway's request ID replaces it.
+func PassthroughClaudeError(c *gin.Context, apiErr *types.NewAPIError) *types.NewAPIError {
+	settings, _ := common.GetContextKeyType[dto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
+	if apiErr == nil || !settings.ClaudeErrorPassthrough || RelayErrorSource(apiErr) == "local" {
+		return nil
+	}
+	if message, errorType := officialClaudeError(apiErr); errorType != "" {
+		return types.WithClaudeError(types.ClaudeError{Type: errorType, Message: message}, apiErr.StatusCode)
+	}
+	// A 4xx would blame the client for the state of the upstream.
+	status := apiErr.StatusCode
+	if status < http.StatusInternalServerError && status != http.StatusTooManyRequests {
+		status = http.StatusInternalServerError
+	}
+	return types.WithClaudeError(types.ClaudeError{
+		Type:    types.ClaudeErrorTypeForStatus(status),
+		Message: common.PublicRelayFailureMessage(c.GetString(common.RequestIdKey)),
+	}, status)
+}
+
+// officialClaudeError returns the message and type of an error the official API
+// wrote, or an empty type for any other error.
+func officialClaudeError(apiErr *types.NewAPIError) (message, errorType string) {
+	// The gateway's own report of an unreachable upstream or unreadable answer
+	// has one of its codes.
+	if openAIError, ok := apiErr.RelayError.(types.OpenAIError); ok {
+		if _, own := openAIError.Code.(types.ErrorCode); own {
+			return "", ""
+		}
+	}
+	errorType = apiErr.ToClaudeError().Type
+	if errorType == string(types.ErrorTypeUpstreamError) {
+		// A relay's stand-in for a type it did not get.
+		errorType = types.ClaudeErrorTypeForStatus(apiErr.StatusCode)
+	}
+	message = relayRequestIdSuffix.ReplaceAllString(apiErr.Error(), "")
+	if !slices.Contains(claudeErrorTypes, errorType) || relayErrorWording.MatchString(message) || IsBalanceExhaustedError(apiErr) {
+		return "", ""
+	}
+	return claudeOrganizationId.ReplaceAllString(message, "${1}***"), errorType
 }

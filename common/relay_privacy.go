@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -22,6 +23,9 @@ var (
 	// Only hostnames ending in a common top-level domain count, so dotted
 	// parameter paths such as messages.content stay readable.
 	upstreamHostPattern = regexp.MustCompile(`(?i)\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|cn|net|org|io|ai|dev|app|cloud|co|me|info|top|xyz|tech|site|vip|cc|tv|hk|tw|jp|sg|us|uk|de|ru|online|shop|ink|work|pro|ltd|link|run|so|sh|im|fun|asia|biz)(?::\d{1,5})?\b`)
+
+	// An address of Anthropic itself, with or without a scheme.
+	claudeAddressPattern = regexp.MustCompile(`(?i)^(?:https?://)?(?:[a-z0-9-]+\.)*(?:anthropic|claude)\.com(?:[/?#]|$)`)
 
 	// Second-level labels of public suffixes such as com.cn or co.uk.
 	secondLevelSuffixes = []string{"com", "net", "org", "gov", "edu", "co", "ac"}
@@ -40,6 +44,9 @@ type UpstreamErrorPrivacy struct {
 	// client's own and stays readable. It is called only when an error contains
 	// an address.
 	RequestBody func() []byte
+	// KeepClaudeHosts leaves the public addresses of Anthropic readable: its
+	// errors link to its documentation.
+	KeepClaudeHosts bool
 
 	body       []byte
 	bodyLoaded bool
@@ -61,6 +68,8 @@ func NewUpstreamErrorPrivacy(c *gin.Context) *UpstreamErrorPrivacy {
 			return body
 		},
 	}
+	settings, _ := GetContextKeyType[dto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
+	privacy.KeepClaudeHosts = settings.ClaudeErrorPassthrough
 	if baseURL, err := url.Parse(GetContextKeyString(c, constant.ContextKeyChannelBaseUrl)); err == nil && baseURL.Hostname() != "" {
 		privacy.Hosts = []string{baseURL.Hostname()}
 	}
@@ -105,7 +114,7 @@ func (p *UpstreamErrorPrivacy) MaskAddresses(message string) string {
 	}
 	for _, pattern := range []*regexp.Regexp{upstreamURLPattern, upstreamIPPattern, upstreamHostPattern} {
 		message = pattern.ReplaceAllStringFunc(message, func(address string) string {
-			if p.sentByClient(address) {
+			if p.sentByClient(address) || (p.KeepClaudeHosts && claudeAddressPattern.MatchString(address)) {
 				return address
 			}
 			if scheme, _, ok := strings.Cut(address, "://"); ok {

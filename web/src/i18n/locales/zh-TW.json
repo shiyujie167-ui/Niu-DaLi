@@ -5764,6 +5764,8 @@
     "Repair channel consistency?": "修復渠道一致性？",
     "Repair invalid thinking signatures": "修復無效的思考簽名",
     "Reject what the official API rejects": "按官方規則拒絕參數",
+    "Return official errors unchanged": "原樣返回官方報錯",
+    "Return an error of the official Claude API with its own type, message and status code, without any request ID appended to the message. The gateway's request ID stays in the X-Oneapi-Request-Id response header. Any other upstream error, such as an insufficient balance, an invalid key or a failed connection, is replaced with a general message that does not mention the upstream, and only administrators see the original in the logs.": "官方 Claude API 的報錯按原來的類型、內容和狀態碼返回，內容末尾不附帶任何請求編號，網關的請求編號仍在回應標頭 X-Oneapi-Request-Id 裡。上游的其他報錯（如餘額不足、金鑰無效、連線失敗）會換成不提及上游的通用報錯，原文只有管理員能在日誌裡看到。",
     "Let the upstream reject invalid requests": "由上游拒絕無效請求",
     "Reject requests without required fields": "拒絕缺少必填項的請求",
     "Answer a request with the official Claude API's 400 when it leaves out max_tokens, messages or the anthropic-version header, and forward a max_tokens of 0, which returns no output. When off, the gateway fills in the default version and replaces a missing or zero max_tokens with the model's default.": "請求缺少 max_tokens、messages 或 anthropic-version 請求標頭時，像官方 Claude API 一樣回傳 400；max_tokens 為 0 時原樣轉發，不產生輸出。關閉時由閘道補上預設版本，並把缺少或為 0 的 max_tokens 換成模型預設值。",

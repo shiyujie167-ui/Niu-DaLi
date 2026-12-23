@@ -56,6 +56,7 @@ const ADVANCED_SETTINGS_FIELDS = new Set<FieldPath<ChannelFormValues>>([
   'claude_signature_repair',
   'claude_official_params',
   'claude_upstream_rejections',
+  'claude_error_passthrough',
   'claude_required_fields',
   'claude_client_version_check',
   'claude_system_binding',

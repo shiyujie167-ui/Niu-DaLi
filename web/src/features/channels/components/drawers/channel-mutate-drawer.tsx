@@ -357,6 +357,7 @@ const SENSITIVE_FORM_FIELDS = [
   'claude_signature_repair',
   'claude_official_params',
   'claude_upstream_rejections',
+  'claude_error_passthrough',
   'claude_required_fields',
   'claude_client_version_check',
   'claude_system_binding',
@@ -2258,6 +2259,13 @@ export function ChannelMutateDrawer({
     currentType === 14 &&
     (
       [
+        [
+          'claude_error_passthrough',
+          t('Return official errors unchanged'),
+          t(
+            "Return an error of the official Claude API with its own type, message and status code, without any request ID appended to the message. The gateway's request ID stays in the X-Oneapi-Request-Id response header. Any other upstream error, such as an insufficient balance, an invalid key or a failed connection, is replaced with a general message that does not mention the upstream, and only administrators see the original in the logs."
+          ),
+        ],
         [
           'claude_required_fields',
           t('Reject requests without required fields'),
