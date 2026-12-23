@@ -426,6 +426,13 @@ func ClaudeAcceptsThinkingBudget(model string) bool {
 	return claudeCapabilitiesFor(model).supportsManual
 }
 
+// ClaudeRejectsPrefill reports whether the model answers a conversation that
+// ends with an assistant message with a 400. The models that brought adaptive
+// thinking, Claude 4.6 and later, do. Unknown models report false.
+func ClaudeRejectsPrefill(model string) bool {
+	return claudeCapabilitiesFor(model).adaptive
+}
+
 // ClaudeThinkingOffType returns the thinking type that turns thinking off on
 // the model: "disabled", "between_tools", or "" when it cannot be turned off.
 // The model answers {"type":"disabled"} with a 400 unless this returns

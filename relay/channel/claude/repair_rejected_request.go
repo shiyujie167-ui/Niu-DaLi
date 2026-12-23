@@ -21,6 +21,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
@@ -61,7 +62,7 @@ var rejectedRequestRepairs = []rejectedRequestRepair{
 	{"ids were found without `tool_result` blocks", addMissingToolResults},
 	// An account pool can hide a rejection behind this answer. Only a request
 	// with the mistake changes, so a pool that is busy is retried as before.
-	{"No available accounts", joinSplitToolTurns},
+	{noAccountsRejection, joinSplitToolTurns},
 	{"tool_use.input: ", repairToolInputs},
 	{"must contain non-whitespace text", dropBlankText},
 	{"must have non-empty content", dropBlankText},
@@ -89,6 +90,13 @@ var signatureRepairs = []rejectedRequestRepair{
 	{"Invalid `signature` in `thinking` block", dropThinkingBlocks},
 	{"Invalid `data` in `redacted_thinking` block", dropThinkingBlocks},
 }
+
+// noAccountsRejection is the answer of an account pool that has no account for
+// a request, or that hides the reason why Claude rejected it.
+const noAccountsRejection = "No available accounts"
+
+// prefillRejection is the Claude API's message for endsWithPrefill.
+const prefillRejection = "This model does not support assistant message prefill. The conversation must end with a user message."
 
 // repairRejectedRequest sends a request the upstream rejected with a 400 again
 // after fixing the mistake the rejection names, and returns the last response.
@@ -161,6 +169,12 @@ func (a *Adaptor) repairRejectedRequest(c *gin.Context, info *relaycommon.RelayI
 				logger.LogWarn(c, common.LogText("Claude request could not be repaired (%s): %s", matched.rejection, common.MaskSensitiveInfo(err.Error())))
 			}
 			if err != nil || bytes.Equal(repaired, body) {
+				// Only the client can fix a prefill, and no account takes it,
+				// so say what is wrong instead of having it retried.
+				if matched.rejection == noAccountsRejection && endsWithPrefill(body) {
+					logger.LogInfo(c, common.LogText("Claude upstream reported no available accounts for an assistant prefill; answering 400"))
+					return resp, answerBadRequest(resp, prefillRejection)
+				}
 				return resp, nil
 			}
 			if matched.rejection == toolNameRejection {
@@ -245,19 +259,9 @@ frames:
 		if rejection == nil {
 			break
 		}
-		body, err := common.Marshal(struct {
-			Type  string            `json:"type"`
-			Error types.ClaudeError `json:"error"`
-		}{"error", types.ClaudeError{Type: "invalid_request_error", Message: rejection[1]}})
-		if err != nil {
+		if err := answerBadRequest(resp, rejection[1]); err != nil {
 			return err
 		}
-		service.CloseResponseBodyGracefully(resp)
-		resp.StatusCode = http.StatusBadRequest
-		resp.Status = "400 Bad Request"
-		resp.Header.Set("Content-Type", "application/json")
-		resp.ContentLength = int64(len(body))
-		resp.Body = io.NopCloser(bytes.NewReader(body))
 		logger.LogInfo(c, common.LogText("Claude upstream rejected the request in its stream; answering 400: %s", rejection[1]))
 		return nil
 	}
@@ -265,6 +269,25 @@ frames:
 		io.Reader
 		io.Closer
 	}{io.MultiReader(&held, reader), upstream}
+	return nil
+}
+
+// answerBadRequest replaces the upstream's reply with the 400 the Claude API
+// would give.
+func answerBadRequest(resp *http.Response, message string) error {
+	body, err := common.Marshal(struct {
+		Type  string            `json:"type"`
+		Error types.ClaudeError `json:"error"`
+	}{"error", types.ClaudeError{Type: "invalid_request_error", Message: message}})
+	if err != nil {
+		return err
+	}
+	service.CloseResponseBodyGracefully(resp)
+	resp.StatusCode = http.StatusBadRequest
+	resp.Status = "400 Bad Request"
+	resp.Header.Set("Content-Type", "application/json")
+	resp.ContentLength = int64(len(body))
+	resp.Body = io.NopCloser(bytes.NewReader(body))
 	return nil
 }
 
@@ -553,6 +576,26 @@ func addMissingToolResults(body []byte, _ string) ([]byte, error) {
 		repaired = append(repaired, turn)
 	}
 	return sjson.SetRawBytes(body, "messages", []byte(rawArray(repaired)))
+}
+
+// endsWithPrefill reports whether the conversation ends with an assistant
+// message for the model to continue, and the model rejects that. A turn that a
+// server tool or compaction paused ends with an assistant message, too, but
+// may go on from there.
+func endsWithPrefill(body []byte) bool {
+	if !reasoning.ClaudeRejectsPrefill(gjson.GetBytes(body, "model").String()) {
+		return false
+	}
+	for _, message := range slices.Backward(gjson.GetBytes(body, "messages").Array()) {
+		role := message.Get("role").String()
+		if role == "system" {
+			continue
+		}
+		return role == "assistant" && !slices.ContainsFunc(contentBlocks(message), func(block gjson.Result) bool {
+			return !slices.Contains([]string{"text", "thinking", "redacted_thinking", "tool_use"}, block.Get("type").String())
+		})
+	}
+	return false
 }
 
 // joinSplitToolTurns puts an assistant turn that calls a tool and goes on in

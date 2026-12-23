@@ -2,6 +2,7 @@ package claude
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -1118,9 +1119,10 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 		rejections  []string
 		body        string
 		// want is the body sent last; empty when the rejection stands, after
-		// resends more attempts.
+		// resends more attempts. answer is the message that replaces it.
 		want    string
 		resends int
+		answer  string
 	}{
 		{
 			name:       "edited thinking is dropped from every turn",
@@ -1155,6 +1157,30 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 			rejections: []string{noAccounts, noAccounts},
 			body:       messages(user, callTurn, `{"role":"assistant","content":"<ok>"}`, resultTurn),
 			resends:    1,
+		},
+		{
+			name:       "a prefill that an account pool gives no reason for is named",
+			rejections: []string{noAccounts},
+			body: messages(user, `{"role":"assistant","content":[{"type":"thinking","thinking":"x","signature":"s"},{"type":"text","text":"b"}]}`,
+				`{"role":"system","content":[],"output_config":{"effort":"high"}}`),
+			answer: "This model does not support assistant message prefill. The conversation must end with a user message.",
+		},
+		{
+			name:       "a prefill that is left after joining a split turn is named",
+			rejections: []string{noAccounts, noAccounts},
+			body:       messages(user, callTurn, `{"role":"assistant","content":"<ok>"}`),
+			resends:    1,
+			answer:     "This model does not support assistant message prefill. The conversation must end with a user message.",
+		},
+		{
+			name:       "a prefill for a model that takes one may meet a busy account pool",
+			rejections: []string{noAccounts},
+			body:       `{"model":"claude-haiku-4-5","messages":[` + user + `,{"role":"assistant","content":"<ok>"}]}`,
+		},
+		{
+			name:       "a turn that a server tool paused is not a prefill",
+			rejections: []string{noAccounts},
+			body:       messages(user, `{"role":"assistant","content":[{"type":"text","text":"b"},{"type":"server_tool_use","id":"s","name":"web_search","input":{}}]}`),
 		},
 		{
 			name:       "a busy account pool gets a sound request once",
@@ -1461,7 +1487,7 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 			if tt.want == "" {
 				assert.Len(t, sent, 1+tt.resends)
 				assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
-				assert.JSONEq(t, reject(tt.rejections[0]), string(reply))
+				assert.JSONEq(t, reject(cmp.Or(tt.answer, tt.rejections[0])), string(reply))
 				return
 			}
 			require.Len(t, sent, len(tt.rejections)+1)
