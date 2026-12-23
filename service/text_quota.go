@@ -404,9 +404,51 @@ func usageSemanticFromUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) 
 	return "openai"
 }
 
+// textSettlement is the charge computed for one usage, with the summary, usage and
+// expression result it came from.
+type textSettlement struct {
+	summary       textQuotaSummary
+	usage         *dto.Usage
+	tieredApplied bool
+	tieredResult  *billingexpr.TieredResult
+}
+
+func settleTextUsage(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, billingUsage *dto.Usage) textSettlement {
+	summary := calculateTextQuotaSummary(ctx, relayInfo, billingUsage)
+	settlement := textSettlement{summary: summary, usage: billingUsage}
+	snap := relayInfo.TieredBillingSnapshot
+	if snap == nil {
+		return settlement
+	}
+	// Providers normally estimate missing usage before settlement. Preserve the
+	// same prompt estimate when a fixed-price expression reaches us without it;
+	// its conditions must still run and may select a token-priced fallback.
+	if billingUsage == nil {
+		if !billingexpr.UsesFixedPricingByHash(snap.ExprString, snap.ExprHash) {
+			return settlement
+		}
+		billingUsage = &dto.Usage{PromptTokens: summary.PromptTokens, CompletionTokens: summary.CompletionTokens, TotalTokens: summary.TotalTokens}
+		settlement.usage = billingUsage
+	}
+	tokens := BuildTieredTokenParams(billingUsage, summary.IsClaudeUsageSemantic, billingexpr.UsedVarsByHash(snap.ExprString, snap.ExprHash))
+	ok, tieredQuota, tieredResult := TryTieredSettle(relayInfo, tokens)
+	if !ok {
+		return settlement
+	}
+	settlement.tieredApplied, settlement.tieredResult = true, tieredResult
+	settlement.summary.Quota = composeTieredTextQuota(relayInfo, summary, tieredQuota, tieredResult)
+	settlement.summary.FixedPriceBilling = isFixedPriceSettlement(relayInfo, tieredResult)
+	if settlement.summary.FixedPriceBilling {
+		settlement.summary.AudioInputPrice = 0
+	}
+	return settlement
+}
+
 func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []*common.Message) {
 	originUsage := usage
-	billingUsage := effectiveBillingUsage(usage)
+	charge, settlement := settleClaudeText(ctx, relayInfo, effectiveBillingUsage(usage))
+	summary := settlement.summary
+	billingUsage, tieredResult := settlement.usage, settlement.tieredResult
 	if usage == nil {
 		extraContent = append(extraContent, common.NewMessage("Upstream returned no usage"))
 	}
@@ -415,35 +457,6 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	}
 
 	adminRejectReason := common.GetContextKeyString(ctx, constant.ContextKeyAdminRejectReason)
-	summary := calculateTextQuotaSummary(ctx, relayInfo, billingUsage)
-
-	var tieredResult *billingexpr.TieredResult
-	var tieredTokens billingexpr.TokenParams
-	tieredBillingApplied := false
-	snap := relayInfo.TieredBillingSnapshot
-	// Providers normally estimate missing usage before settlement. Preserve the
-	// same prompt estimate when a fixed-price expression reaches us without it;
-	// its conditions must still run and may select a token-priced fallback.
-	if billingUsage == nil && snap != nil && billingexpr.UsesFixedPricingByHash(snap.ExprString, snap.ExprHash) {
-		billingUsage = &dto.Usage{PromptTokens: summary.PromptTokens, CompletionTokens: summary.CompletionTokens, TotalTokens: summary.TotalTokens}
-	}
-	if billingUsage != nil {
-		var tieredUsedVars map[string]bool
-		if snap := relayInfo.TieredBillingSnapshot; snap != nil {
-			tieredUsedVars = billingexpr.UsedVarsByHash(snap.ExprString, snap.ExprHash)
-		}
-		tieredTokens = BuildTieredTokenParams(billingUsage, summary.IsClaudeUsageSemantic, tieredUsedVars)
-		tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, tieredTokens)
-		if tieredOk {
-			tieredBillingApplied = true
-			tieredResult = tieredRes
-			summary.Quota = composeTieredTextQuota(relayInfo, summary, tieredQuota, tieredRes)
-			summary.FixedPriceBilling = isFixedPriceSettlement(relayInfo, tieredRes)
-			if summary.FixedPriceBilling {
-				summary.AudioInputPrice = 0
-			}
-		}
-	}
 
 	for _, item := range summary.ToolSurchargeItems {
 		q := decimal.NewFromFloat(item.Price).
@@ -472,20 +485,26 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		relayInfo.RelayMode != relayconstant.RelayModeImagesGenerations &&
 		relayInfo.RelayMode != relayconstant.RelayModeImagesEdits &&
 		relayInfo.RelayMode != relayconstant.RelayModeAudioSpeech
-	if textStreamCutShort && summary.CompletionTokens == 0 && summary.ToolCallSurchargeQuota.IsZero() {
+	cutShortUncharged := textStreamCutShort && summary.CompletionTokens == 0 && summary.ToolCallSurchargeQuota.IsZero()
+	if charge.free() {
+		extraContent = append(extraContent, common.NewMessage("Refused before any output, not charged"))
+	} else if cutShortUncharged {
 		summary.Quota = 0
 		extraContent = append(extraContent, common.NewMessage("Stream interrupted with no output, not charged"))
 	}
+	if charge.overWindowAction == claudeOverWindowScaled || charge.overWindowAction == claudeOverWindowCapped {
+		extraContent = append(extraContent, common.NewMessage("Reported input exceeds the context window, charged as {{tokens}} input tokens", map[string]any{"tokens": charge.chargedInput}))
+	}
 
-	if !summary.hasBillableUsage() {
+	if !summary.hasBillableUsage() && !charge.free() {
 		extraContent = append(extraContent, common.NewMessage("Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
-	} else if relayInfo.USD == nil {
+	} else if summary.hasBillableUsage() && relayInfo.USD == nil {
 		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, summary.Quota)
 		addChannelUsedQuota(relayInfo, summary.Quota)
 	}
 
-	if relayInfo.USD != nil && summary.hasBillableUsage() && !(textStreamCutShort && summary.CompletionTokens == 0 && summary.ToolCallSurchargeQuota.IsZero()) {
+	if relayInfo.USD != nil && summary.hasBillableUsage() && !charge.free() && !cutShortUncharged {
 		setUSDListPrice(relayInfo, tieredResult, summary.ToolSurchargeItems)
 	}
 	if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
@@ -560,12 +579,13 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		// prompt/cache fields here, otherwise old upstream payloads may be double-counted.
 		other.SetPublic("input_tokens_total", billingUsage.InputTokens)
 	}
-	if tieredBillingApplied {
+	if settlement.tieredApplied {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
 
 	}
 
 	attachQuotaSaturation(ctx, relayInfo, other)
+	attachClaudeCharge(ctx, relayInfo, other, charge, summary.Quota)
 
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
 		ChannelId:        relayInfo.ChannelId,
