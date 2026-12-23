@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -58,6 +59,18 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 		var betas []string
 		for beta := range strings.SplitSeq(strings.Join(headers.Values("anthropic-beta"), ","), ",") {
 			betas = append(betas, strings.TrimSpace(beta))
+		}
+		// Per-message effort without its beta header would be rejected here, before
+		// the upstream could answer with the 400 that claude_request_repair fixes.
+		// The aggregated channel replays signed history as the client sent it.
+		if info.ChannelOtherSettings.ClaudeOfficialParams && info.ChannelOtherSettings.ClaudeRequestRepair &&
+			info.GetChannelID() != aggregatedClaudeChannelID && reasoning.IsKnownClaudeModel(model) &&
+			!slices.Contains(betas, messageEffortBeta) && promoteUnannouncedEffort(request) {
+			// info.Request stays as the client sent it, for a retry on another channel.
+			promoted := *original
+			promoted.Messages = request.Messages
+			original = &promoted
+			logger.LogInfo(c, common.LogText("Claude request sets effort per message without the %s beta; sending it for the whole request", messageEffortBeta))
 		}
 		if message := officialParamRejection(model, original, betas); message != "" {
 			if info.ChannelOtherSettings.ClaudeOfficialParams {
