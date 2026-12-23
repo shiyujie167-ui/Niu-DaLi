@@ -8611,6 +8611,7 @@
     "{{covered}}h of {{hours}}h covered": "Охвачено {{covered}} ч из {{hours}} ч",
     "Top-up records": "История пополнений",
     "Balance after top-up": "Баланс после пополнения",
-    "Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs.": "Использованная сумма учитывает только списания в USD. Более ранние расходы в исходной валюте указаны в журнале использования."
+    "Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs.": "Использованная сумма учитывает только списания в USD. Более ранние расходы в исходной валюте указаны в журнале использования.",
+    "This customer pays in USD and cannot spend this original wallet. Add funds under USD billing.": "Этот клиент платит в USD и не может тратить средства исходного кошелька. Пополняйте баланс в разделе «Расчёты в USD»."
   }
 }

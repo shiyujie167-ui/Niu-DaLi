@@ -140,6 +140,9 @@ describe('overview setup guide', () => {
     )
     expect(await screen.findByText('$12.35')).toBeVisible()
     expect(screen.getByText('$120.5')).toBeVisible()
+    // 15.12 USD at 12.35 USD a day
+    expect(screen.getByText('~1 days')).toBeVisible()
+    expect(screen.getByText('Low balance')).toBeVisible()
     expect(screen.queryByText('Credit remaining')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Pricing' })).toBeNull()
   })

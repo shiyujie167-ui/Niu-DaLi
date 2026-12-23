@@ -18,7 +18,14 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { Activity, ArrowRight, Flame, TrendingUp } from 'lucide-react'
+import {
+  Activity,
+  ArrowRight,
+  Flame,
+  ShieldCheck,
+  TrendingDown,
+  TrendingUp,
+} from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -32,8 +39,18 @@ import {
 } from '@/components/ui/card'
 import { getUserQuotaDates } from '@/features/dashboard/api'
 import { calculateDashboardStats } from '@/features/dashboard/lib'
+import {
+  formatRunway,
+  getDailyUSDUnits,
+  getHealthLevel,
+  HEALTH_CONFIG,
+} from '@/features/dashboard/lib/runway'
 import type { UsdOwner } from '@/features/usd-billing/api'
-import { formatUSDAmount, formatUSDUnits } from '@/lib/currency'
+import {
+  formatUSDAmount,
+  formatUSDUnits,
+  USD_UNITS_PER_DOLLAR,
+} from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { computeTimeRange } from '@/lib/time'
@@ -50,9 +67,16 @@ export function USDWalletCard(props: { owner: UsdOwner }) {
       requireServerSuccess(
         await getUserQuotaDates({ ...timeRange, default_time: 'hour' })
       ),
-    select: (result) => calculateDashboardStats(result.data).totalUSDUnits,
+    select: (result) => ({
+      units: calculateDashboardStats(result.data).totalUSDUnits,
+      daily: getDailyUSDUnits(result.data, Math.floor(Date.now() / 1000)),
+    }),
     staleTime: 60 * 1000,
   })
+
+  const balance = Number(props.owner.usd_balance) * USD_UNITS_PER_DOLLAR
+  const daily = recentUsage.data?.daily ?? 0
+  const health = getHealthLevel(balance, daily)
 
   return (
     <Card>
@@ -68,10 +92,20 @@ export function USDWalletCard(props: { owner: UsdOwner }) {
           </Button>
         </CardAction>
       </CardHeader>
-      <CardContent className='grid grid-cols-3 gap-1.5 sm:gap-3'>
+      <CardContent className='grid grid-cols-2 gap-1.5 sm:gap-3 lg:grid-cols-4'>
+        <StatCard
+          title={t('Runway')}
+          value={formatRunway(t, balance, daily)}
+          description={t(HEALTH_CONFIG[health].labelKey)}
+          icon={health === 'healthy' ? ShieldCheck : TrendingDown}
+          tone='accent-2'
+          loading={recentUsage.isPending}
+          error={recentUsage.isError}
+          compactMobile
+        />
         <StatCard
           title={t('Last 24h usage')}
-          value={formatUSDUnits(recentUsage.data ?? 0)}
+          value={formatUSDUnits(recentUsage.data?.units ?? 0)}
           description={t('Consumed in the last 24 hours')}
           icon={Flame}
           tone='accent-1'

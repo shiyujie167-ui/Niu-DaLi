@@ -298,33 +298,43 @@ func GetTokenUsage(c *gin.Context) {
 		expiredAt = 0
 	}
 
+	usedQuota := int64(token.UsedQuota)
+	account, err := service.USDAccountForUser(token.UserId)
+	if err == nil && account != nil {
+		var spent map[int]int64
+		spent, err = model.USDUsageByToken(token.UserId, []int{token.Id})
+		usedQuota = spent[token.Id]
+	}
+	if err != nil {
+		common.SysError(common.LogText("failed to get USD usage: %s", err.Error()))
+		common.ApiErrorI18n(c, i18n.MsgTokenGetInfoFailed)
+		return
+	}
+
 	data := gin.H{
 		"object":               "token_usage",
 		"name":                 token.Name,
-		"total_granted":        token.RemainQuota + token.UsedQuota,
-		"total_used":           token.UsedQuota,
+		"total_granted":        int64(token.RemainQuota) + usedQuota,
+		"total_used":           usedQuota,
 		"total_available":      token.RemainQuota,
 		"unlimited_quota":      token.UnlimitedQuota,
 		"model_limits":         token.GetModelLimitsMap(),
 		"model_limits_enabled": token.ModelLimitsEnabled,
 		"expires_at":           expiredAt,
 	}
+	if account != nil {
+		// Every amount here is in USD units and leaves out the original wallet.
+		data["billing_currency"] = "USD"
+	}
 	// 用户额度只在令牌允许时返回；IP 白名单已由 TokenAuthReadOnly 检查。
 	if token.AllowUserQuotaQuery {
-		userQuota, err := model.GetUserQuota(token.UserId, false)
-		var userUsedQuota int
-		if err == nil {
-			userUsedQuota, err = model.GetUserUsedQuota(token.UserId)
-		}
+		userQuota, err := getUserQuotaUsage(token.UserId, account != nil)
 		if err != nil {
 			common.SysError(common.LogText("failed to get user quota: %s", err.Error()))
 			common.ApiErrorI18n(c, i18n.MsgTokenGetInfoFailed)
 			return
 		}
-		data["user_quota"] = gin.H{
-			"total_available": userQuota,
-			"total_used":      userUsedQuota,
-		}
+		data["user_quota"] = userQuota
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -332,6 +342,26 @@ func GetTokenUsage(c *gin.Context) {
 		"message": "ok",
 		"data":    data,
 	})
+}
+
+// getUserQuotaUsage reads what is left and spent in the wallet a user pays from.
+func getUserQuotaUsage(userID int, isUSD bool) (gin.H, error) {
+	if isUSD {
+		wallets, err := model.USDWallets([]int{userID})
+		if err != nil {
+			return nil, err
+		}
+		return gin.H{"total_available": wallets[userID].Balance, "total_used": wallets[userID].Spent}, nil
+	}
+	remaining, err := model.GetUserQuota(userID, false)
+	if err != nil {
+		return nil, err
+	}
+	used, err := model.GetUserUsedQuota(userID)
+	if err != nil {
+		return nil, err
+	}
+	return gin.H{"total_available": remaining, "total_used": used}, nil
 }
 
 func AddToken(c *gin.Context) {

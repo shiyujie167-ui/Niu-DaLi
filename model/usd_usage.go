@@ -139,9 +139,9 @@ func addUSDUsage(tx *gorm.DB, hour int64, usage []USDUsage) error {
 }
 
 // USDUsageByToken returns what the given keys of a customer were charged; a key
-// without charges is missing. USDTokenSpent reads every charge for this, and a
-// busy customer makes 100,000 a day. Here the collected usage covers all but the
-// last minutes, and only the entries since then are added up.
+// without charges is missing. A busy customer is charged 100,000 times a day, so
+// the collected usage covers all but the last minutes, and only the entries since
+// then are added up.
 func USDUsageByToken(userID int, tokenIDs []int) (map[int]int64, error) {
 	spent := make(map[int]int64)
 	if len(tokenIDs) == 0 {

@@ -8611,6 +8611,7 @@
     "{{covered}}h of {{hours}}h covered": "Đã tính {{covered}} / {{hours}} giờ",
     "Top-up records": "Lịch sử nạp tiền",
     "Balance after top-up": "Số dư sau khi nạp",
-    "Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs.": "Số tiền đã dùng chỉ tính các khoản trừ bằng USD. Chi tiêu trước đó bằng đơn vị tiền gốc có trong nhật ký sử dụng."
+    "Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs.": "Số tiền đã dùng chỉ tính các khoản trừ bằng USD. Chi tiêu trước đó bằng đơn vị tiền gốc có trong nhật ký sử dụng.",
+    "This customer pays in USD and cannot spend this original wallet. Add funds under USD billing.": "Khách hàng này thanh toán bằng USD và không thể dùng ví gốc này. Hãy nạp tiền trong mục “Tính phí bằng USD”."
   }
 }

@@ -8611,6 +8611,7 @@
     "{{covered}}h of {{hours}}h covered": "{{hours}} 小時中可用 {{covered}} 小時",
     "Top-up records": "儲值記錄",
     "Balance after top-up": "儲值後餘額",
-    "Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs.": "「已用」只統計美元扣費。先前以原貨幣消費的部分請在使用日誌中查看。"
+    "Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs.": "「已用」只統計美元扣費。先前以原貨幣消費的部分請在使用日誌中查看。",
+    "This customer pays in USD and cannot spend this original wallet. Add funds under USD billing.": "該客戶使用美元計費，無法使用這裡的原錢包餘額。請在「美元計費」中儲值。"
   }
 }

@@ -156,9 +156,9 @@ func GetUSDBilling(c *gin.Context) {
 	if account != nil {
 		data["balance"] = formatUSD(account.Balance)
 		data["held"] = formatUSD(account.Held)
-		if c.Param("id") != "" && kind == "" {
-			// Only the operator needs this, to check a rollback. It reads every
-			// entry of the customer.
+		if c.Param("id") != "" && c.Query("open_reservations") == "true" {
+			// Only a rollback check needs this, and it reads every entry of the
+			// customer.
 			open, err := model.USDOpenReservations(user.Id)
 			if err != nil {
 				usdError(c, err)

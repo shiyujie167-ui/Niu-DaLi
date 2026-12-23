@@ -8611,6 +8611,7 @@
     "{{covered}}h of {{hours}}h covered": "{{hours}} 時間中 {{covered}} 時間を集計",
     "Top-up records": "チャージ履歴",
     "Balance after top-up": "チャージ後の残高",
-    "Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs.": "「使用済み」には米ドルでの請求のみが含まれます。以前に元の通貨で利用した分は利用履歴で確認できます。"
+    "Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs.": "「使用済み」には米ドルでの請求のみが含まれます。以前に元の通貨で利用した分は利用履歴で確認できます。",
+    "This customer pays in USD and cannot spend this original wallet. Add funds under USD billing.": "この顧客は USD で支払うため、この元のウォレットは使用できません。「米ドル建ての請求」でチャージしてください。"
   }
 }

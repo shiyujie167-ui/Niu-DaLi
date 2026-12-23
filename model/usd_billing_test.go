@@ -18,6 +18,11 @@ import (
 	"gorm.io/gorm/schema"
 )
 
+func settleUSD(userID int, ref string, actual int64, quote USDQuote, listUSD string) error {
+	_, err := SettleUSD(userID, ref, actual, quote, listUSD)
+	return err
+}
+
 func TestUSDWallet(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
@@ -108,11 +113,11 @@ func exerciseUSDWallet(t *testing.T, id, other int) {
 	require.NoError(t, ReserveUSD(id, "task", 40, final))
 	require.NoError(t, SetUSDRates(id, 1, map[string]int{}, "price-1"))
 	assert.ErrorIs(t, ReserveUSD(id, "new", 0, quote), ErrUSDConflict)
-	assert.Error(t, SettleUSD(id, "task", -1, final, ""))
-	assert.ErrorIs(t, SettleUSD(id, "task", 60, quote, ""), ErrUSDConflict)
-	require.NoError(t, SettleUSD(id, "task", 60, final, ""))
-	require.NoError(t, SettleUSD(id, "task", 60, final, ""))
-	assert.ErrorIs(t, SettleUSD(id, "task", 65, final, ""), ErrUSDConflict)
+	assert.Error(t, settleUSD(id, "task", -1, final, ""))
+	assert.ErrorIs(t, settleUSD(id, "task", 60, quote, ""), ErrUSDConflict)
+	require.NoError(t, settleUSD(id, "task", 60, final, ""))
+	require.NoError(t, settleUSD(id, "task", 60, final, ""))
+	assert.ErrorIs(t, settleUSD(id, "task", 65, final, ""), ErrUSDConflict)
 	assert.ErrorIs(t, RefundUSD(id, "task"), ErrUSDConflict)
 	entries, err := ListUSDEntries(id, "", 0, 20)
 	require.NoError(t, err)
@@ -157,7 +162,7 @@ func exerciseUSDWallet(t *testing.T, id, other int) {
 	assert.ErrorIs(t, attempts[1-winner], ErrUSDInsufficient)
 	require.NoError(t, RefundUSD(id, refs[winner]))
 	require.NoError(t, StartUSD(id, "overdraft", 0, quote))
-	require.NoError(t, SettleUSD(id, "overdraft", 55, quote, ""))
+	require.NoError(t, settleUSD(id, "overdraft", 55, quote, ""))
 	assert.ErrorIs(t, StartUSD(id, "blocked", 0, quote), ErrUSDInsufficient)
 	account, err = GetUSDAccount(id)
 	require.NoError(t, err)
@@ -213,7 +218,7 @@ func exerciseUSDWallet(t *testing.T, id, other int) {
 	assert.Error(t, CreditUSD(other, 1, "would prevent refund"))
 	require.NoError(t, RefundUSD(other, "refund"))
 	require.NoError(t, RefundUSD(other, "refund"))
-	assert.ErrorIs(t, SettleUSD(other, "refund", 50, quote, ""), ErrUSDConflict)
+	assert.ErrorIs(t, settleUSD(other, "refund", 50, quote, ""), ErrUSDConflict)
 	assert.ErrorIs(t, ReserveUSD(other, "refund", 50, quote), ErrUSDConflict)
 	require.NoError(t, StartUSD(other, "race", 50, quote))
 	credits, spent, err = USDAccountTotals(other)
@@ -221,7 +226,7 @@ func exerciseUSDWallet(t *testing.T, id, other int) {
 	assert.Equal(t, int64(common.MaxWalletQuota), credits)
 	assert.Zero(t, spent)
 	var settleErr, refundErr error
-	wg.Go(func() { settleErr = SettleUSD(other, "race", 40, quote, "") })
+	wg.Go(func() { settleErr = settleUSD(other, "race", 40, quote, "") })
 	wg.Go(func() { refundErr = RefundUSD(other, "race") })
 	wg.Wait()
 	account, err = GetUSDAccount(other)
@@ -290,7 +295,7 @@ func exerciseUSDDraft(t *testing.T, id int) {
 	require.NoError(t, CreditUSD(id, 100, "draft-1"))
 	assert.ErrorIs(t, PrepareUSDAccount(id, 0, map[string]int{"staff": 1}, "price-2"), ErrUSDConflict)
 	require.NoError(t, StartUSD(id, "live", 20, quote))
-	require.NoError(t, SettleUSD(id, "live", 15, quote, ""))
+	require.NoError(t, settleUSD(id, "live", 15, quote, ""))
 
 	// Someone enrolled on a release that ignores drafts and paid in there. The
 	// account in use wins; a leftover draft must neither take money nor replace it.
