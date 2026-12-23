@@ -107,8 +107,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if newAPIError != nil {
 			service.RecordRequestPolicyTermination(c, newAPIError)
 			logger.LogError(c, common.LogText("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
-			// Strict Messages errors keep the trace in the response header.
-			if !common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
+			// Strict Messages errors and errors passed through from the official
+			// API keep the trace in the response header.
+			if public := service.PassthroughClaudeError(c, newAPIError); public != nil {
+				newAPIError = public
+			} else if !common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
 				newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
 			}
 			// The relay privacy writer masks the upstream's addresses and name in
