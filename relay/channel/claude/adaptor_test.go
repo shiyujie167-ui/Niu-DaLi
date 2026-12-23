@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -1332,6 +1333,92 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 			assert.Equal(t, tt.want, sent[len(sent)-1])
 			assert.Equal(t, http.StatusOK, resp.StatusCode)
 			assert.Equal(t, `{"type":"message"}`, string(reply))
+		})
+	}
+}
+
+func TestDoRequestLogsTheShapeOfAHiddenRejection(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const (
+		noAccounts = `{"error":{"type":"<nil>","message":"No available accounts: no available accounts (request id: r)"},"type":"error"}`
+		busy       = `{"error":{"type":"overloaded_error","message":"SECRET upstream detail"},"type":"error"}`
+		prefill    = `{"model":"claude-opus-5-5","max_tokens":64,"messages":[{"role":"user","content":"SECRET question"},{"role":"assistant","content":"SECRET start"}]}`
+		toolLoop   = `{"model":"claude-opus-5-5","max_tokens":64,"SECRET field":1,"stream":true,` +
+			`"thinking":{"type":"adaptive","display":"SECRET display"},"output_config":{"effort":"high"},"tool_choice":{"type":"auto","name":"SECRET_tool"},` +
+			`"system":[{"type":"text","text":"x-anthropic-billing-header: SECRET"},{"type":"text","text":"SECRET system","cache_control":{"type":"ephemeral"}}],` +
+			`"tools":[{"name":"SECRET_tool","description":"SECRET","input_schema":{"type":"object"}},{"type":"web_search_20250305","name":"web_search"}],` +
+			`"messages":[{"role":"user","content":"SECRET"},` +
+			`{"role":"assistant","content":[{"type":"thinking","thinking":"SECRET thought","signature":"SECRETsig"},{"type":"tool_use","id":"SECRET_a","name":"SECRET_tool","input":{"k":"SECRET"}},{"type":"tool_use","id":"SECRET_b","name":"SECRET_tool","input":{}}]},` +
+			`{"role":"system","content":[],"output_config":{"effort":"low"}},` +
+			`{"role":"user","content":[{"type":"tool_result","tool_use_id":"SECRET_a","content":[{"type":"text","text":"SECRET"}]},{"type":"tool_result","tool_use_id":"SECRET_z","content":"SECRET"}]},` +
+			`{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":""},{"type":"text","text":"SECRET"}]},` +
+			`{"role":"user","content":[{"type":"text","text":" ","cache_control":{"type":"ephemeral"}},{"type":"SECRET kind"}]}]}`
+	)
+	tests := []struct {
+		name, body, reply string
+		status            int
+		// want is empty when nothing is logged.
+		want string
+	}{
+		{
+			name: "a prefill", body: prefill, reply: noAccounts, status: http.StatusBadRequest,
+			want: fmt.Sprintf(`{"body_bytes":%d,"fields":["model","max_tokens","messages"],"betas":["first-beta","second-beta"],"system_blocks":0,"max_tokens":64,"tools":0,"messages":2,`+
+				`"last_messages":["user:text","assistant:text"],"blocks":{"text":2},"ends_with_assistant":true}`, len(prefill)),
+		},
+		{
+			name: "a tool loop", body: toolLoop, reply: noAccounts, status: http.StatusServiceUnavailable,
+			want: fmt.Sprintf(`{"body_bytes":%d,"fields":["model","max_tokens","other","stream","thinking","output_config","tool_choice","system","tools","messages"],"betas":["first-beta","second-beta"],`+
+				`"system_blocks":2,"billing_header":true,"thinking":"adaptive","display":"other","effort":"high","max_tokens":64,"tools":2,"server_tools":["web_search_20250305"],"tool_choice":"auto","messages":6,`+
+				`"last_messages":["system:","user:tool_result*2","assistant:thinking+text","user:text+other"],`+
+				`"blocks":{"other":1,"text":3,"thinking":2,"tool_result":2,"tool_result/text":1,"tool_use":2},"cache_controls":2,`+
+				`"last_turn_thinking":1,"unsigned_thinking":1,"blank_texts":1,"unanswered_tool_uses":1,"orphan_tool_results":1,"message_efforts":1}`, len(toolLoop)),
+		},
+		{name: "another rejection", body: prefill, reply: busy, status: http.StatusServiceUnavailable},
+		{name: "an accepted request", body: prefill, reply: `{"type":"message"}`, status: http.StatusOK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			common.LogWriterMu.Lock()
+			oldWriter := gin.DefaultErrorWriter
+			gin.DefaultErrorWriter = &logs
+			common.LogWriterMu.Unlock()
+			t.Cleanup(func() {
+				common.LogWriterMu.Lock()
+				gin.DefaultErrorWriter = oldWriter
+				common.LogWriterMu.Unlock()
+			})
+			sent := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				sent++
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				_, _ = io.WriteString(w, tt.reply)
+			}))
+			t.Cleanup(server.Close)
+
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			c.Request.Header.Set("anthropic-beta", "first-beta, second-beta, SECRET beta")
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: server.URL, UpstreamModelName: "claude-opus-5-5"}}
+			body, closer, err := relaycommon.NewOutboundJSONBody([]byte(tt.body))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = closer.Close() })
+
+			out, err := (&Adaptor{}).DoRequest(c, info, body)
+			require.NoError(t, err)
+			resp := out.(*http.Response)
+			defer resp.Body.Close()
+			reply, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			assert.Equal(t, 1, sent)
+			assert.Equal(t, tt.status, resp.StatusCode)
+			assert.Equal(t, tt.reply, string(reply))
+
+			_, shape, logged := strings.Cut(logs.String(), "request shape: ")
+			assert.Equal(t, tt.want != "", logged)
+			assert.Equal(t, tt.want, strings.TrimSpace(shape))
+			assert.NotContains(t, logs.String(), "SECRET")
 		})
 	}
 }
