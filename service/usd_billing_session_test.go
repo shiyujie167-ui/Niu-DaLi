@@ -5,6 +5,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -13,12 +15,14 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -97,7 +101,9 @@ func TestUSDBillingSession(t *testing.T) {
 	assertFunds(80, 20, 20)
 	require.ErrorIs(t, PreConsumeBilling(ctx, 20, request("failed")), model.ErrUSDConflict)
 	require.NoError(t, info.Billing.Reserve(40))
-	assert.ErrorIs(t, info.Billing.ReserveBeforeSubmit(101), model.ErrUSDInsufficient)
+	var refused *types.NewAPIError
+	require.ErrorAs(t, info.Billing.ReserveBeforeSubmit(101), &refused)
+	assert.Equal(t, types.ErrorCodeInsufficientUserQuota, refused.GetErrorCode())
 	require.NotNil(t, PreConsumeBilling(ctx, legacy+1, info))
 	assert.Equal(t, 40, info.FinalPreConsumedQuota)
 	assertFunds(60, 40, 40)
@@ -112,7 +118,7 @@ func TestUSDBillingSession(t *testing.T) {
 	assert.True(t, zero.Billing.NeedsRefund())
 	zero.Billing.Refund(ctx)
 	assert.Error(t, zero.Billing.Settle(5))
-	entries, err := model.ListUSDEntries(userID, 0, 1)
+	entries, err := model.ListUSDEntries(userID, "", 0, 1)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	assert.Equal(t, "refund", entries[0].Kind)
@@ -169,7 +175,7 @@ func TestUSDBillingSession(t *testing.T) {
 	assert.Equal(t, 30, quota)
 	require.NoError(t, SettleBilling(ctx, info, quota))
 	assertFunds(40, 0, 60)
-	entries, err = model.ListUSDEntries(userID, 0, 1)
+	entries, err = model.ListUSDEntries(userID, "", 0, 1)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	assert.Equal(t, model.USDQuote{TokenID: tokenID, Group: "same-rate", Model: "priced", Version: 1, RateBPS: 6000, PriceVersion: "p1"}, entries[0].USDQuote)
@@ -236,6 +242,87 @@ func TestUSDConsumeCountsRequestAndNamesUSD(t *testing.T) {
 	account, err := model.GetUSDAccount(userID)
 	require.NoError(t, err)
 	assert.EqualValues(t, 100_000-charge, account.Balance)
+}
+
+// A USD customer is told about money in USD, whatever currency the site shows:
+// once when the wallet drops below the threshold, and when it or a key runs out.
+func TestUSDLowBalanceIsReportedInUSD(t *testing.T) {
+	truncate(t)
+	const userID, tokenID = 725, 726
+	const dollar = relaycommon.USDQuotaPerUnit
+	require.NoError(t, model.DB.AutoMigrate(&model.USDAccount{}, &model.USDDraft{}, &model.USDEntry{}))
+	general, fetch := operation_setting.GetGeneralSetting(), system_setting.GetFetchSetting()
+	oldDisplay, oldFetch, oldRate := general.QuotaDisplayType, *fetch, operation_setting.USDExchangeRate
+	oldRemind, oldLimit, oldRedis := common.QuotaRemindEnabled, constant.NotifyLimitCount, common.RedisEnabled
+	oldClient, oldWorker := httpClient, system_setting.WorkerUrl
+	t.Cleanup(func() {
+		general.QuotaDisplayType, *fetch, operation_setting.USDExchangeRate = oldDisplay, oldFetch, oldRate
+		common.QuotaRemindEnabled, constant.NotifyLimitCount, common.RedisEnabled = oldRemind, oldLimit, oldRedis
+		httpClient, system_setting.WorkerUrl = oldClient, oldWorker
+		assert.NoError(t, model.DB.Where("user_id = ?", userID).Delete(&model.USDEntry{}).Error)
+		assert.NoError(t, model.DB.Where("user_id = ?", userID).Delete(&model.USDAccount{}).Error)
+	})
+	general.QuotaDisplayType, operation_setting.USDExchangeRate = operation_setting.QuotaDisplayTypeCNY, 7.3
+	common.QuotaRemindEnabled, constant.NotifyLimitCount, common.RedisEnabled = true, 100, false
+	fetch.EnableSSRFProtection = false
+	reminders := make(chan string, 10)
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		reminders <- string(body)
+	}))
+	t.Cleanup(server.Close)
+	httpClient, system_setting.WorkerUrl = server.Client(), ""
+
+	seedUser(t, userID, 10*dollar)
+	seedToken(t, tokenID, userID, "usd-reminder", 50*dollar)
+	rates := map[string]int{"default": 10000}
+	require.NoError(t, model.PrepareUSDAccount(userID, 0, rates, "p1"))
+	require.NoError(t, model.CreditUSD(userID, 20*dollar, "fund-reminder"))
+	require.NoError(t, model.ActivateUSDAccount(userID, 1, "p1"))
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+	start := func(ref string, hold int) (*relaycommon.RelayInfo, *types.NewAPIError) {
+		info := &relaycommon.RelayInfo{
+			UserId: userID, TokenId: tokenID, TokenKey: "usd-reminder", RequestId: ref, OriginModelName: "priced", UsingGroup: "default",
+			UserSetting: dto.UserSetting{NotifyType: dto.NotifyTypeWebhook, WebhookUrl: server.URL, QuotaWarningThreshold: 12 * dollar},
+			USD:         &relaycommon.USDPricing{Version: 1, Rates: rates, RateBPS: 10000, PriceVersion: "p1"},
+		}
+		return info, PreConsumeBilling(ctx, hold, info)
+	}
+	// Three requests at once. Their holds leave $5 to spend, but $16 remain
+	// after the first charge; the second one takes the wallet from $16 to $11.
+	var running []*relaycommon.RelayInfo
+	for _, ref := range []string{"first", "second", "third"} {
+		info, apiErr := start(ref, 5*dollar)
+		require.Nil(t, apiErr)
+		running = append(running, info)
+	}
+	for i, charge := range []int{4 * dollar, 5 * dollar, 2 * dollar} {
+		require.NoError(t, SettleBilling(ctx, running[i], charge))
+		require.NoError(t, SettleBilling(ctx, running[i], charge), "a repeated settlement is not another charge")
+	}
+	select {
+	case reminder := <-reminders:
+		assert.Contains(t, reminder, "$11.000000")
+		assert.NotContains(t, reminder, "¥")
+	case <-time.After(5 * time.Second):
+		t.Fatal("no low-balance reminder")
+	}
+	select {
+	case reminder := <-reminders:
+		t.Fatalf("reminded twice: %s", reminder)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	_, apiErr := start("too-expensive", 10*dollar)
+	require.NotNil(t, apiErr)
+	assert.Equal(t, types.ErrorCodeInsufficientUserQuota, apiErr.GetErrorCode())
+	assert.Contains(t, apiErr.Error(), "$9.000000")
+	_, apiErr = start("beyond-the-key", 40*dollar)
+	require.NotNil(t, apiErr)
+	assert.Equal(t, types.ErrorCodePreConsumeTokenQuotaFailed, apiErr.GetErrorCode())
+	assert.Contains(t, apiErr.Error(), "need quota: $40.000000")
+	assert.NotContains(t, apiErr.Error(), "¥")
 }
 
 // journalOutage fails journal transactions the way a database outage does: the

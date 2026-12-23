@@ -21,7 +21,12 @@ import { useTranslation } from 'react-i18next'
 import { QuotaDetailsPopover } from '@/components/quota-details-popover'
 import { Progress } from '@/components/ui/progress'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatQuotaWithCurrency, getCurrencyDisplay } from '@/lib/currency'
+import {
+  formatQuotaWithCurrency,
+  formatUSDUnits,
+  getCurrencyDisplay,
+  USD_SYMBOL,
+} from '@/lib/currency'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -38,19 +43,20 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
   const { t, i18n } = useTranslation()
   useSystemConfigStore((state) => state.config.currency)
   const { meta: currency } = getCurrencyDisplay()
-  const quotaUnit = currency.kind === 'tokens' ? t('Tokens') : currency.symbol
-  const used = props.apiKey.used_quota
+  const isUSD = props.apiKey.used_usd_units !== undefined
+  const siteUnit = currency.kind === 'tokens' ? t('Tokens') : currency.symbol
+  const quotaUnit = isUSD ? USD_SYMBOL : siteUnit
+  const formatAmount = isUSD ? formatUSDUnits : formatQuotaWithCurrency
+  const used = props.apiKey.used_usd_units ?? props.apiKey.used_quota
   const remaining = props.apiKey.remain_quota
   const total = used + remaining
   const hasProgress = !props.apiKey.unlimited_quota && total > 0
   const percentage = hasProgress
     ? Math.min(100, Math.max(0, (remaining / total) * 100))
     : 0
-  const formattedUsed = formatQuotaWithCurrency(used, { showSymbol: false })
-  const formattedRemaining = formatQuotaWithCurrency(remaining, {
-    showSymbol: false,
-  })
-  const formattedTotal = formatQuotaWithCurrency(total, { showSymbol: false })
+  const formattedUsed = formatAmount(used, { showSymbol: false })
+  const formattedRemaining = formatAmount(remaining, { showSymbol: false })
+  const formattedTotal = formatAmount(total, { showSymbol: false })
   const formattedPercentage = new Intl.NumberFormat(
     toIntlLocale(i18n.resolvedLanguage || i18n.language),
     { maximumFractionDigits: 1 }
@@ -87,6 +93,17 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
     })
   }
 
+  let description = props.apiKey.unlimited_quota
+    ? t(
+        'This API key has no quota limit. Requests still require available wallet or subscription quota.'
+      )
+    : t(
+        'Total = used + remaining. It is not an initial allocation or a periodic budget; changing the remaining quota changes the total and percentage.'
+      )
+  if (isUSD) {
+    description += ` ${t('Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs.')}`
+  }
+
   return (
     <QuotaDetailsPopover
       title={`${t('Quota')} (${quotaUnit})`}
@@ -96,15 +113,7 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
           : triggerLabel
       }
       details={details}
-      description={
-        props.apiKey.unlimited_quota
-          ? t(
-              'This API key has no quota limit. Requests still require available wallet or subscription quota.'
-            )
-          : t(
-              'Total = used + remaining. It is not an initial allocation or a periodic budget; changing the remaining quota changes the total and percentage.'
-            )
-      }
+      description={description}
       className={
         props.variant === 'card' ? 'space-y-2.5' : 'max-w-45 space-y-1.5'
       }

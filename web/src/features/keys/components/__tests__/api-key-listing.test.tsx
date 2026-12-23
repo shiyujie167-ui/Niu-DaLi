@@ -80,9 +80,10 @@ await i18n.init({
 const clients: QueryClient[] = []
 
 function QuotaTable(props: { apiKey: ApiKey }) {
-  const columns = useApiKeysColumns(now).filter(
-    (column) => column.id === 'quota'
-  )
+  const columns = useApiKeysColumns(
+    now,
+    props.apiKey.used_usd_units !== undefined
+  ).filter((column) => column.id === 'quota')
   const table = useReactTable({
     columns,
     data: [props.apiKey],
@@ -524,4 +525,50 @@ it('keeps mobile quota readable and opens complete model and IP restrictions by 
   details = await screen.findByRole('dialog')
   expect(within(details).getByText('192.0.2.1')).toBeVisible()
   expect(within(details).getByText('2001:db8::1')).toBeVisible()
+})
+
+it('shows the keys of a customer who pays in USD in dollars on a site that displays CNY', async () => {
+  useSystemConfigStore.getState().setConfig({
+    currency: {
+      ...DEFAULT_CURRENCY_CONFIG,
+      quotaDisplayType: 'CNY',
+      usdExchangeRate: 7,
+    },
+  })
+  // used_quota mixes the site currency from before the switch with USD.
+  await renderKeysPage(1, {
+    remain_quota: 1_000_000,
+    used_quota: 60_000_000,
+    used_usd_units: 3_000_000,
+  })
+  expect(
+    screen.getByRole('columnheader', { name: 'Quota ($)' })
+  ).toBeInTheDocument()
+  await userEvent.click(
+    screen.getByRole('button', {
+      name: 'Remaining 2; Remaining percentage 25%; Used amount 6',
+    })
+  )
+  const detail = await screen.findByRole('dialog')
+  expect(detail).toHaveTextContent('Quota ($)')
+  expect(within(detail).getByText('8')).toBeInTheDocument()
+  expect(detail).toHaveTextContent('only counts USD charges')
+})
+
+it('keeps the site currency for everybody else, and shows a USD key without charges as unused', () => {
+  useSystemConfigStore.getState().setConfig({
+    currency: {
+      ...DEFAULT_CURRENCY_CONFIG,
+      quotaDisplayType: 'CNY',
+      usdExchangeRate: 7,
+    },
+  })
+  const { unmount } = renderQuota({ ...key, unlimited_quota: true })
+  expect(
+    screen.getByRole('columnheader', { name: 'Quota (¥)' })
+  ).toBeInTheDocument()
+  expect(screen.getByRole('button')).toHaveTextContent('Unlimited840')
+  unmount()
+  renderQuota({ ...key, unlimited_quota: true, used_usd_units: 0 })
+  expect(screen.getByRole('button')).toHaveTextContent('Unlimited0')
 })

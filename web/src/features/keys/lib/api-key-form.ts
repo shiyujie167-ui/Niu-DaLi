@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 import { z } from 'zod'
 
+import { USD_UNITS_PER_DOLLAR } from '@/lib/currency'
 import { parseQuotaFromDollars, quotaUnitsToDollars } from '@/lib/format'
 
 import { DEFAULT_GROUP } from '../constants'
@@ -137,15 +138,21 @@ export function getApiKeyFormDefaultValues(
 
 /**
  * Transform form data to API payload
+ *
+ * @param isUSD - The customer pays in USD, so the quota was entered in dollars
+ *   whatever currency the site displays.
  */
 export function transformFormDataToPayload(
-  data: ApiKeyFormValues
+  data: ApiKeyFormValues,
+  isUSD = false
 ): ApiKeyFormData {
+  const amount = data.remain_quota_dollars || 0
+  const units = isUSD
+    ? Math.round(amount * USD_UNITS_PER_DOLLAR)
+    : parseQuotaFromDollars(amount)
   return {
     name: data.name,
-    remain_quota: data.unlimited_quota
-      ? 0
-      : parseQuotaFromDollars(data.remain_quota_dollars || 0),
+    remain_quota: data.unlimited_quota ? 0 : units,
     expired_time: data.expired_time
       ? Math.floor(data.expired_time.getTime() / 1000)
       : -1,
@@ -169,7 +176,8 @@ export function transformFormDataToPayload(
 export function transformApiKeyToFormDefaults(
   apiKey: ApiKey,
   availableAutoGroups: string[] = [],
-  maxAutoGroups = 5
+  maxAutoGroups = 5,
+  isUSD = false
 ): ApiKeyFormValues {
   const availableSet = new Set(availableAutoGroups)
   const storedAutoGroups = apiKey.auto_groups ?? []
@@ -177,12 +185,13 @@ export function transformApiKeyToFormDefaults(
     .filter((group) => availableSet.has(group))
     .slice(0, Math.max(0, maxAutoGroups))
   const autoGroupsMode = storedAutoGroups.length > 0 ? 'custom' : 'inherit'
+  const remaining = isUSD
+    ? apiKey.remain_quota / USD_UNITS_PER_DOLLAR
+    : quotaUnitsToDollars(apiKey.remain_quota)
 
   return {
     name: apiKey.name,
-    remain_quota_dollars: apiKey.unlimited_quota
-      ? 0
-      : quotaUnitsToDollars(apiKey.remain_quota),
+    remain_quota_dollars: apiKey.unlimited_quota ? 0 : remaining,
     expired_time:
       apiKey.expired_time > 0 ? new Date(apiKey.expired_time * 1000) : null,
     unlimited_quota: apiKey.unlimited_quota,

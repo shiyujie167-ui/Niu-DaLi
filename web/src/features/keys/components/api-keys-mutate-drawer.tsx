@@ -63,6 +63,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { RelatedPolicyLink } from '@/features/system-settings/request-policies/related-policy-link'
+import { useWalletOwner } from '@/features/usd-billing/api'
 import { useStatus } from '@/hooks/use-status'
 import { getUserModels, getUserGroups } from '@/lib/api'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
@@ -117,6 +118,13 @@ export function ApiKeysMutateDrawer({
     null
   )
   const defaultUseAutoGroup = status?.default_use_auto_group === true
+  const usdSite =
+    status?.usd_billing_enabled === true ||
+    status?.usd_billing_readonly === true
+  const owner = useWalletOwner(open && usdSite)
+  const isUSD = usdSite && owner.data?.usd_billing === true
+  // Until this is known, an amount could be saved in the wrong currency.
+  const currencyPending = statusLoading || (usdSite && !owner.data)
 
   // Fetch models
   const { data: modelsData } = useQuery({
@@ -223,7 +231,7 @@ export function ApiKeysMutateDrawer({
       return
     }
     if (isUpdate && (!apiKeyFetched || apiKeyFetching)) return
-    if (!isUpdate && statusLoading) return
+    if (currencyPending) return
 
     const target = isUpdate && currentRow ? `update:${currentRow.id}` : 'create'
     if (initializedTarget === target) return
@@ -233,7 +241,8 @@ export function ApiKeysMutateDrawer({
           transformApiKeyToFormDefaults(
             apiKeyData.data,
             availableAutoGroupNames,
-            maxAutoGroups
+            maxAutoGroups,
+            isUSD
           )
         )
         setInitializedTarget(target)
@@ -250,7 +259,8 @@ export function ApiKeysMutateDrawer({
     currentRow,
     form,
     defaultUseAutoGroup,
-    statusLoading,
+    currencyPending,
+    isUSD,
     backendHasAuto,
     groupsFetched,
     groupsFetching,
@@ -290,7 +300,7 @@ export function ApiKeysMutateDrawer({
   const onSubmit = async (data: ApiKeyFormValues) => {
     setIsSubmitting(true)
     try {
-      const basePayload = transformFormDataToPayload(data)
+      const basePayload = transformFormDataToPayload(data, isUSD)
 
       if (isUpdate && currentRow) {
         const result = await updateApiKey({
@@ -361,8 +371,8 @@ export function ApiKeysMutateDrawer({
   }
 
   const { meta: currencyMeta } = getCurrencyDisplay()
-  const currencyLabel = getCurrencyLabel()
-  const tokensOnly = currencyMeta.kind === 'tokens'
+  const currencyLabel = isUSD ? 'USD' : getCurrencyLabel()
+  const tokensOnly = !isUSD && currencyMeta.kind === 'tokens'
   const quotaLabel = t('Quota ({{currency}})', { currency: currencyLabel })
   const quotaPlaceholder = tokensOnly
     ? t('Enter quota in tokens')

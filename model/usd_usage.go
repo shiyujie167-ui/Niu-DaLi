@@ -137,3 +137,46 @@ func addUSDUsage(tx *gorm.DB, hour int64, usage []USDUsage) error {
 	}
 	return nil
 }
+
+// USDUsageByToken returns what the given keys of a customer were charged; a key
+// without charges is missing. A busy customer is charged 100,000 times a day, so
+// the collected usage covers all but the last minutes, and only the entries since
+// then are added up.
+func USDUsageByToken(userID int, tokenIDs []int) (map[int]int64, error) {
+	spent := make(map[int]int64)
+	if len(tokenIDs) == 0 {
+		return spent, nil
+	}
+	type tokenUnits struct {
+		CollectedUntil int64
+		TokenID        int
+		Units          int64
+	}
+	// One statement reads the cursor and the usage it stands for.
+	var collected []tokenUnits
+	err := DB.Table("usd_usage_cursors").
+		Select("collected_until, COALESCE(token_id, 0) AS token_id, COALESCE(SUM(usd_units), 0) AS units").
+		Joins("LEFT JOIN usd_usages ON user_id = ? AND token_id IN ?", userID, tokenIDs).
+		Group("collected_until, usd_usages.token_id").Scan(&collected).Error
+	if err != nil {
+		return nil, err
+	}
+	var collectedUntil int64
+	for _, row := range collected {
+		collectedUntil = row.CollectedUntil
+		if row.TokenID > 0 {
+			spent[row.TokenID] = row.Units
+		}
+	}
+	var recent []tokenUnits
+	err = DB.Model(&USDEntry{}).Select("token_id, SUM(amount) AS units").
+		Where("user_id = ? AND kind = ? AND token_id IN ? AND created_at >= ?", userID, "settle", tokenIDs, collectedUntil).
+		Group("token_id").Scan(&recent).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range recent {
+		spent[row.TokenID] += row.Units
+	}
+	return spent, nil
+}

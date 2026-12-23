@@ -26,6 +26,8 @@ const { I18nextProvider, initReactI18next } = await import('react-i18next')
 const { QueryClient, QueryClientProvider } =
   await import('@tanstack/react-query')
 const { api } = await import('@/lib/api')
+const { useAuthStore } = await import('@/stores/auth-store')
+const { useSystemConfigStore } = await import('@/stores/system-config-store')
 const { ApiKeysProvider } = await import('../api-keys-provider')
 const { ApiKeysMutateDrawer } = await import('../api-keys-mutate-drawer')
 
@@ -423,4 +425,116 @@ describe('API keys mutate drawer user quota query switch', () => {
     await waitFor(() => expect(createdPayloads).toHaveLength(1))
     expect(createdPayloads[0]?.allow_user_quota_query).toBe(false)
   })
+})
+
+describe('API keys mutate drawer quota currency', () => {
+  const limitedKey: ApiKey = {
+    id: 5,
+    name: 'limited',
+    key: '',
+    status: 1,
+    remain_quota: 1_234_567,
+    used_quota: 0,
+    unlimited_quota: false,
+    expired_time: -1,
+    created_time: 1,
+    accessed_time: 0,
+    group: 'default',
+    auto_groups: [],
+    cross_group_retry: false,
+    model_limits_enabled: false,
+    model_limits: '',
+    allow_ips: '',
+    allow_user_quota_query: true,
+  }
+
+  async function renderEditDrawer(usdBilling: boolean) {
+    installApiFixtures([])
+    const getFixture = apiClient.get
+    let answerSelf!: () => void
+    const selfAnswered = new Promise<void>((resolve) => {
+      answerSelf = resolve
+    })
+    apiClient.get = async (url) => {
+      if (url === '/api/status') {
+        const status = {
+          usd_billing_enabled: true,
+          quota_display_type: 'CNY',
+          usd_exchange_rate: 7,
+          quota_per_unit: 500_000,
+        }
+        return { data: { data: status } }
+      }
+      if (url === '/api/token/5') {
+        return { data: { success: true, data: limitedKey } }
+      }
+      if (url === '/api/user/self') {
+        await selfAnswered
+        const self = { id: 7, username: 'example', usd_billing: usdBilling }
+        return { data: { success: true, data: self } }
+      }
+      return getFixture(url)
+    }
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 7, username: 'example', role: 1 })
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    renderedDrawer = { queryClient }
+    render(
+      <QueryClientProvider client={queryClient}>
+        <I18nextProvider i18n={i18n}>
+          <ApiKeysProvider>
+            <ApiKeysMutateDrawer
+              open
+              currentRow={limitedKey}
+              onOpenChange={() => undefined}
+            />
+          </ApiKeysProvider>
+        </I18nextProvider>
+      </QueryClientProvider>
+    )
+    await waitFor(() =>
+      expect(queryClient.getQueryData(['api-key', 5])).toBeTruthy()
+    )
+    // Which currency the amount is in is not known yet.
+    expect(findButton('Save changes', true)).toBeDisabled()
+    await act(async () => answerSelf())
+    await waitFor(() => expect(findButton('Save changes', true)).toBeEnabled())
+    return put
+  }
+
+  afterEach(() => {
+    useAuthStore.getState().auth.reset()
+    useSystemConfigStore.setState(useSystemConfigStore.getInitialState(), true)
+  })
+
+  test.each([
+    { usdBilling: true, label: 'USD', shown: 2.469134, saved: 2_000_000 },
+    { usdBilling: false, label: 'CNY', shown: 17.283938, saved: 285_714 },
+  ])(
+    'reads and saves the quota in $label',
+    async ({ usdBilling, label, shown, saved }) => {
+      const put = await renderEditDrawer(usdBilling)
+      const input = screen.getByRole<HTMLInputElement>('spinbutton')
+      expect(input.valueAsNumber).toBeCloseTo(shown, 6)
+      expect(
+        screen.getByText(`Enter the quota amount in ${label}`)
+      ).toBeVisible()
+      fireEvent.click(findButton('Save changes', true))
+      await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+      expect(put.mock.calls[0][1]).toMatchObject({ remain_quota: 1_234_567 })
+      await waitFor(() =>
+        expect(findButton('Save changes', true)).toBeEnabled()
+      )
+      fireEvent.change(input, { target: { value: '4' } })
+      fireEvent.click(findButton('Save changes', true))
+      await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+      expect(put.mock.calls[1][1]).toMatchObject({ remain_quota: saved })
+    }
+  )
 })

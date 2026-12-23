@@ -32,7 +32,12 @@ import {
   SettingsControlGroup,
   SettingsSwitchField,
 } from '@/features/system-settings/components/settings-form-layout'
-import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
+import {
+  formatUSDUnits,
+  getCurrencyDisplay,
+  getCurrencyLabel,
+  USD_UNITS_PER_DOLLAR,
+} from '@/lib/currency'
 import {
   formatQuota,
   parseQuotaFromDollars,
@@ -51,6 +56,17 @@ const NOTIFICATION_ICONS: Record<NotifyType, typeof Mail> = {
   webhook: Webhook,
   bark: Bell,
   gotify: Server,
+}
+
+// The threshold is stored in the units of the wallet the user pays from.
+function toAmount(units: number, isUSD: boolean): number {
+  return isUSD ? units / USD_UNITS_PER_DOLLAR : quotaUnitsToDollars(units)
+}
+
+function toUnits(amount: number, isUSD: boolean): number {
+  return isUSD
+    ? Math.round(amount * USD_UNITS_PER_DOLLAR)
+    : parseQuotaFromDollars(amount)
 }
 
 // ============================================================================
@@ -78,6 +94,7 @@ export function NotificationTab({
   const [loading, setLoading] = useState(false)
   const [settings, setSettings] = useState(() => normalizeUserSettings())
   const [thresholdInput, setThresholdInput] = useState('')
+  const isUSD = profile?.usd_billing === true
 
   // Update form field helper
   const updateField = useCallback(
@@ -97,11 +114,11 @@ export function NotificationTab({
       // 0 means the site default and shows as an empty input.
       setThresholdInput(
         next.quota_warning_threshold
-          ? String(quotaUnitsToDollars(next.quota_warning_threshold))
+          ? String(toAmount(next.quota_warning_threshold, isUSD))
           : ''
       )
     }
-  }, [profile])
+  }, [profile, isUSD])
 
   const handleSave = async () => {
     try {
@@ -128,7 +145,7 @@ export function NotificationTab({
   const quotaWarningEnabled = settings.quota_warning_enabled ?? true
   const channelNotifyEnabled =
     settings.channel_notify_enabled ?? role >= ROLE.SUPER_ADMIN
-  const tokensOnly = getCurrencyDisplay().meta.kind === 'tokens'
+  const tokensOnly = !isUSD && getCurrencyDisplay().meta.kind === 'tokens'
 
   return (
     <div className='space-y-4 sm:space-y-6'>
@@ -339,7 +356,8 @@ export function NotificationTab({
                   {quotaWarningEnabled && (
                     <SettingsControlChildren className='space-y-1.5 pb-1'>
                       <Label htmlFor='threshold'>
-                        {t('Reminder threshold')} ({getCurrencyLabel()})
+                        {t('Reminder threshold')} (
+                        {isUSD ? 'USD' : getCurrencyLabel()})
                       </Label>
                       <Input
                         id='threshold'
@@ -355,16 +373,18 @@ export function NotificationTab({
                             'quota_warning_threshold',
                             value.trim() === ''
                               ? 0
-                              : parseQuotaFromDollars(Number(value))
+                              : toUnits(Number(value), isUSD)
                           )
                         }}
                         placeholder={String(
-                          quotaUnitsToDollars(quotaRemindThreshold)
+                          toAmount(quotaRemindThreshold, isUSD)
                         )}
                       />
                       <p className='text-muted-foreground text-xs'>
                         {t('Leave empty to use the site default ({{amount}})', {
-                          amount: formatQuota(quotaRemindThreshold),
+                          amount: isUSD
+                            ? formatUSDUnits(quotaRemindThreshold)
+                            : formatQuota(quotaRemindThreshold),
                         })}
                       </p>
                     </SettingsControlChildren>

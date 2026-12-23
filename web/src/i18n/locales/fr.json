@@ -8608,6 +8608,10 @@
     "{{count}} samples": "{{count}} échantillons",
     "{{online}} of {{total}} online": "{{online}} sur {{total}} en ligne",
     "{{hours}}h covered": "{{hours}} h couvertes",
-    "{{covered}}h of {{hours}}h covered": "{{covered}} h couvertes sur {{hours}} h"
+    "{{covered}}h of {{hours}}h covered": "{{covered}} h couvertes sur {{hours}} h",
+    "Top-up records": "Historique des recharges",
+    "Balance after top-up": "Solde après recharge",
+    "Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs.": "Le montant utilisé ne compte que les débits en USD. Les dépenses antérieures dans la devise d’origine figurent dans les journaux d’utilisation.",
+    "This customer pays in USD and cannot spend this original wallet. Add funds under USD billing.": "Ce client paie en USD et ne peut pas dépenser ce portefeuille d’origine. Ajoutez des fonds dans « Facturation en USD »."
   }
 }

@@ -31,7 +31,9 @@ func answerUSDBilling(c *gin.Context, usage bool) bool {
 			return true
 		}
 		expires = max(t.ExpiredTime, 0)
-		spent, err = model.USDTokenSpent(id, t.Id)
+		var byToken map[int]int64
+		byToken, err = model.USDUsageByToken(id, []int{t.Id})
+		spent = byToken[t.Id]
 		limit = spent + int64(t.RemainQuota)
 		if t.UnlimitedQuota {
 			limit = 100000000 * relaycommon.USDQuotaPerUnit

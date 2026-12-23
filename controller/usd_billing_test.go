@@ -28,7 +28,7 @@ func TestUSDAccountHTTP(t *testing.T) {
 	t.Setenv("TEST_MANAGE_USER_DIALECT", "sqlite")
 	db := setupManageUserTestDB(t)
 	t.Cleanup(service.PreserveUSDBilling())
-	require.NoError(t, db.AutoMigrate(&model.USDAccount{}, &model.USDDraft{}, &model.USDEntry{}, &model.Token{}, &model.Channel{}, &model.UserSubscription{}))
+	require.NoError(t, db.AutoMigrate(&model.USDAccount{}, &model.USDDraft{}, &model.USDEntry{}, &model.USDUsage{}, &model.USDUsageCursor{}, &model.Token{}, &model.Channel{}, &model.UserSubscription{}))
 	const user = 501
 	const legacy = 502
 	const legacyQuota = 50 * relaycommon.USDQuotaPerUnit
@@ -90,6 +90,10 @@ func TestUSDAccountHTTP(t *testing.T) {
 	router.GET("/api/user/self", GetSelf)
 	router.GET("/api/user/:id", GetUser)
 	router.GET("/api/log/stat", GetLogsStat)
+	router.GET("/api/token/", GetAllTokens)
+	router.GET("/api/token/search", SearchTokens)
+	router.GET("/api/token/:id", GetToken)
+	router.GET("/api/usage/token/", GetTokenUsage)
 	router.GET("/subscription", GetSubscription)
 	router.GET("/usage", GetUsage)
 	router.POST("/voucher", RequireLegacyWallet, func(c *gin.Context) { c.Status(http.StatusNoContent) })
@@ -218,13 +222,12 @@ func TestUSDAccountHTTP(t *testing.T) {
 	require.Contains(t, send("GET", "/subscription", "", 200), `"hard_limit_usd":10`)
 	require.Contains(t, send("GET", "/usage", "", 200), `"total_usage":100`)
 	common.DisplayTokenStatEnabled = true
-	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctxBody := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(ctxBody)
 	ctx.Set("id", user)
 	ctx.Set("token_id", token.Id)
 	require.True(t, answerUSDBilling(ctx, true))
-	spent, err := model.USDTokenSpent(user, token.Id)
-	require.NoError(t, err)
-	require.EqualValues(t, relaycommon.USDQuotaPerUnit, spent)
+	require.Contains(t, ctxBody.Body.String(), `"total_usage":100`)
 	require.Contains(t, send("GET", "/api/user/self/usd?limit=1", "", 200), `"has_more":true`)
 	require.Contains(t, send("GET", "/api/user/self/usd?limit=1", "", 200), `"list_usd":"4"`)
 	u, err = model.GetUserById(user, false)
@@ -246,7 +249,45 @@ func TestUSDAccountHTTP(t *testing.T) {
 		require.Equal(t, 1, strings.Count(users, wallet), users)
 	}
 	require.Contains(t, send("GET", "/api/log/stat", "", 200), `"usd_used":"1"`)
+	// Rollback checks need the open holds. Counting them reads every charge, so
+	// nobody else gets them, whether or not they ask.
+	require.Contains(t, send("GET", endpoint+"?open_reservations=true", "", 200), `"open_reservations":0`)
+	require.NotContains(t, send("GET", endpoint, "", 200), "open_reservations")
 	role, id = common.RoleCommonUser, user
+	require.NotContains(t, send("GET", "/api/user/self/usd?open_reservations=true", "", 200), "open_reservations")
+	// Top-ups can be listed apart from the charges that bury them.
+	send("GET", "/api/user/self/usd?kind=settle", "", 400)
+	topUps := send("GET", "/api/user/self/usd?kind=credit&limit=1", "", 200)
+	require.Contains(t, topUps, `"has_more":false`)
+	require.Contains(t, topUps, `"reference":"synthetic-order-1"`)
+	require.NotContains(t, topUps, `"kind":"settle"`)
+	// A key reports its USD charges apart from used_quota, which also holds the
+	// site currency spent before the switch.
+	for _, route := range []string{"/api/token/", "/api/token/search?keyword=" + token.Name, fmt.Sprintf("/api/token/%d", token.Id)} {
+		require.Contains(t, send("GET", route, "", 200), `"used_usd_units":500000`, route)
+	}
+	// Tools that hold only the key see the same amounts, and the USD wallet when
+	// the key may show it. The key's own budget is untouched by the wallet.
+	require.NoError(t, db.Model(&model.Token{}).Where("id IN ?", []int{token.Id, legacyToken.Id}).Update("allow_user_quota_query", true).Error)
+	keyUsage := func(key string) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/api/usage/token/", nil)
+		req.Header.Set("Authorization", "Bearer sk-"+key)
+		router.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code)
+		return w.Body.String()
+	}
+	usage := keyUsage(token.Key)
+	require.Contains(t, usage, `"billing_currency":"USD"`)
+	require.Contains(t, usage, `"total_used":500000,"unlimited_quota"`)
+	require.Contains(t, usage, `"user_quota":{"total_available":4500000,"total_used":500000}`)
+	legacyUsage := keyUsage(legacyToken.Key)
+	require.NotContains(t, legacyUsage, "billing_currency")
+	require.Contains(t, legacyUsage, fmt.Sprintf(`"user_quota":{"total_available":%d,`, legacyQuota))
+	id = legacy
+	require.NotContains(t, send("GET", "/api/token/", "", 200), "used_usd_units")
+	id = user
 	// Send the identical payload through the same mock with no USD enrollment.
 	// The other customer still pays the retail $28 equivalent (no 25% rate).
 	id = legacy
@@ -266,7 +307,7 @@ func TestUSDAccountHTTP(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, account.Balance, afterReject.Balance)
 	require.Zero(t, afterReject.Held)
-	rows, err := model.ListUSDEntries(user, 0, 1)
+	rows, err := model.ListUSDEntries(user, "", 0, 1)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, "refund", rows[0].Kind)
@@ -288,7 +329,7 @@ func TestUSDAccountHTTP(t *testing.T) {
 		fixtureModel = price.model
 		reply := send("POST", "/v1/chat/completions", strings.Replace(request, "gpt-4o", price.model, 1), 200)
 		require.Contains(t, reply, "done")
-		tx, err := model.ListUSDEntries(user, 0, 1)
+		tx, err := model.ListUSDEntries(user, "", 0, 1)
 		require.NoError(t, err)
 		require.Len(t, tx, 1)
 		require.Equal(t, "settle", tx[0].Kind)

@@ -77,7 +77,15 @@ func (f *usdFunding) PreConsume(amount int) error {
 }
 
 func (f *usdFunding) Settle(delta int) error {
-	return model.SettleUSD(f.userID, f.requestID, int64(f.reserved)+int64(delta), *f.quote, f.info.USD.ListUSD)
+	charge := int64(f.reserved) + int64(delta)
+	account, err := model.SettleUSD(f.userID, f.requestID, charge, *f.quote, f.info.USD.ListUSD)
+	if account != nil {
+		// Count what other requests hold as unspent. Only charges move that sum,
+		// so of many at once exactly one crosses the threshold.
+		left := account.Balance + account.Held
+		sendQuotaReminder(f.info, left+charge, left)
+	}
+	return err
 }
 
 func (f *usdFunding) Refund() error {
@@ -338,7 +346,10 @@ func (s *BillingSession) reserveTokenThenFunding(amount int) *types.NewAPIError 
 				retryUSD(usd.userID, usd.requestID, usd.Refund, nil)
 			}
 			if errors.Is(err, model.ErrUSDInsufficient) {
-				return types.NewErrorWithStatusCode(model.ErrUSDInsufficient, types.ErrorCodeInsufficientUserQuota, http.StatusForbidden, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+				if account, accountErr := model.GetUSDAccount(usd.userID); accountErr == nil && account != nil {
+					err = errors.New(i18n.Translate(s.lang, i18n.MsgQuotaUserInsufficient, map[string]any{"Remaining": formatChargeQuota(s.relayInfo, int(account.Balance))}))
+				}
+				return types.NewErrorWithStatusCode(err, types.ErrorCodeInsufficientUserQuota, http.StatusForbidden, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 			}
 			if errors.Is(err, model.ErrUSDConflict) {
 				return types.NewErrorWithStatusCode(model.ErrUSDConflict, types.ErrorCodeModelPriceError, http.StatusConflict, types.ErrOptionWithSkipRetry())

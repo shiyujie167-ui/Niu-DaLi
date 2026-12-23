@@ -61,6 +61,9 @@ func TestUSDUsageDatabaseMatrix(t *testing.T) {
 			require.NoError(t, collectUSDUsage(hour), "nobody pays in USD yet")
 			require.NoError(t, db.Create(&USDAccount{UserID: usdUser, Rates: map[string]int{}}).Error)
 			require.NoError(t, collectUSDUsage(hour), "nothing is charged yet")
+			spentEarly, err := USDUsageByToken(usdUser, []int{11})
+			require.NoError(t, err, "no collection has run yet")
+			assert.Empty(t, spentEarly)
 			require.NoError(t, db.Create(&USDEntry{UserID: usdUser, Kind: "credit", Amount: 1, Delta: 1, Balance: 1, CreatedAt: hour + 10}).Error)
 			unpriced := charge(hour+30, "model-a", 1, 0)
 			unpriced.Other = `{"billing_source":"wallet"}`
@@ -116,6 +119,26 @@ func TestUSDUsageDatabaseMatrix(t *testing.T) {
 			require.NoError(t, edited.Update())
 			require.NoError(t, db.Save(edited).Error)
 			assert.Equal(t, map[int]int64{1: 4_294_967_601, 2: 70}, usedUSDUnits(t))
+
+			// What a key was charged is the collected part plus the entries that
+			// are not collected yet.
+			settled := func(token int, at, units int64) USDEntry {
+				reference := fmt.Sprintf("req-%d-%d", token, at)
+				return USDEntry{UserID: usdUser, Kind: "settle", Reference: reference, JournalKey: reference, Amount: units, CreatedAt: at, USDQuote: USDQuote{TokenID: token}}
+			}
+			other := settled(11, hour+7800, 999)
+			other.UserID, other.JournalKey = cnyUser, "other-user"
+			reserved := settled(11, hour+7801, 999)
+			reserved.Kind = "reserve"
+			require.NoError(t, db.Create(&[]USDEntry{
+				settled(11, hour+7600, 9), settled(11, hour+7700, 4), settled(11, hour+7750, 3), settled(12, hour+7750, 8), other, reserved,
+			}).Error)
+			spent, err := USDUsageByToken(usdUser, []int{11, 12, 13})
+			require.NoError(t, err)
+			assert.Equal(t, map[int]int64{11: 4_294_967_678, 12: 8}, spent)
+			spent, err = USDUsageByToken(usdUser, nil)
+			require.NoError(t, err)
+			assert.Empty(t, spent)
 
 			require.NoError(t, db.Create(&Token{Id: 11, UserId: usdUser, Key: "sk-token", Name: "primary"}).Error)
 			seen := QuotaData{UserID: usdUser, Username: "dollar", ModelName: "model-a", CreatedAt: hour, UseGroup: "vip", TokenID: 11, ChannelID: 1, NodeName: "node-a", Count: 2, TokenUsed: 20}

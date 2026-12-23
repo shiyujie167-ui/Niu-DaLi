@@ -216,7 +216,8 @@ func CloseUSDHold(hold USDEntry, charge int64, charged bool) (closed bool, err e
 	if charged {
 		entry.Kind, entry.Amount, entry.USDQuote = "settle", charge, hold.USDQuote
 	}
-	return postUSD(entry, false)
+	account, err := postUSD(entry, false)
+	return account != nil, err
 }
 
 // PrepareUSDRollback validates a previously paused account. Never report
@@ -396,12 +397,18 @@ func SetUSDRates(userID, expectedVersion int, rates map[string]int, priceVersion
 	return nil
 }
 
-func ListUSDEntries(userID, offset, limit int) ([]USDEntry, error) {
+// ListUSDEntries returns the newest entries first, of one kind unless kind is
+// empty.
+func ListUSDEntries(userID int, kind string, offset, limit int) ([]USDEntry, error) {
 	if userID <= 0 || offset < 0 || limit <= 0 {
 		return nil, ErrUSDInvalid
 	}
+	query := DB.Where("user_id = ?", userID)
+	if kind != "" {
+		query = query.Where("kind = ?", kind)
+	}
 	var entries []USDEntry
-	err := DB.Where("user_id = ?", userID).Order("id DESC").Offset(offset).Limit(limit).Find(&entries).Error
+	err := query.Order("id DESC").Offset(offset).Limit(limit).Find(&entries).Error
 	return entries, err
 }
 
@@ -432,15 +439,6 @@ func USDAccountTotals(userID int) (credits int64, spent int64, err error) {
 	return credits, spent, nil
 }
 
-func USDTokenSpent(userID, tokenID int) (int64, error) {
-	if userID <= 0 || tokenID <= 0 {
-		return 0, ErrUSDInvalid
-	}
-	var units int64
-	err := DB.Model(&USDEntry{}).Select("COALESCE(SUM(amount), 0)").Where("user_id = ? AND token_id = ? AND kind = ?", userID, tokenID, "settle").Scan(&units).Error
-	return units, err
-}
-
 // CreditUSD funds the account in use, or the draft of a prepared customer.
 func CreditUSD(userID int, amount int64, receipt string) error {
 	_, err := postUSD(USDEntry{UserID: userID, Reference: receipt, Kind: "credit", Amount: amount}, false)
@@ -459,9 +457,10 @@ func ReserveUSD(userID int, ref string, total int64, quote USDQuote) error {
 	return err
 }
 
-func SettleUSD(userID int, ref string, actual int64, quote USDQuote, listUSD string) error {
-	_, err := postUSD(USDEntry{UserID: userID, Reference: ref, Kind: "settle", Amount: actual, USDQuote: quote, ListUSD: listUSD}, false)
-	return err
+// SettleUSD returns the account right after the charge, or nil if the charge had
+// been posted before.
+func SettleUSD(userID int, ref string, actual int64, quote USDQuote, listUSD string) (*USDAccount, error) {
+	return postUSD(USDEntry{UserID: userID, Reference: ref, Kind: "settle", Amount: actual, USDQuote: quote, ListUSD: listUSD}, false)
 }
 
 func RefundUSD(userID int, ref string) error {
@@ -469,22 +468,22 @@ func RefundUSD(userID int, ref string) error {
 	return err
 }
 
-// postUSD reports whether it wrote an entry. Replaying a credit or terminal
-// entry succeeds without writing one.
-func postUSD(entry USDEntry, firstOnly bool) (posted bool, err error) {
+// postUSD returns the account as the entry left it. Replaying a credit or
+// terminal entry succeeds without writing one and returns nil.
+func postUSD(entry USDEntry, firstOnly bool) (posted *USDAccount, err error) {
 	if entry.UserID <= 0 || !validUSDLabel(entry.Reference, 128) || entry.Amount < 0 {
-		return false, ErrUSDInvalid
+		return nil, ErrUSDInvalid
 	}
 	// Credit receipts are unique across users. Request IDs are user-scoped.
 	// A fixed lowercase digest avoids collation-dependent reference matching.
 	scope := entry.UserID
 	if entry.Kind == "credit" {
 		if entry.Amount == 0 || entry.Amount > common.MaxWalletQuota {
-			return false, ErrUSDInvalid
+			return nil, ErrUSDInvalid
 		}
 		scope = 0
 	} else if entry.Amount > common.MaxQuota {
-		return false, ErrUSDInvalid
+		return nil, ErrUSDInvalid
 	}
 	entry.JournalKey = hex.EncodeToString(common.Sha256Raw(fmt.Appendf(nil, "%d:%s", scope, entry.Reference)))
 	err = DB.Transaction(func(tx *gorm.DB) error {
@@ -599,8 +598,11 @@ func postUSD(entry USDEntry, firstOnly bool) (posted bool, err error) {
 		if result.Error != nil {
 			return result.Error
 		}
-		posted = true
+		posted = &account
 		return tx.Create(&entry).Error
 	})
-	return posted && err == nil, err
+	if err != nil {
+		return nil, err
+	}
+	return posted, nil
 }

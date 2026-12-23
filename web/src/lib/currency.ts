@@ -141,9 +141,12 @@ const DEFAULT_FORMAT_OPTIONS: ResolvedCurrencyFormatOptions = {
   locale: undefined,
 }
 
+/** The symbol that formatUSDAmount and formatUSDUnits write. */
+export const USD_SYMBOL = '$'
+
 const USD_DISPLAY_META: DisplayMeta = {
   kind: 'currency',
-  symbol: '$',
+  symbol: USD_SYMBOL,
   currencyCode: 'USD',
   exchangeRate: 1,
 }

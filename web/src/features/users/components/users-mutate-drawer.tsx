@@ -502,6 +502,13 @@ export function UsersMutateDrawer({
                         <FormDescription>
                           {formatQuota(parseQuotaFromDollars(field.value || 0))}
                         </FormDescription>
+                        {currentRow?.usd_billing && (
+                          <p className='text-warning text-sm'>
+                            {t(
+                              'This customer pays in USD and cannot spend this original wallet. Add funds under USD billing.'
+                            )}
+                          </p>
+                        )}
                         <FormMessage />
                       </FormItem>
                     )}

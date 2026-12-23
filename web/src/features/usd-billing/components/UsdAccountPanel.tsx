@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useInfiniteQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
@@ -35,11 +35,13 @@ import { formatNumber } from '@/lib/format'
 import { loadAccount } from '../api'
 import { AdminForms } from './AdminForms'
 import { UsdLedger } from './UsdLedger'
+import { UsdTopUps } from './UsdTopUps'
 
 type AccountPanelProps = { id: number; adminUsername?: string }
 
 export function UsdAccountPanel(props: AccountPanelProps) {
   const { t, i18n } = useTranslation()
+  const client = useQueryClient()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const target = props.adminUsername === undefined ? 'self' : props.id
   const query = useInfiniteQuery({
@@ -84,7 +86,11 @@ export function UsdAccountPanel(props: AccountPanelProps) {
               variant='outline'
               size='sm'
               disabled={query.isFetching}
-              onClick={() => void query.refetch()}
+              onClick={() =>
+                void client.invalidateQueries({
+                  queryKey: ['usd-billing', props.id],
+                })
+              }
             >
               {t('Refresh')}
             </Button>
@@ -159,6 +165,7 @@ export function UsdAccountPanel(props: AccountPanelProps) {
       )}
       {configured && (
         <>
+          <UsdTopUps id={props.id} target={target} />
           <h3 className='font-semibold'>{t('USD ledger')}</h3>
           <UsdLedger entries={[...entries.values()]} />
           {query.hasNextPage && (

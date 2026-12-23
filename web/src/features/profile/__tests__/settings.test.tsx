@@ -21,6 +21,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  useSystemConfigStore,
+} from '@/stores/system-config-store'
 
 import { updateUserSettings } from '../api'
 import { NotificationTab } from '../components/tabs/notification-tab'
@@ -308,6 +312,45 @@ describe('notifications a user receives', () => {
     ).toHaveValue(0.002468)
     await save(onUpdate)
     expect(sentBody(put)).toMatchObject({ quota_warning_threshold: 1234 })
+  })
+
+  it('someone who pays in USD sets the threshold in USD on a site that shows CNY', async () => {
+    const { config, setConfig } = useSystemConfigStore.getState()
+    setConfig({
+      currency: {
+        ...DEFAULT_CURRENCY_CONFIG,
+        quotaDisplayType: 'CNY',
+        usdExchangeRate: 7.3,
+      },
+    })
+    const setting = { notify_type: 'email', quota_warning_threshold: 5_000_000 }
+    const put = mockSave(ROLE.USER, setting)
+    const onUpdate = vi.fn()
+    render(
+      <NotificationTab
+        profile={{
+          ...profile,
+          usd_billing: true,
+          setting: JSON.stringify(setting),
+        }}
+        onUpdate={onUpdate}
+        quotaRemindEnabled
+        quotaRemindThreshold={1000}
+      />
+    )
+    const threshold = screen.getByRole('spinbutton', {
+      name: 'Reminder threshold (USD)',
+    })
+    expect(threshold).toHaveValue(10)
+    expect(
+      screen.getByText('Leave empty to use the site default ($0.002)')
+    ).toBeInTheDocument()
+    fireEvent.change(threshold, { target: { value: '500' } })
+    await save(onUpdate)
+    expect(sentBody(put)).toMatchObject({
+      quota_warning_threshold: 250_000_000,
+    })
+    setConfig({ currency: config.currency })
   })
 
   it('turning the reminder off hides its threshold and saves the switch', async () => {

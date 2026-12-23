@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -70,6 +70,16 @@ function renderDrawer(currentRow?: User) {
 afterEach(() => {
   vi.restoreAllMocks()
   useAuthStore.getState().auth.reset()
+})
+
+it('warns that funds added to the original wallet do not reach a customer who pays in USD', async () => {
+  const warning = /cannot spend this original wallet/
+  renderDrawer({ ...target, usd_billing: true })
+  expect(await screen.findByText(warning)).toBeInTheDocument()
+  cleanup()
+  renderDrawer(target)
+  await screen.findByRole('button', { name: 'Adjust Quota' })
+  expect(screen.queryByText(warning)).not.toBeInTheDocument()
 })
 
 it('editing a user shows password strength only after a new password is typed', async () => {

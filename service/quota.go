@@ -446,7 +446,7 @@ func PreConsumeTokenQuota(relayInfo *relaycommon.RelayInfo, quota int) error {
 		if token, tokenErr := model.GetTokenByKey(relayInfo.TokenKey, false); tokenErr == nil && token != nil {
 			remainQuota = token.RemainQuota
 		}
-		return fmt.Errorf("token quota is not enough, token remain quota: %s, need quota: %s", logger.FormatQuota(remainQuota), logger.FormatQuota(quota))
+		return fmt.Errorf("token quota is not enough, token remain quota: %s, need quota: %s", formatChargeQuota(relayInfo, remainQuota), formatChargeQuota(relayInfo, quota))
 	}
 	return nil
 }
@@ -513,17 +513,23 @@ func postConsumeQuotaWithResult(relayInfo *relaycommon.RelayInfo, quota int, pre
 }
 
 func checkAndSendQuotaNotify(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int) {
+	// UserQuota is the balance before this request; quota plus
+	// preConsumedQuota is what the request finally cost.
+	balanceAfter := relayInfo.UserQuota - (quota + preConsumedQuota)
+	sendQuotaReminder(relayInfo, int64(relayInfo.UserQuota), int64(balanceAfter))
+}
+
+// sendQuotaReminder tells the user, in the background, that a charge took the
+// wallet the request is paid from below the reminder threshold.
+func sendQuotaReminder(relayInfo *relaycommon.RelayInfo, balanceBefore int64, balanceAfter int64) {
 	gopool.Go(func() {
 		userSetting := relayInfo.UserSetting
-		// UserQuota is the balance before this request; quota plus
-		// preConsumedQuota is what the request finally cost.
-		balanceAfter := relayInfo.UserQuota - (quota + preConsumedQuota)
-		if !quotaReminderDue(userSetting, int64(relayInfo.UserQuota), int64(balanceAfter)) {
+		if !quotaReminderDue(userSetting, balanceBefore, balanceAfter) {
 			return
 		}
 		lang := userSetting.Language
 		prompt := i18n.Translate(lang, i18n.MsgNotifyQuotaLowTitle)
-		content, values := quotaNotifyContent(lang, userSetting.NotifyType, prompt, logger.FormatQuota(balanceAfter))
+		content, values := quotaNotifyContent(lang, userSetting.NotifyType, prompt, formatChargeQuota(relayInfo, int(balanceAfter)))
 		err := NotifyUser(relayInfo.UserId, relayInfo.UserEmail, relayInfo.UserSetting, dto.NewNotify(dto.NotifyTypeQuotaExceed, prompt, content, values))
 		if err != nil {
 			common.SysError(common.LogText("failed to send quota notify to user %d: %s", relayInfo.UserId, err.Error()))

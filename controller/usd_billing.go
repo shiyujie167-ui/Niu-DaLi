@@ -118,7 +118,8 @@ func GetUSDBilling(c *gin.Context) {
 	}
 	offset, err := strconv.Atoi(c.DefaultQuery("offset", "0"))
 	limit, limitErr := strconv.Atoi(c.DefaultQuery("limit", "30"))
-	if err != nil || limitErr != nil || offset < 0 || limit < 1 || limit > 100 {
+	kind := c.Query("kind")
+	if err != nil || limitErr != nil || offset < 0 || limit < 1 || limit > 100 || (kind != "" && kind != "credit") {
 		usdError(c, model.ErrUSDInvalid)
 		return
 	}
@@ -155,19 +156,23 @@ func GetUSDBilling(c *gin.Context) {
 	if account != nil {
 		data["balance"] = formatUSD(account.Balance)
 		data["held"] = formatUSD(account.Held)
-		open, err := model.USDOpenReservations(user.Id)
-		if err != nil {
-			usdError(c, err)
-			return
+		if c.Param("id") != "" && c.Query("open_reservations") == "true" {
+			// Only a rollback check needs this, and it reads every entry of the
+			// customer.
+			open, err := model.USDOpenReservations(user.Id)
+			if err != nil {
+				usdError(c, err)
+				return
+			}
+			data["open_reservations"] = open
 		}
-		data["open_reservations"] = open
 		data["catalog_matches"] = account.PriceVersion == pv && pv != ""
 		if account.PriceVersion != pv || pv == "" {
 			data["models"] = []string{}
 		}
 		data["rates"] = account.Rates
 		data["version"] = account.Version
-		history, err := model.ListUSDEntries(user.Id, offset, limit+1)
+		history, err := model.ListUSDEntries(user.Id, kind, offset, limit+1)
 		if err != nil {
 			usdError(c, err)
 			return
