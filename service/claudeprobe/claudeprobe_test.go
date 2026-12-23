@@ -1075,14 +1075,20 @@ func TestReplyReaderReturnsUnusedReservation(t *testing.T) {
 
 func TestRunReadsNoMoreThanItsLimit(t *testing.T) {
 	target := newFakeServer(t, &fakeUpstream{}).target(everything)
-	target.ReplyLimit = 4 << 10
+	// Room for the first reply, which is read alone, but not for a second one.
+	// The other probes share what is left at the same time: a limit that lets some
+	// of them finish makes the coverage depend on which ones read first.
+	target.ReplyLimit = 350
 	r := newRun(target, func(Event) {})
 	report := r.execute(t.Context())
 
 	// What was read before the limit still counts, what came later does not.
 	assert.Equal(t, StatusPass, r.checks["connect"].Status)
+	for _, id := range []string{"iq", "injection", "sig_fresh", "tools"} {
+		assert.Equal(t, StatusUnknown, r.checks[id].Status, id)
+	}
 	assert.Equal(t, LevelInsufficient, report.Level)
-	assert.LessOrEqual(t, r.unread.Load(), int64(0))
+	assert.Zero(t, r.unread.Load())
 }
 
 // An endpoint picks the size of its replies, and the run keeps the evidence of
