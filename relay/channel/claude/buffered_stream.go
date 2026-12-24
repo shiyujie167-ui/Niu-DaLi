@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,6 +25,7 @@ type bufferedContentBlock struct {
 	thinking  strings.Builder
 	signature strings.Builder
 	input     strings.Builder
+	summary   strings.Builder
 	citations []string
 }
 
@@ -37,6 +39,8 @@ func (b *bufferedContentBlock) addDelta(delta gjson.Result) {
 		b.signature.WriteString(delta.Get("signature").String())
 	case "input_json_delta":
 		b.input.WriteString(delta.Get("partial_json").String())
+	case "compaction_delta":
+		b.summary.WriteString(delta.Get("content").String())
 	case "citations_delta":
 		b.citations = append(b.citations, delta.Get("citation").Raw)
 	}
@@ -49,6 +53,7 @@ func (b *bufferedContentBlock) json() (string, error) {
 		{"text", b.text.String()},
 		{"thinking", b.thinking.String()},
 		{"signature", b.signature.String()},
+		{"content", b.summary.String()},
 	} {
 		if field.value == "" {
 			continue
@@ -143,8 +148,11 @@ func bufferClaudeStream(resp *http.Response) error {
 			if eventType == "message_start" {
 				continue
 			}
-			// Same usage the streaming path reports and bills.
-			event = gjson.Parse(patchClaudeMessageDeltaUsageData(data, buildMessageDeltaPatchUsage(&response, state)))
+			// Same usage the streaming path reports and bills. After a compaction
+			// the start usage describes the summarized prompt, not the reply's.
+			if !slices.ContainsFunc(content, func(block *bufferedContentBlock) bool { return block.summary.Len() > 0 }) {
+				event = gjson.Parse(patchClaudeMessageDeltaUsageData(data, buildMessageDeltaPatchUsage(&response, state)))
+			}
 			if message, err = mergeEventMembers(message, "", event.Get("delta")); err != nil {
 				return err
 			}

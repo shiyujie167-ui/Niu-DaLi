@@ -13,6 +13,10 @@ type ClaudeReplyAudit struct {
 	// the upstream may call the model again on the whole context, and the
 	// reported input adds those calls up.
 	HostedSteps int
+	// CompactionInput is the prompt of the model call that summarized the
+	// conversation before the reply, cache included. The charged input holds it
+	// on top of the reply's own prompt.
+	CompactionInput int
 }
 
 // RefusedBeforeOutput reports a refusal that gave the client nothing. The

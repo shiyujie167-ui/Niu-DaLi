@@ -431,6 +431,11 @@ func settleTextUsage(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, billing
 		settlement.usage = billingUsage
 	}
 	tokens := BuildTieredTokenParams(billingUsage, summary.IsClaudeUsageSemantic, billingexpr.UsedVarsByHash(snap.ExprString, snap.ExprHash))
+	// Length tiers apply to each model call, so the summary and the reply after
+	// it must not reach a longer tier together that neither reaches alone.
+	if step := float64(relayInfo.ClaudeReply.CompactionInput); step > 0 {
+		tokens.Len = min(tokens.Len, max(step, tokens.Len-step))
+	}
 	ok, tieredQuota, tieredResult := TryTieredSettle(relayInfo, tokens)
 	if !ok {
 		return settlement

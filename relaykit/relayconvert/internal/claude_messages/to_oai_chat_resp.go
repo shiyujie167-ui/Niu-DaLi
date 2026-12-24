@@ -20,8 +20,13 @@ type ClaudeResponseInfo struct {
 	ResponseText strings.Builder
 	// ToolUseCount counts streamed tool_use blocks for the output-token fallback.
 	ToolUseCount int
-	Usage        *dto.Usage
-	Done         bool
+	// CompactionSummary is the text of the streamed compaction blocks, empty
+	// when the upstream did not compact the conversation.
+	CompactionSummary strings.Builder
+	// StartUsage is what message_start reported, before the final counts replaced it.
+	StartUsage *dto.ClaudeUsage
+	Usage      *dto.Usage
+	Done       bool
 
 	// Only snapshots synthesized from partial display usage may be refreshed by
 	// later display deltas. Serialized BillingUsage always remains authoritative.
@@ -509,6 +514,7 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 
 		if claudeResponse.Message != nil && claudeResponse.Message.Usage != nil {
 			messageUsage := claudeResponse.Message.Usage
+			claudeInfo.StartUsage = messageUsage
 			claudeInfo.Usage.PromptTokens = messageUsage.InputTokens
 			claudeInfo.Usage.UsageSemantic = "anthropic"
 			claudeInfo.Usage.PromptTokensDetails.CachedTokens = messageUsage.CacheReadInputTokens
@@ -531,6 +537,12 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 			// tool-only stream would look like it produced nothing.
 			if claudeResponse.Delta.PartialJson != nil {
 				claudeInfo.ResponseText.WriteString(*claudeResponse.Delta.PartialJson)
+			}
+			// Threshold compaction streams its whole summary in one delta.
+			if claudeResponse.Delta.Type == "compaction_delta" {
+				summary := claudeResponse.Delta.GetStringContent()
+				claudeInfo.ResponseText.WriteString(summary)
+				claudeInfo.CompactionSummary.WriteString(summary)
 			}
 		}
 	} else if claudeResponse.Type == "message_delta" {
@@ -574,7 +586,9 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 			claudeInfo.ToolUseCount++
 		} else if block != nil && block.Type == "compaction" {
 			// A summary asked for with the compaction parameter arrives whole.
-			claudeInfo.ResponseText.WriteString(block.GetStringContent())
+			summary := block.GetStringContent()
+			claudeInfo.ResponseText.WriteString(summary)
+			claudeInfo.CompactionSummary.WriteString(summary)
 		}
 	} else {
 		return false
