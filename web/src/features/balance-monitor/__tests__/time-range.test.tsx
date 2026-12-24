@@ -89,7 +89,7 @@ const site: BalanceMonitorSite = {
 const state: BalanceMonitorState = {
   currency: 'CNY',
   exchange_rate: 7.3,
-  cny_per_billed_usd: 7,
+  cny_per_billed_usd: 6.65,
   quota_per_unit: 500_000,
   sample_interval: 300,
   updated_at: END,
@@ -233,7 +233,7 @@ test('coverage on the summary and the card is counted against the chosen time ra
 test('revenue names the part that USD customers paid, and stays as it was without one', async () => {
   renderMonitor(1.5)
 
-  expect(await screen.findByText('Incl. $1.5 at ¥7 per $1')).toBeVisible()
+  expect(await screen.findByText('Incl. $1.5 at ¥6.65 per $1')).toBeVisible()
   expect(screen.getByText('Incl. $1.5')).toBeVisible()
   await userEvent.click(screen.getByRole('button', { name: 'Details' }))
   const sheet = await screen.findByRole('dialog', { name: /Upstream A/ })
