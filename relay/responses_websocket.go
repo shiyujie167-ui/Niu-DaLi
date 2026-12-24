@@ -197,6 +197,8 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 	create, parseErr := normalizeResponsesWSCreateEvent(message, envelope, streamID)
 	var apiErr *types.NewAPIError
 	var upstreamURLs []string
+	// publicErr replaces apiErr for the client; see service.PublicRelayError.
+	var publicErr *types.NewAPIError
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			apiErr = types.NewError(fmt.Errorf("responses websocket request panic: %v", recovered), types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
@@ -209,7 +211,7 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 		// as a normal closure; shutdown itself takes neither lock.
 		outgoing := state.terminal
 		if apiErr != nil {
-			if body, err := buildResponsesWSErrorPayload(envelope.EventID, streamID, apiErr, upstreamURLs...); err == nil {
+			if body, err := buildResponsesWSErrorPayload(envelope.EventID, streamID, cmp.Or(publicErr, apiErr), upstreamURLs...); err == nil {
 				outgoing = &responsesWSMessage{kind: websocket.TextMessage, body: body}
 			}
 		}
@@ -242,6 +244,7 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 		c.Request.ContentLength = int64(len(create.Body))
 		callErr := s.runCall(c, state, create)
 		upstreamURLs = common.UpstreamAddresses(c)
+		publicErr = service.PublicRelayError(c, callErr)
 		return callErr
 	})
 	if apiErr != nil && (apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden) {
@@ -428,6 +431,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			stopErr = socket.Stopped()
 		}
 		if stopErr == nil {
+			incoming.body = common.HideUpstreamAccountErrors(incoming.body, s.requestID)
 			return &incoming
 		}
 		openAIErr := stopErr.ToOpenAIError(common.UpstreamAddresses(c)...)
@@ -877,12 +881,16 @@ func (s *responsesWSSession) writeTarget(kind int, message []byte) error {
 
 // writeClient sends one frame to the client. upstream marks frames that carry
 // an upstream diagnosis; those are the only ones the privacy policy touches, so
-// under error pass-through they are forwarded as written.
+// under error pass-through they are forwarded as written, apart from errors
+// about the gateway's account at the upstream.
 func (s *responsesWSSession) writeClient(kind int, message []byte, upstream bool) error {
 	s.clientWriteMu.Lock()
 	defer s.clientWriteMu.Unlock()
 	if err := s.client.SetWriteDeadline(s.clientWriteBudget.Deadline(time.Now(), len(message))); err != nil {
 		return err
+	}
+	if upstream {
+		message = common.HideUpstreamAccountErrors(message, s.requestID)
 	}
 	return s.client.WriteMessage(kind, common.PublicRelayJSON(message, s.requestID, upstream && s.redactErrors))
 }

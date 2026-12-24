@@ -292,6 +292,7 @@ func TestRelayStreamErrorAfterKeepAlive(t *testing.T) {
 			require.True(t, ok)
 			require.True(t, status.ResponseFailed(), "stream errors must not consume the successful-request rate limit")
 			require.Equal(t, http.StatusBadRequest, status.OutcomeSnapshot().ErrorStatus)
+			require.True(t, common.GetContextKeyBool(c, constant.ContextKeyRelayErrorFinal), "the privacy writer must leave the gateway's own error alone")
 			if format == types.RelayFormatClaude {
 				require.Contains(t, recorder.Body.String(), "event: error\n")
 			} else {

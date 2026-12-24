@@ -226,7 +226,7 @@ func TestClaudeErrorPassthrough(t *testing.T) {
 		{
 			name: "setting off", settings: `{}`, request: valid, status: 400,
 			body:       official("invalid_request_error", "Please consult our documentation at platform.claude.com/docs (request id: "+upstreamID+")"),
-			wantStatus: 400, wantType: "invalid_request_error", want: "Please consult our documentation at ***/docs (request id: " + upstreamID + ") (request id: local-request)",
+			wantStatus: 400, wantType: "invalid_request_error", want: "Please consult our documentation at ***/docs (request id: local-request)",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -292,6 +292,173 @@ func TestClaudeErrorPassthrough(t *testing.T) {
 			adminInfo, ok := storedOther["admin_info"].(map[string]any)
 			require.True(t, ok)
 			assert.Contains(t, adminInfo["reject_reason"], tc.wantReason, "administrators")
+		})
+	}
+}
+
+// TestUpstreamAccountErrorsStayPrivate covers what an upstream says about the
+// gateway's account there, on a channel without any error setting: neither the
+// client nor the owner of the log learns the upstream's group, balance, key or
+// account pool, while administrators still see the original. An error about the
+// request itself, and the client's own balance error, stay readable.
+func TestUpstreamAccountErrorsStayPrivate(t *testing.T) {
+	t.Setenv("TEST_MANAGE_USER_DIALECT", "sqlite")
+	db := setupManageUserTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Token{}, &model.Channel{}, &model.UserSubscription{}, &model.Log{}))
+	previousErrorLog, previousCount, previousPassthrough := constant.ErrorLogEnabled, constant.CountToken, common.RelayErrorPassthrough
+	constant.ErrorLogEnabled, constant.CountToken, common.RelayErrorPassthrough = true, false, true
+	previousStreamingTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	previousRatios := ratio_setting.ModelRatio2JSONString()
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"fixture-model":2.5}`))
+	t.Cleanup(func() {
+		constant.ErrorLogEnabled, constant.CountToken, common.RelayErrorPassthrough = previousErrorLog, previousCount, previousPassthrough
+		constant.StreamingTimeout = previousStreamingTimeout
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(previousRatios))
+	})
+	service.InitHttpClient()
+
+	const (
+		upstreamID = "20261224094417upstreamref"
+		general    = "The model request failed. Contact support with the request ID. (request id: local-request)"
+		gemini     = `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
+		chat       = `{"model":"fixture-model","messages":[{"role":"user","content":"hi"}]}`
+		chatStream = `{"model":"fixture-model","stream":true,"messages":[{"role":"user","content":"hi"}]}`
+		firstChunk = `data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"fixture-model","choices":[{"index":0,"delta":{"role":"assistant","content":"hello"},"finish_reason":null}]}` + "\n\n"
+	)
+	relayError := func(errorType, code, message string) string {
+		body, err := common.Marshal(gin.H{"error": gin.H{"message": message + " (request id: inner) (request id: " + upstreamID + ")", "type": errorType, "param": "", "code": code}})
+		require.NoError(t, err)
+		return string(body)
+	}
+	const (
+		geminiPath = "/v1beta/models/fixture-model:generateContent"
+		chatPath   = "/v1/chat/completions"
+	)
+	for _, tc := range []struct {
+		name       string
+		path       string
+		request    string
+		noBalance  bool
+		status     int
+		body       string
+		wantStatus int
+		want       string // the message the client gets
+		wantLog    string // the log its owner sees
+		private    string // what only administrators see
+	}{
+		{
+			name: "group of the upstream", path: geminiPath, request: gemini, status: 403,
+			body:       relayError("new_api_error", "", "No permission to access group 【示例】专线-Gemini"),
+			wantStatus: 500, want: general, wantLog: "status_code=500, " + general, private: "专线-Gemini",
+		},
+		{
+			name: "group without a channel", path: chatPath, request: chat, status: 503,
+			body:       relayError("new_api_error", "model_not_found", "No available channel for model fixture-model under group B claude-max-逆向 (distributor)"),
+			wantStatus: 503, want: general, wantLog: "status_code=503, " + general, private: "claude-max-逆向",
+		},
+		{
+			name: "balance of the gateway at the upstream", path: geminiPath, request: gemini, status: 403,
+			body:       relayError("new_api_error", "insufficient_user_quota", "用户额度不足, 剩余额度: ＄-99.12"),
+			wantStatus: 500, want: general, wantLog: "status_code=500, " + general, private: "insufficient_user_quota",
+		},
+		{
+			name: "rate limit of the upstream's account", path: chatPath, request: chat, status: 429,
+			body:       relayError("rate_limit_error", "", "Concurrency limit exceeded for account, please retry later"),
+			wantStatus: 429, want: general, wantLog: "status_code=429, " + general, private: "for account",
+		},
+		{
+			name: "key of the gateway", path: chatPath, request: chat, status: 401,
+			body:       relayError("new_api_error", "", "Expected OAuth 2 access token"),
+			wantStatus: 500, want: general, wantLog: "status_code=500, " + general, private: "OAuth 2",
+		},
+		{
+			name: "group of the upstream during a stream", path: chatPath, request: chatStream, status: 200,
+			body:       firstChunk + "data: " + relayError("new_api_error", "", "No permission to access group 【示例】专线-Gemini") + "\n\ndata: [DONE]\n\n",
+			wantStatus: 200, want: general,
+		},
+		{
+			name: "error about the request", path: geminiPath, request: gemini, status: 400,
+			body:       relayError("invalid_request_error", "", "contents[0].parts[0]: must have one initialized field"),
+			wantStatus: 400, want: "contents[0].parts[0]: must have one initialized field (request id: local-request)",
+			wantLog: "status_code=400, contents[0].parts[0]: must have one initialized field", private: upstreamID,
+		},
+		{
+			name: "balance of the client", path: chatPath, request: chat, noBalance: true,
+			wantStatus: 403, want: "quota",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, db.Where("1 = 1").Delete(&model.Log{}).Error)
+			require.NoError(t, db.Unscoped().Where("1 = 1").Delete(&model.Token{}).Error)
+			require.NoError(t, db.Unscoped().Where("id = ?", 602).Delete(&model.User{}).Error)
+			quota := 1 << 40
+			if tc.noBalance {
+				quota = 0
+			}
+			require.NoError(t, db.Create(&model.User{Id: 602, AffCode: "602", Username: "fixture602", Status: common.UserStatusEnabled, Role: common.RoleCommonUser, Group: "default", Quota: quota}).Error)
+			token := model.Token{Id: 72, UserId: 602, Key: "account-fixture", Name: "fixture", Group: "default", RemainQuota: 1 << 40, Status: common.TokenStatusEnabled}
+			require.NoError(t, db.Create(&token).Error)
+
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasPrefix(tc.body, "data:") {
+					w.Header().Set("Content-Type", "text/event-stream")
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer upstream.Close()
+			channelType, format := constant.ChannelTypeOpenAI, types.RelayFormat(types.RelayFormatOpenAI)
+			if tc.path == geminiPath {
+				channelType, format = constant.ChannelTypeGemini, types.RelayFormatGemini
+			}
+			channel := &model.Channel{Id: 82, Name: "fixture", Type: channelType, Key: "fixture", Status: common.ChannelStatusEnabled, BaseURL: &upstream.URL, Models: "fixture-model", Group: "default"}
+
+			engine := gin.New()
+			engine.Use(func(c *gin.Context) {
+				c.Set("id", 602)
+				c.Set(common.RequestIdKey, "local-request")
+			})
+			engine.POST("/*path", middleware.RouteTag("relay"), func(c *gin.Context) {
+				common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+				common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+				require.NoError(t, middleware.SetupContextForToken(c, &token))
+				require.Nil(t, middleware.SetupContextForSelectedChannel(c, channel, "fixture-model"))
+				Relay(c, format)
+			})
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.request))
+			request.Header.Set("Content-Type", "application/json")
+			// The switch of the client reveals no more than the default.
+			request.Header.Set(common.RelayErrorPassthroughHeader, "true")
+			engine.ServeHTTP(recorder, request)
+
+			body := recorder.Body.String()
+			assert.Equal(t, tc.wantStatus, recorder.Code, body)
+			assert.Contains(t, body, tc.want)
+			assert.NotContains(t, body, upstreamID)
+			if tc.wantLog == "" {
+				assert.NotContains(t, body, "专线-Gemini")
+				if tc.noBalance {
+					assert.NotContains(t, body, general)
+				}
+				return
+			}
+			assert.NotContains(t, body, tc.private)
+
+			logs, _, err := model.GetUserLogs(602, model.LogFilter{Type: model.LogTypeError}, 0, 10)
+			require.NoError(t, err)
+			require.Len(t, logs, 1)
+			assert.Equal(t, tc.wantLog, logs[0].Content)
+			assert.NotContains(t, logs[0].Content+logs[0].Other, tc.private, "the owner of the log")
+			userOther, err := common.StrToMap(logs[0].Other)
+			require.NoError(t, err)
+			assert.EqualValues(t, tc.wantStatus, userOther["status_code"])
+			var stored model.Log
+			require.NoError(t, db.First(&stored).Error)
+			assert.Contains(t, stored.Content+stored.Other, tc.private, "administrators")
 		})
 	}
 }

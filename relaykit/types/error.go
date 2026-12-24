@@ -405,6 +405,17 @@ func WithClaudeError(claudeError ClaudeError, statusCode int, ops ...NewAPIError
 	return e
 }
 
+// IsUpstreamErrorCode reports whether the gateway raises an error with this
+// code for what an upstream answered, not for the client's request or account.
+func IsUpstreamErrorCode(code ErrorCode) bool {
+	switch code {
+	case ErrorCodeReadResponseBodyFailed, ErrorCodeBadResponseStatusCode, ErrorCodeBadResponse,
+		ErrorCodeBadResponseBody, ErrorCodeEmptyResponse, ErrorCodeAwsInvokeError:
+		return true
+	}
+	return false
+}
+
 func IsChannelError(err *NewAPIError) bool {
 	if err == nil {
 		return false

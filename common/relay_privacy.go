@@ -27,15 +27,123 @@ var (
 	// An address of Anthropic itself, with or without a scheme.
 	claudeAddressPattern = regexp.MustCompile(`(?i)^(?:https?://)?(?:[a-z0-9-]+\.)*(?:anthropic|claude)\.com(?:[/?#]|$)`)
 
+	// What an upstream says about the gateway's own account there: its balance,
+	// its group, its key and the pool of accounts, channels or shops behind it.
+	// These are phrases rather than words where the word could also be a field
+	// of the client's request, such as a tool parameter named "balance".
+	upstreamAccountPattern = regexp.MustCompile(`(?i)` + strings.Join([]string{
+		`\b(?:insufficient|not enough)[ _](?:[a-z]+[ _]){0,2}(?:balance|quota|credits?|funds)\b`,
+		`\b(?:balance|quota|credits?)(?: is| are)? (?:not enough|insufficient|too low|exhausted|exceeded)\b`,
+		`\bexceeded your current quota\b|\bremaining quota\b|\bpayment required\b`,
+		`\bno (?:available|healthy) (?:[a-z]+ ){0,3}(?:accounts?|channels?)\b|\ball available accounts\b`,
+		`\b(?:this|your|upstream|configured|chatgpt) account\b|\bfor account\b|\baccount (?:lacks|project|eligibility)\b|\byour project\b`,
+		`\b(?:under|access|upstream|any|in this|for this) group\b`,
+		`\bapi[ -]key\b|\binvalid token\b|\bpermission denied on resource\b`,
+		`\borganization has been disabled\b|\bfor this organization\b`,
+		`额度|余额不足|账户余额|欠费|充值|分组|渠道|账号|商家|号池|无可用token|无效的令牌|令牌(?:无效|已|状态|路由)`,
+	}, "|"))
+
+	// An error that starts with a field of the request, such as
+	// "tools.0.name: ...", may quote anything the client wrote there.
+	requestFieldErrorPattern = regexp.MustCompile(`^(?:status_code=\d+, )?[a-z_]+(?:[.\[][^\s:]+)+: `)
+
+	// Every relay an error passes may append its own request ID; see
+	// MessageWithRequestId.
+	relayRequestIdSuffix = regexp.MustCompile(`(?i)(?:\s*\(request id: [^()]*\))+\s*$`)
+
 	// Second-level labels of public suffixes such as com.cn or co.uk.
 	secondLevelSuffixes = []string{"com", "net", "org", "gov", "edu", "co", "ac"}
 )
 
+// IsUpstreamAccountError reports whether an upstream error is about the
+// gateway's own account at the upstream rather than the client's request. The
+// client can do nothing about it, and its text names the upstream's groups and
+// balance, so a client gets PublicRelayFailureMessage instead. message must come
+// from an upstream: the gateway writes the same words about the client's own
+// group and balance.
+func IsUpstreamAccountError(status int, message string) bool {
+	if status == http.StatusUnauthorized || status == http.StatusPaymentRequired {
+		return true
+	}
+	return upstreamAccountPattern.MatchString(message) && !requestFieldErrorPattern.MatchString(message)
+}
+
+// PublicUpstreamAccountStatus is the status a client gets for an upstream error
+// about the gateway's account: a 4xx would blame the client for it.
+func PublicUpstreamAccountStatus(status int) int {
+	if status < http.StatusInternalServerError && status != http.StatusTooManyRequests {
+		return http.StatusInternalServerError
+	}
+	return status
+}
+
+// TrimRelayRequestIds removes the request IDs that the relays an error passed
+// appended to its message.
+func TrimRelayRequestIds(message string) string {
+	return relayRequestIdSuffix.ReplaceAllString(message, "")
+}
+
+// HideUpstreamAccountErrors replaces the errors in an upstream event that are
+// about the gateway's account there; see IsUpstreamAccountError. data must come
+// from an upstream.
+func HideUpstreamAccountErrors(data []byte, requestID string) []byte {
+	if !bytes.Contains(data, []byte("error")) || !gjson.ValidBytes(data) {
+		return data
+	}
+	for _, prefix := range []string{"", "response."} {
+		path := upstreamErrorMessagePath(data, prefix)
+		if path == "" {
+			continue
+		}
+		message := gjson.GetBytes(data, path).String()
+		if !IsUpstreamAccountError(0, message) {
+			if trimmed := TrimRelayRequestIds(message); trimmed != message {
+				if clean, err := sjson.SetBytes(data, path, trimmed); err == nil {
+					data = clean
+				}
+			}
+			continue
+		}
+		// The code and parameter of the error tell as much as its message.
+		public := map[string]any{path: PublicRelayFailureMessage(requestID), prefix + "code": "upstream_error"}
+		if gjson.GetBytes(data, prefix+"error").IsObject() {
+			public = map[string]any{prefix + "error": map[string]any{"type": "api_error", "code": "upstream_error", "message": PublicRelayFailureMessage(requestID)}}
+		}
+		for field, value := range public {
+			if clean, err := sjson.SetBytes(data, field, value); err == nil {
+				data = clean
+			}
+		}
+	}
+	return data
+}
+
+// upstreamErrorMessagePath locates the message of the error envelope under
+// prefix in an upstream JSON document: an "error" object or string, or the flat
+// "message" of Responses error events. It is empty without such a message.
+func upstreamErrorMessagePath(data []byte, prefix string) string {
+	upstreamError := gjson.GetBytes(data, prefix+"error")
+	path := prefix + "error.message"
+	switch {
+	case upstreamError.Type == gjson.String:
+		path = prefix + "error"
+	case upstreamError.IsObject():
+	case strings.Contains(gjson.GetBytes(data, prefix+"type").String(), "error"):
+		path = prefix + "message"
+	default:
+		return ""
+	}
+	if gjson.GetBytes(data, path).Type != gjson.String {
+		return ""
+	}
+	return path
+}
+
 // UpstreamErrorPrivacy decides what of an upstream error a client may see under
-// error pass-through. Only what leads a client to the upstream stays private:
-// its addresses and its name. Everything else, including the upstream's own
-// key and balance errors and the client's own parameters, is returned as the
-// upstream wrote it.
+// error pass-through. What leads a client to the upstream stays private: its
+// addresses, its name and, in the events of a stream, its errors about the
+// gateway's account there. Everything else, including the client's own
+// parameters, is returned as the upstream wrote it.
 type UpstreamErrorPrivacy struct {
 	// Hosts are upstream hosts, masked wherever they appear, together with the
 	// name each one goes by.
@@ -47,6 +155,9 @@ type UpstreamErrorPrivacy struct {
 	// KeepClaudeHosts leaves the public addresses of Anthropic readable: its
 	// errors link to its documentation.
 	KeepClaudeHosts bool
+	// GatewayError marks the event the gateway itself ends a stream with. What
+	// it says about a group or a balance concerns the client's own.
+	GatewayError bool
 
 	body       []byte
 	bodyLoaded bool
@@ -144,25 +255,14 @@ func (p *UpstreamErrorPrivacy) sentByClient(address string) bool {
 }
 
 // filterJSON masks the upstream's addresses and names in the error envelopes
-// of an upstream JSON document: an "error" object or string, and the flat
-// "message" of Responses error events.
+// of an upstream JSON document; see upstreamErrorMessagePath.
 func (p *UpstreamErrorPrivacy) filterJSON(data []byte) []byte {
 	for _, prefix := range []string{"", "response."} {
-		upstreamError := gjson.GetBytes(data, prefix+"error")
-		path := prefix + "error.message"
-		switch {
-		case upstreamError.Type == gjson.String:
-			path = prefix + "error"
-		case upstreamError.IsObject():
-		case strings.Contains(gjson.GetBytes(data, prefix+"type").String(), "error"):
-			path = prefix + "message"
-		default:
+		path := upstreamErrorMessagePath(data, prefix)
+		if path == "" {
 			continue
 		}
 		message := gjson.GetBytes(data, path)
-		if message.Type != gjson.String {
-			continue
-		}
 		public := p.MaskAddresses(message.String())
 		if public == message.String() {
 			continue
@@ -369,7 +469,8 @@ func publicRelayJSON(data []byte, requestID string, redactErrors, redactFailureF
 //
 // redactErrors selects the error policy for the payload: true replaces upstream
 // failure text with the privacy template, false (relay error pass-through)
-// removes gateway provenance and applies privacy, when set, to error messages.
+// removes gateway provenance and, with privacy set, hides what error messages
+// say about the upstream and the gateway's account there.
 func PublicRelaySSE(frame []byte, requestID string, redactErrors bool, privacy *UpstreamErrorPrivacy) []byte {
 	newline := []byte("\n")
 	if bytes.Contains(frame, []byte("\r\n")) {
@@ -408,6 +509,9 @@ func PublicRelaySSE(frame []byte, requestID string, redactErrors bool, privacy *
 	}
 	clean := publicRelayJSON(input, requestID, redactErrors, redactErrors)
 	if !redactErrors && privacy != nil && bytes.Contains(clean, []byte("error")) && gjson.ValidBytes(clean) {
+		if !privacy.GatewayError {
+			clean = HideUpstreamAccountErrors(clean, requestID)
+		}
 		clean = privacy.filterJSON(clean)
 	}
 	if bytes.Equal(clean, payload) {

@@ -145,7 +145,9 @@ var RetryTimes = 0
 // RelayErrorPassthrough forwards upstream error payloads and HTTP statuses to
 // clients unchanged. A compatibility gateway must not silently repair a failed
 // request: when the upstream rejects it, the client needs the real status and
-// the real reason in order to fix its call.
+// the real reason in order to fix its call. The exception is an error about the
+// gateway's own account at the upstream, see IsUpstreamAccountError: no client
+// can fix it, so a general message replaces it whatever this is set to.
 //
 // When false, the relay privacy layer replaces upstream diagnostics with a
 // generic template message plus the local request ID (see

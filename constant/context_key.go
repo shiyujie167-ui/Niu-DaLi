@@ -80,6 +80,9 @@ const (
 	// ContextKeyPublicRequestValidationError marks a gateway-generated error with a safe field message.
 	ContextKeyPublicRequestValidationError ContextKey = "public_request_validation_error"
 
+	// ContextKeyRelayErrorFinal marks that the gateway ends the event stream with an error it already made public.
+	ContextKeyRelayErrorFinal ContextKey = "relay_error_final"
+
 	// ContextKeyNegativeMaxTokens holds the negative max_tokens of a Claude request, as the client wrote it.
 	ContextKeyNegativeMaxTokens ContextKey = "negative_max_tokens"
 
