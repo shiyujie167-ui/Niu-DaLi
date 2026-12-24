@@ -260,13 +260,6 @@ func ClaudeWireRejection(c *gin.Context, info *relaycommon.RelayInfo, request *d
 func claudeContextBetaRejection(c *gin.Context, management []byte) string {
 	const general = "context-management-2025-06-27"
 	const compact = "compact-2026-01-12"
-	const missing = "context_management requires the anthropic-beta header " + general
-	if !common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
-		if claudeBetaHeaderContains(c.GetHeader("anthropic-beta"), general) {
-			return ""
-		}
-		return missing
-	}
 	flags := strings.Join(c.Request.Header.Values("anthropic-beta"), ",")
 	edits := gjson.GetBytes(management, "edits")
 	onlyCompact := edits.IsArray() && edits.Get("0").Exists()
@@ -285,7 +278,7 @@ func claudeContextBetaRejection(c *gin.Context, management []byte) string {
 	if onlyCompact {
 		return "context_management requires the anthropic-beta header " + compact
 	}
-	return missing
+	return "context_management requires the anthropic-beta header " + general
 }
 
 // claudeBetaHeaderContains checks a comma-separated anthropic-beta header.
