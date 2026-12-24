@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -199,10 +200,12 @@ func TestLegacyRejectReasonHandlesNullAdminInfo(t *testing.T) {
 	assert.Equal(t, "legacy-value", adminInfo["reject_reason"])
 }
 
-// TestUserErrorLogsKeepUpstreamErrors pins the user view of error logs: every
-// upstream diagnosis, including a rejected gateway key and an exhausted
-// upstream balance, reads as it was recorded. Only the channel name is dropped.
-func TestUserErrorLogsKeepUpstreamErrors(t *testing.T) {
+// TestUserErrorLogsHideUpstreamAccount pins the user view of error logs: an
+// upstream diagnosis of the request reads as it was recorded, while one about
+// the gateway's account at the upstream reads as the client got it, also in a
+// log recorded before clients stopped getting it. An error about the user's own
+// balance stays.
+func TestUserErrorLogsHideUpstreamAccount(t *testing.T) {
 	diagnostic := Log{
 		ModelName:         "kimi-k3.1-pro",
 		Type:              LogTypeError,
@@ -213,22 +216,47 @@ func TestUserErrorLogsKeepUpstreamErrors(t *testing.T) {
 		Content:           "status_code=400, messages.content: image could not be read",
 		Other:             `{"status_code":400,"error_code":"invalid_request","error_type":"invalid_request_error","stream_status":{"status":"error","end_reason":"error","end_error":"upstream closed"}}`,
 	}
-	balance := diagnostic
-	balance.Content = "status_code=403, 用户额度不足, 剩余额度: ¥-0.003830"
-	balance.Other = `{"status_code":403,"error_code":"insufficient_user_quota","error_type":"new_api_error"}`
-	rejectedKey := diagnostic
-	rejectedKey.Content = "status_code=401, Invalid API key."
-	rejectedKey.Other = `{"status_code":401,"error_code":"invalid_api_key","error_type":"openai_error"}`
+	const general = "The model request failed. Contact support with the request ID. (request id: local-request)"
 
-	recorded := []Log{diagnostic, balance, rejectedKey}
-	shown := []*Log{&diagnostic, &balance, &rejectedKey}
-	formatUserLogs(shown, 0)
+	for _, tc := range []struct {
+		name, content, other   string
+		wantContent, wantOther string // empty when the log reads as recorded
+	}{
+		{name: "diagnosis of the request", content: diagnostic.Content, other: diagnostic.Other},
+		{
+			name: "balance of the user", content: "status_code=403, 用户额度不足, 剩余额度: ¥-0.003830",
+			other: `{"status_code":403,"error_code":"insufficient_user_quota","error_type":"new_api_error"}`,
+		},
+		{
+			name: "recorded as the client got it", content: "status_code=500, " + general,
+			other: `{"status_code":500,"error_code":"api_error","error_type":"claude_error"}`,
+		},
+		{
+			name: "balance at the upstream", content: "status_code=403, 用户额度不足, 剩余额度: ¥-0.003830 (request id: upstream-request)",
+			other:       `{"status_code":403,"error_code":"insufficient_user_quota","error_type":"openai_error","request_path":"/v1/messages"}`,
+			wantContent: "status_code=500, " + general, wantOther: `{"status_code":500,"error_code":"api_error","error_type":"openai_error","request_path":"/v1/messages"}`,
+		},
+		{
+			name: "rejected key of the gateway", content: "status_code=401, Invalid API key.",
+			other:       `{"status_code":401,"error_code":"invalid_api_key","error_type":"openai_error"}`,
+			wantContent: "status_code=500, " + general, wantOther: `{"status_code":500,"error_code":"api_error","error_type":"openai_error"}`,
+		},
+		{
+			name: "upstream answer read by the gateway", content: "status_code=503, No available accounts: no available accounts",
+			other:       `{"status_code":503,"error_code":"bad_response","error_type":"new_api_error"}`,
+			wantContent: "status_code=503, " + general, wantOther: `{"status_code":503,"error_code":"overloaded_error","error_type":"new_api_error"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := diagnostic
+			log.Content, log.Other = tc.content, tc.other
+			formatUserLogs([]*Log{&log}, 0)
 
-	for i, log := range shown {
-		assert.Equal(t, recorded[i].Content, log.Content)
-		assert.JSONEq(t, recorded[i].Other, log.Other)
-		assert.Equal(t, "upstream-request", log.UpstreamRequestId)
-		assert.Empty(t, log.ChannelName)
+			assert.Equal(t, cmp.Or(tc.wantContent, tc.content), log.Content)
+			assert.JSONEq(t, cmp.Or(tc.wantOther, tc.other), log.Other)
+			assert.Empty(t, log.UpstreamRequestId)
+			assert.Empty(t, log.ChannelName)
+		})
 	}
 }
 

@@ -440,13 +440,14 @@ func TestKimiCacheUsageThroughRelayPrivacy(t *testing.T) {
 	}
 }
 
-// TestRelayErrorPassthroughHidesOnlyUpstreamAddress pins what error
-// pass-through still hides, for every model: what leads a client to the
-// upstream, its addresses and its name. Official providers' names stay
-// readable. The upstream's own key and balance errors, the client's
-// parameters including URLs it sent, and every other diagnostic reach the
-// client with the upstream's status.
-func TestRelayErrorPassthroughHidesOnlyUpstreamAddress(t *testing.T) {
+// TestRelayErrorPassthroughHidesUpstreamIdentity pins what error pass-through
+// still hides, for every model: what leads a client to the upstream, its
+// addresses and its name, and in a stream its errors about the gateway's
+// account there. Official providers' names, the client's parameters including
+// URLs it sent, and every other diagnostic reach the client with the upstream's
+// status. A JSON error may be the gateway's own, about the client's balance or
+// key, so the writer leaves those to service.PublicRelayError.
+func TestRelayErrorPassthroughHidesUpstreamIdentity(t *testing.T) {
 	withErrorPassthrough(t)
 	const clientImage = "https://cdn.customer-site.com/cat.png"
 	const requestBody = `{"model":"kimi-k3.1-pro","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https:\/\/cdn.customer-site.com\/cat.png"}}]}]}`
@@ -462,6 +463,7 @@ func TestRelayErrorPassthroughHidesOnlyUpstreamAddress(t *testing.T) {
 		body       string
 		baseURL    string
 		stream     bool
+		final      bool // the gateway's own error ends the stream
 		text       bool
 		wantStatus int
 		want       []string
@@ -487,19 +489,24 @@ func TestRelayErrorPassthroughHidesOnlyUpstreamAddress(t *testing.T) {
 			want: []string{"not a valid moonshot flavored json schema"},
 		},
 		{
-			name: "upstream balance error", status: http.StatusForbidden, body: balance, wantStatus: http.StatusForbidden,
+			name: "balance error of the client", status: http.StatusForbidden, body: balance, wantStatus: http.StatusForbidden,
 			want: []string{"用户额度不足, 剩余额度: ¥-0.003830 (request id: upstream-ref)", `"code":"insufficient_user_quota"`},
 		},
 		{
 			name: "upstream balance error in a stream", stream: true, body: balance, wantStatus: http.StatusOK,
+			want:   []string{"event: error", "The model request failed", "local-request"},
+			hidden: []string{"额度", "insufficient_user_quota", "new_api_error", "upstream-ref"},
+		},
+		{
+			name: "balance error of the client in a stream", stream: true, final: true, body: balance, wantStatus: http.StatusOK,
 			want: []string{"event: error", "用户额度不足", "insufficient_user_quota"},
 		},
 		{
-			name: "non-JSON upstream balance error", status: http.StatusPaymentRequired, text: true, body: "Payment required: account balance is -3.20", wantStatus: http.StatusPaymentRequired,
+			name: "non-JSON balance error", status: http.StatusPaymentRequired, text: true, body: "Payment required: account balance is -3.20", wantStatus: http.StatusPaymentRequired,
 			want: []string{"Payment required: account balance is -3.20"},
 		},
 		{
-			name: "upstream rejects the gateway's key", status: http.StatusUnauthorized, body: rejectedKey, wantStatus: http.StatusUnauthorized,
+			name: "key error of the client", status: http.StatusUnauthorized, body: rejectedKey, wantStatus: http.StatusUnauthorized,
 			want: []string{"Invalid API key.", `"code":"invalid_api_key"`, "authentication_error"},
 		},
 	} {
@@ -512,6 +519,7 @@ func TestRelayErrorPassthroughHidesOnlyUpstreamAddress(t *testing.T) {
 				common.SetContextKey(c, constant.ContextKeyOriginalModel, "kimi-k3.1-pro")
 				common.SetContextKey(c, constant.ContextKeyChannelId, 1)
 				common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, baseURL)
+				common.SetContextKey(c, constant.ContextKeyRelayErrorFinal, tc.final)
 				switch {
 				case tc.stream:
 					c.Header("Content-Type", "text/event-stream")

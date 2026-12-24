@@ -2,7 +2,6 @@ package service
 
 import (
 	"fmt"
-	"net/http"
 	"regexp"
 	"slices"
 	"time"
@@ -161,15 +160,37 @@ var claudeErrorTypes = []string{
 }
 
 var (
-	// Every relay an error passes may append its own request ID; see
-	// common.MessageWithRequestId.
-	relayRequestIdSuffix = regexp.MustCompile(`(?i)(?:\s*\(request id: [^()]*\))+\s*$`)
 	// The rate limit error of the official API names the organization of the key.
 	claudeOrganizationId = regexp.MustCompile(`(?i)(\borg(?:anization)?\b[^0-9a-z]{1,4})[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`)
-	// What a relay writes about itself, its accounts or the cloud behind it.
-	// Relays give such errors official types too.
-	relayErrorWording = regexp.MustCompile(`(?i)\bupstream\b|\bno available (?:account|channel)|\borganization has been disabled\b|\bfor this organization\b|\bbedrock\b|\bpublisher model\b|渠道|分组|账号|令牌`)
+	// What a relay writes about itself or the cloud behind it, besides its
+	// accounts; see common.IsUpstreamAccountError. Relays give such errors
+	// official types too.
+	relayErrorWording = regexp.MustCompile(`(?i)\bupstream\b|\bbedrock\b|\bpublisher model\b|令牌`)
 )
+
+// PublicRelayError returns the error a client gets in place of apiErr, or nil
+// when it gets apiErr itself: the gateway's own errors, and an upstream's errors
+// about the request. An error about the gateway's account at the upstream gives
+// way to a general message on every channel, whatever the client asks for with
+// common.RelayErrorPassthroughHeader.
+func PublicRelayError(c *gin.Context, apiErr *types.NewAPIError) *types.NewAPIError {
+	if public := PassthroughClaudeError(c, apiErr); public != nil {
+		return public
+	}
+	if apiErr == nil || RelayErrorSource(apiErr) == "local" || !common.IsUpstreamAccountError(apiErr.StatusCode, apiErr.Error()) {
+		return nil
+	}
+	return generalRelayError(c, apiErr.StatusCode)
+}
+
+// generalRelayError tells a client that the upstream failed and nothing else.
+func generalRelayError(c *gin.Context, upstreamStatus int) *types.NewAPIError {
+	status := common.PublicUpstreamAccountStatus(upstreamStatus)
+	return types.WithClaudeError(types.ClaudeError{
+		Type:    types.ClaudeErrorTypeForStatus(status),
+		Message: common.PublicRelayFailureMessage(c.GetString(common.RequestIdKey)),
+	}, status)
+}
 
 // PassthroughClaudeError returns the error the client of a channel with
 // claude_error_passthrough gets, or nil when the setting is off or apiErr is the
@@ -185,15 +206,7 @@ func PassthroughClaudeError(c *gin.Context, apiErr *types.NewAPIError) *types.Ne
 	if message, errorType := officialClaudeError(apiErr); errorType != "" {
 		return types.WithClaudeError(types.ClaudeError{Type: errorType, Message: message}, apiErr.StatusCode)
 	}
-	// A 4xx would blame the client for the state of the upstream.
-	status := apiErr.StatusCode
-	if status < http.StatusInternalServerError && status != http.StatusTooManyRequests {
-		status = http.StatusInternalServerError
-	}
-	return types.WithClaudeError(types.ClaudeError{
-		Type:    types.ClaudeErrorTypeForStatus(status),
-		Message: common.PublicRelayFailureMessage(c.GetString(common.RequestIdKey)),
-	}, status)
+	return generalRelayError(c, apiErr.StatusCode)
 }
 
 // officialClaudeError returns the message and type of an error the official API
@@ -211,8 +224,8 @@ func officialClaudeError(apiErr *types.NewAPIError) (message, errorType string) 
 		// A relay's stand-in for a type it did not get.
 		errorType = types.ClaudeErrorTypeForStatus(apiErr.StatusCode)
 	}
-	message = relayRequestIdSuffix.ReplaceAllString(apiErr.Error(), "")
-	if !slices.Contains(claudeErrorTypes, errorType) || relayErrorWording.MatchString(message) || IsBalanceExhaustedError(apiErr) {
+	message = common.TrimRelayRequestIds(apiErr.Error())
+	if !slices.Contains(claudeErrorTypes, errorType) || relayErrorWording.MatchString(message) || common.IsUpstreamAccountError(apiErr.StatusCode, message) {
 		return "", ""
 	}
 	return claudeOrganizationId.ReplaceAllString(message, "${1}***"), errorType

@@ -2,15 +2,19 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	kittypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 
 	"gorm.io/gorm"
 )
@@ -116,10 +120,39 @@ func assignDisplayLogIds(logs []*Log, startIdx int) {
 // export alike.
 func formatUserLog(log *Log) {
 	log.ChannelName = ""
-	// Error logs keep the upstream's own diagnosis, including its key and
-	// balance errors; the upstream's addresses and name were masked when the
-	// log was recorded.
 	log.Other = formatLogOtherJSON(log.Other, logOtherVisibilityUser)
+	if log.Type == LogTypeError && log.ChannelId > 0 {
+		hideUpstreamAccount(log)
+	}
+}
+
+// hideUpstreamAccount shows the owner of an upstream error log what the client
+// got; see service.PublicRelayError. The log itself keeps the upstream's own
+// words and request IDs for administrators, so this also covers logs recorded
+// earlier. The upstream's addresses and name were masked when the log was
+// recorded.
+func hideUpstreamAccount(log *Log) {
+	log.UpstreamRequestId = ""
+	// A log that already has the client's version ends with the gateway's own ID.
+	if !strings.HasSuffix(log.Content, common.MessageWithRequestId("", log.RequestId)) {
+		log.Content = common.TrimRelayRequestIds(log.Content)
+	}
+	// An error the gateway raised itself is about the client's own account.
+	errorCode := kittypes.ErrorCode(gjson.Get(log.Other, "error_code").String())
+	if gjson.Get(log.Other, "error_type").String() == string(kittypes.ErrorTypeNewAPIError) && !kittypes.IsUpstreamErrorCode(errorCode) {
+		return
+	}
+	upstreamStatus := int(gjson.Get(log.Other, "status_code").Int())
+	if !common.IsUpstreamAccountError(upstreamStatus, log.Content) {
+		return
+	}
+	status := common.PublicUpstreamAccountStatus(upstreamStatus)
+	log.Content = fmt.Sprintf("status_code=%d, %s", status, common.PublicRelayFailureMessage(log.RequestId))
+	for field, value := range map[string]any{"status_code": status, "error_code": kittypes.ClaudeErrorTypeForStatus(status)} {
+		if other, err := sjson.Set(log.Other, field, value); err == nil {
+			log.Other = other
+		}
+	}
 }
 
 func formatUserLogs(logs []*Log, startIdx int) {

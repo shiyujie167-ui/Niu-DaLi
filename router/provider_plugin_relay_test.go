@@ -515,9 +515,9 @@ func TestSecondRejectionTakesTheUsualErrorPath(t *testing.T) {
 
 	outcome := harness.post(t, "/v1/chat/completions", relayTestBody)
 
-	// The upstream's 401 reaches the client with its own status under error
-	// pass-through.
-	assert.Equal(t, http.StatusUnauthorized, outcome.status, outcome.body)
+	// The upstream's 401 is about the gateway's key, not the client's.
+	assert.Equal(t, http.StatusInternalServerError, outcome.status, outcome.body)
+	assert.NotContains(t, outcome.body, "rejected")
 	requests := harness.upstream.captured()
 	assert.Len(t, requestsTo(requests, "/oauth/token"), 1)
 	assert.Len(t, requests, 3, "one send, one refresh, one resend")
@@ -537,9 +537,9 @@ func TestRejectionWithoutRefreshIsAnOrdinaryError(t *testing.T) {
 
 	outcome := harness.post(t, "/v1/chat/completions", relayTestBody)
 
-	// The upstream's 401 reaches the client with its own status under error
-	// pass-through.
-	assert.Equal(t, http.StatusUnauthorized, outcome.status, outcome.body)
+	// The upstream's 401 is about the gateway's key, not the client's.
+	assert.Equal(t, http.StatusInternalServerError, outcome.status, outcome.body)
+	assert.NotContains(t, outcome.body, "rejected")
 	assert.Len(t, harness.upstream.captured(), 1)
 }
 

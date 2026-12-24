@@ -48,11 +48,13 @@ func (w *relayPrivacyWriter) errorPassthrough() bool {
 }
 
 // upstreamErrorPrivacy is what passed-through errors still hide: the channel's
-// upstream addresses and name.
+// upstream addresses and name, and the upstream's errors about the gateway's
+// account there.
 func (w *relayPrivacyWriter) upstreamErrorPrivacy() *common.UpstreamErrorPrivacy {
 	if w.privacy == nil {
 		w.privacy = common.NewUpstreamErrorPrivacy(w.ctx)
 	}
+	w.privacy.GatewayError = common.GetContextKeyBool(w.ctx, constant.ContextKeyRelayErrorFinal)
 	return w.privacy
 }
 

@@ -238,7 +238,8 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				}
 
 				// The client sees upstream events through the relay privacy policy.
-				public := common.PublicRelayJSON(message, c.GetString(common.RequestIdKey), !common.RelayErrorPassthroughFor(c.GetHeader))
+				requestID := c.GetString(common.RequestIdKey)
+				public := common.PublicRelayJSON(common.HideUpstreamAccountErrors(message, requestID), requestID, !common.RelayErrorPassthroughFor(c.GetHeader))
 				if plugins != nil {
 					var responseUsage *dto.RealtimeUsage
 					if realtimeEvent.Response != nil {

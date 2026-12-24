@@ -111,9 +111,7 @@ func RelayErrorSource(err *types.NewAPIError) string {
 	case err.GetErrorType() != types.ErrorTypeNewAPIError:
 		return "upstream"
 	}
-	switch err.GetErrorCode() {
-	case types.ErrorCodeReadResponseBodyFailed, types.ErrorCodeBadResponseStatusCode, types.ErrorCodeBadResponse,
-		types.ErrorCodeBadResponseBody, types.ErrorCodeEmptyResponse, types.ErrorCodeAwsInvokeError:
+	if types.IsUpstreamErrorCode(err.GetErrorCode()) {
 		return "upstream"
 	}
 	var inner *types.NewAPIError

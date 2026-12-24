@@ -108,11 +108,16 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			service.RecordRequestPolicyTermination(c, newAPIError)
 			logger.LogError(c, common.LogText("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
 			// Strict Messages errors and errors passed through from the official
-			// API keep the trace in the response header.
-			if public := service.PassthroughClaudeError(c, newAPIError); public != nil {
+			// API keep the trace in the response header. The request IDs of the
+			// upstream stay in the logs.
+			if public := service.PublicRelayError(c, newAPIError); public != nil {
 				newAPIError = public
-			} else if !common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
-				newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
+			} else {
+				message := common.TrimRelayRequestIds(newAPIError.Error())
+				if !common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
+					message = common.MessageWithRequestId(message, requestId)
+				}
+				newAPIError.SetMessage(message)
 			}
 			// The relay privacy writer masks the upstream's addresses and name in
 			// HTTP errors, including an error written into an event stream, so
@@ -327,6 +332,7 @@ func writeRelayStreamError(c *gin.Context, format types.RelayFormat, apiError *t
 	// upstream addresses are also masked here, so the event never depends on
 	// that writer alone; addresses the client sent stay readable.
 	message := common.NewUpstreamErrorPrivacy(c).MaskAddresses(apiError.Error())
+	common.SetContextKey(c, constant.ContextKeyRelayErrorFinal, true)
 	if format == types.RelayFormatClaude {
 		claudeError := apiError.ToClaudeError()
 		claudeError.Message = message

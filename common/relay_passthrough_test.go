@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -98,6 +99,80 @@ func TestUpstreamNameMasksOnlyDistinctiveNames(t *testing.T) {
 	} {
 		require.Equal(t, want, upstreamName(host), host)
 	}
+}
+
+// TestIsUpstreamAccountError separates what an upstream says about the
+// gateway's account there from what the client needs to fix its request.
+func TestIsUpstreamAccountError(t *testing.T) {
+	for _, message := range []string{
+		"No permission to access group 【示例】专线-Gemini",
+		"No available channel for model gemini-4-carbon under group 🟣 Gemini｜Demo (distributor)",
+		"分组 Claude-Demo 下模型 claude-opus-4-8 无可用渠道（distributor）",
+		`Model "claude-opus-5" is not supported by any configured account in this group`,
+		"No available accounts: no available accounts",
+		"No available Gemini accounts: no available accounts",
+		"No healthy Grok OAuth account is currently available",
+		"All available accounts are currently rate-limited. Please retry later.",
+		"Concurrency limit exceeded for account, please retry later",
+		"Insufficient user quota, remaining quota: ¥-0.12",
+		"Insufficient account balance",
+		"credit insufficient balance: balance=0 required=84",
+		"Not enough quota to pre-consume for this request: ¥0.10 remaining, ¥0.20 required",
+		"预扣费额度失败, 用户剩余额度: ＄0.10, 需要预扣费额度: ＄0.20",
+		"余额不足，请前往 *** 充值",
+		"API Key 所属分组已停用",
+		"API key is disabled",
+		"固定商家当前不可用。 原因：该商家渠道近期连续失败，正处于熔断冷却保护中。",
+		"无可用token",
+	} {
+		assert.True(t, IsUpstreamAccountError(http.StatusBadRequest, message), message)
+	}
+	for _, message := range []string{
+		"messages.1.content.0: Invalid `signature` in `thinking` block",
+		"max_tokens: 200000 > 128000, which is the maximum allowed number of output tokens for claude-opus-4-8",
+		"prompt is too long: 210000 tokens > 200000 maximum",
+		"InvokeModel: operation error Bedrock Runtime: InvokeModel, https response error StatusCode: 400, ValidationException: Could not process image",
+		"tools.0.name: 'No available accounts' is invalid",
+		"status_code=400, tools[3].function.name: '查询账号余额' does not match pattern",
+		"Invalid schema for function 'get_account': 'balance' is a required property",
+		"内容审计命中风险规则，请调整输入后重试。如果强行触发风控，扣除全部余额。",
+		"请求令牌数超过模型上限",
+		"Upstream rate limit exceeded, please retry later",
+	} {
+		assert.False(t, IsUpstreamAccountError(http.StatusBadRequest, message), message)
+	}
+	assert.True(t, IsUpstreamAccountError(http.StatusUnauthorized, "Unauthorized"), "a client never authenticates at the upstream")
+	assert.True(t, IsUpstreamAccountError(http.StatusPaymentRequired, "blocked"))
+}
+
+// TestHideUpstreamAccountErrors covers the error envelopes of upstream events.
+// Only the error changes, and an error about the request loses nothing but the
+// request IDs of the relays it passed.
+func TestHideUpstreamAccountErrors(t *testing.T) {
+	const general = "The model request failed. Contact support with the request ID. (request id: local-request)"
+	for _, tc := range []struct{ name, event, want string }{
+		{
+			"error object", `{"error":{"message":"No permission to access group 示例分组","type":"new_api_error","param":"示例分组","code":"insufficient_user_quota"}}`,
+			`{"error":{"message":"` + general + `","type":"api_error","code":"upstream_error"}}`,
+		},
+		{"error text", `{"error":"insufficient balance"}`, `{"error":"` + general + `","code":"upstream_error"}`},
+		{
+			"flat Responses event", `{"type":"error","sequence_number":3,"code":"insufficient_quota","message":"You exceeded your current quota"}`,
+			`{"type":"error","sequence_number":3,"code":"upstream_error","message":"` + general + `"}`,
+		},
+		{
+			"failed response", `{"type":"response.failed","response":{"id":"resp_1","error":{"code":"server_error","message":"No available accounts"}}}`,
+			`{"type":"response.failed","response":{"id":"resp_1","error":{"type":"api_error","code":"upstream_error","message":"` + general + `"}}}`,
+		},
+		{
+			"error about the request", `{"error":{"message":"max_tokens: Field required (request id: a) (request id: b)","type":"invalid_request_error","code":"invalid"}}`,
+			`{"error":{"message":"max_tokens: Field required","type":"invalid_request_error","code":"invalid"}}`,
+		},
+		{"generated text", `{"error":null,"choices":[{"delta":{"content":"error: insufficient balance"}}]}`, `{"error":null,"choices":[{"delta":{"content":"error: insufficient balance"}}]}`},
+	} {
+		assert.JSONEq(t, tc.want, string(HideUpstreamAccountErrors([]byte(tc.event), "local-request")), tc.name)
+	}
+	assert.Equal(t, "not json: error", string(HideUpstreamAccountErrors([]byte("not json: error"), "local-request")))
 }
 
 // TestPublicRelayJSONRedactsWhenAsked is the mirror of the test above: the
