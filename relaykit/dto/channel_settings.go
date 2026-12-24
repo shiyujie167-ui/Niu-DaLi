@@ -164,10 +164,10 @@ type ChannelOtherSettings struct {
 	AdvancedCustom                        *AdvancedCustomConfig `json:"advanced_custom,omitempty"`
 	// ClaudeForeignSignatureRepair drops the thinking of a coding session that
 	// another provider signed when the upstream rejects its signature with a 400,
-	// and sends the request again. The 400 stands for a signature that may be
-	// forged: one that changed after this gateway returned it, one without the
-	// structure of a Claude signature, or one in a request without a session or
-	// tools.
+	// and sends the request again. Later requests that hold the same thinking go
+	// out without it. The 400 stands for a signature that may be forged: one that
+	// changed after this gateway returned it, one without the structure of a
+	// Claude signature, or one in a request without a session or tools.
 	ClaudeForeignSignatureRepair bool `json:"claude_foreign_signature_repair,omitempty"`
 	// ClaudeComputerToolsetChannels opts channel 177 into a native Messages
 	// transport per model for computer_toolset_20260801 requests only.

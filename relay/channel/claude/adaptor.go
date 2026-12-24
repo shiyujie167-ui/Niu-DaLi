@@ -339,6 +339,11 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 	}
 	repair := (info.ChannelOtherSettings.ClaudeRequestRepair || info.ChannelOtherSettings.ClaudeSignatureRepair ||
 		info.ChannelOtherSettings.ClaudeForeignSignatureRepair) && !passThrough
+	if info.ChannelOtherSettings.ClaudeForeignSignatureRepair && !passThrough {
+		if requestBody, err = dropRejectedThinking(c, info, requestBody); err != nil {
+			return nil, err
+		}
+	}
 	var upload *uploadTrace
 	if repair {
 		upload = traceUpload(c)
