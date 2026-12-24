@@ -355,6 +355,7 @@ const SENSITIVE_FORM_FIELDS = [
   'claude_beta_query',
   'claude_request_repair',
   'claude_signature_repair',
+  'claude_foreign_signature_repair',
   'claude_official_params',
   'claude_upstream_rejections',
   'claude_aws_request_id',
@@ -2260,6 +2261,13 @@ export function ChannelMutateDrawer({
     currentType === 14 &&
     (
       [
+        [
+          'claude_foreign_signature_repair',
+          t('Repair thinking signed by another provider'),
+          t(
+            'When the upstream returns 400 for an invalid thinking signature in a coding session that started with another provider, remove the thinking from the conversation history and send the request again. A signature that may be forged still gets the 400: one that was changed after the gateway returned it, one without the structure of a Claude signature, or one in a request without a session or tools. No effect with body passthrough.'
+          ),
+        ],
         [
           'claude_aws_request_id',
           t('Return the AWS request ID'),

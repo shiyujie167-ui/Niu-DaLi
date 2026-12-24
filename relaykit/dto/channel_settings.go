@@ -162,6 +162,13 @@ type ChannelOtherSettings struct {
 	UpstreamModelUpdateLastRemovedModels  []string              `json:"upstream_model_update_last_removed_models,omitempty"`  // 上次检测到的可删除模型
 	UpstreamModelUpdateIgnoredModels      []string              `json:"upstream_model_update_ignored_models,omitempty"`       // 手动忽略的模型
 	AdvancedCustom                        *AdvancedCustomConfig `json:"advanced_custom,omitempty"`
+	// ClaudeForeignSignatureRepair drops the thinking of a coding session that
+	// another provider signed when the upstream rejects its signature with a 400,
+	// and sends the request again. The 400 stands for a signature that may be
+	// forged: one that changed after this gateway returned it, one without the
+	// structure of a Claude signature, or one in a request without a session or
+	// tools.
+	ClaudeForeignSignatureRepair bool `json:"claude_foreign_signature_repair,omitempty"`
 	// ClaudeComputerToolsetChannels opts channel 177 into a native Messages
 	// transport per model for computer_toolset_20260801 requests only.
 	ClaudeComputerToolsetChannels map[string]int `json:"claude_computer_toolset_channels,omitempty"`

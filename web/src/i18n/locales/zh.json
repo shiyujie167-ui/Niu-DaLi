@@ -5766,6 +5766,8 @@
     "Repair Channel Consistency": "修复渠道一致性",
     "Repair channel consistency?": "修复渠道一致性？",
     "Repair invalid thinking signatures": "修复无效的思考签名",
+    "Repair thinking signed by another provider": "修复其他服务商签发的思考内容",
+    "When the upstream returns 400 for an invalid thinking signature in a coding session that started with another provider, remove the thinking from the conversation history and send the request again. A signature that may be forged still gets the 400: one that was changed after the gateway returned it, one without the structure of a Claude signature, or one in a request without a session or tools. No effect with body passthrough.": "编程会话原先使用其他服务商，上游因思考签名无效返回 400 时，去掉历史消息中的思考内容后重新发送。可能是伪造的签名仍返回 400：网关返回后被改过的、不具备 Claude 签名结构的，或请求中没有会话或工具的。透传请求体时不生效。",
     "Reject what the official API rejects": "按官方规则拒绝参数",
     "Return the AWS request ID": "返回 AWS 请求编号",
     "Return the upstream's AWS request ID in the X-Amzn-Requestid header of every response, including successful ones. For Bedrock upstreams. A request the gateway answers itself has no AWS request ID.": "在每个响应（包括成功的响应）的 X-Amzn-Requestid 响应头中返回上游的 AWS 请求编号。适用于 Bedrock 上游。由网关直接答复的请求没有 AWS 请求编号。",

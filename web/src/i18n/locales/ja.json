@@ -5766,6 +5766,8 @@
     "Repair Channel Consistency": "チャネル整合性を修復",
     "Repair channel consistency?": "チャネル整合性を修復しますか？",
     "Repair invalid thinking signatures": "無効な思考署名を修正",
+    "Repair thinking signed by another provider": "他のプロバイダーが署名した思考を修正",
+    "When the upstream returns 400 for an invalid thinking signature in a coding session that started with another provider, remove the thinking from the conversation history and send the request again. A signature that may be forged still gets the 400: one that was changed after the gateway returned it, one without the structure of a Claude signature, or one in a request without a session or tools. No effect with body passthrough.": "他のプロバイダーで始まったコーディングセッションで、思考署名が無効なためアップストリームが 400 を返した場合、会話履歴から思考内容を取り除いて再送信します。偽造の可能性がある署名には引き続き 400 を返します。ゲートウェイが返した後に変更されたもの、Claude の署名の構造を持たないもの、セッションまたはツールのないリクエストに含まれるものが該当します。ボディのパススルー時は無効です。",
     "Reject what the official API rejects": "公式 API が拒否するパラメーターを拒否",
     "Return the AWS request ID": "AWS リクエスト ID を返す",
     "Return the upstream's AWS request ID in the X-Amzn-Requestid header of every response, including successful ones. For Bedrock upstreams. A request the gateway answers itself has no AWS request ID.": "成功した応答を含むすべての応答の X-Amzn-Requestid ヘッダーで、アップストリームの AWS リクエスト ID を返します。Bedrock のアップストリーム向けです。ゲートウェイ自身が応答したリクエストには AWS リクエスト ID がありません。",

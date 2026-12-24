@@ -144,6 +144,7 @@ export interface ChannelOtherSettings {
   claude_beta_query?: boolean
   claude_request_repair?: boolean
   claude_signature_repair?: boolean
+  claude_foreign_signature_repair?: boolean
   claude_official_params?: boolean
   claude_upstream_rejections?: boolean
   claude_aws_request_id?: boolean
