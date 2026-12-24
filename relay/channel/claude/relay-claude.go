@@ -864,6 +864,14 @@ func addClaudeCompactionUsage(c *gin.Context, info *relaycommon.RelayInfo, usage
 		call.OutputTokens = estimate.CompletionTokens
 	}
 	info.ClaudeReply.CompactionInput = claudePromptTokens(call)
+	// With pause_after_compaction no reply follows, and some upstreams then repeat
+	// the summarized prompt in the top-level counts. A top-level prompt as long as
+	// all listed calls together already counts it, so only the output is missing.
+	if all := claudeIterationsUsage(iterations, ""); all != nil && claudePromptTokens(usage) == claudePromptTokens(all) {
+		total := *usage
+		total.OutputTokens = max(usage.OutputTokens, all.OutputTokens)
+		return &total
+	}
 	return addClaudeUsage(usage, call)
 }
 
