@@ -157,6 +157,7 @@ func TestClaudeThresholdCompactionIsBilled(t *testing.T) {
 		{"no iterations, start repeats the reply", plainBody, `{"input_tokens":217,"output_tokens":1}`, summary, `{` + reply + `}`, counts{60217, 12, 0, 0}, counts{60217, 12, 0, 0}},
 		{"no iterations, paused after compaction", plainBody, plainStart, summary, `{"input_tokens":0,"output_tokens":0}`, counts{82027, 2, 0, 0}, counts{60000, 2, 0, 0}},
 		{"no iterations, prompt already counted", plainBody, plainStart, summary, `{"input_tokens":82244,"output_tokens":10,"cache_read_input_tokens":0}`, counts{82244, 10, 0, 0}, counts{82244, 10, 0, 0}},
+		{"paused after compaction, prompt repeated at the top", plainBody, `{"input_tokens":56677,"output_tokens":0}`, summary, `{"input_tokens":56677,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"iterations":[{"type":"compaction","input_tokens":56677,"output_tokens":273,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}]}`, counts{56677, 273, 0, 0}, counts{56677, 273, 0, 0}},
 		{"compaction did not run", plainBody, `{"input_tokens":217,"output_tokens":1}`, "", `{` + reply + `,"iterations":[{"type":"message","input_tokens":217,"output_tokens":10}]}`, counts{217, 10, 0, 0}, counts{217, 10, 0, 0}},
 		{"absurd counts do not wrap", plainBody, plainStart, summary, `{` + reply + `,"iterations":[{"type":"compaction","input_tokens":9223372036854775807,"output_tokens":-5}]}`, counts{math.MaxInt32, 10, 0, 0}, counts{math.MaxInt32, 10, 0, 0}},
 	} {
@@ -169,6 +170,10 @@ func TestClaudeThresholdCompactionIsBilled(t *testing.T) {
 				info.SetEstimatePromptTokens(60000)
 				state := &ClaudeResponseInfo{Usage: &dto.Usage{}}
 				want := tc.json
+				stop := "end_turn"
+				if strings.Contains(tc.name, "paused after compaction") {
+					stop = "compaction"
+				}
 				if stream {
 					want = tc.stream
 					events := []string{`{"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-5-5","usage":` + tc.start + `}}`}
@@ -176,14 +181,14 @@ func TestClaudeThresholdCompactionIsBilled(t *testing.T) {
 						events = append(events, `{"type":"content_block_start","index":0,"content_block":{"type":"compaction","content":null}}`,
 							`{"type":"content_block_delta","index":0,"delta":{"type":"compaction_delta","content":`+gjson.Get(tc.block, "content").Raw+`}}`)
 					}
-					events = append(events, `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":`+tc.usage+`}`)
+					events = append(events, `{"type":"message_delta","delta":{"stop_reason":"`+stop+`"},"usage":`+tc.usage+`}`)
 					for _, event := range events {
 						require.Nil(t, HandleStreamResponseData(c, info, state, event))
 						assert.Contains(t, w.Body.String(), "data: "+event+"\n")
 					}
 					HandleStreamFinalResponse(c, info, state)
 				} else {
-					body := `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-5-5","content":[` + tc.block + `],"stop_reason":"end_turn","usage":` + tc.usage + `}`
+					body := `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-5-5","content":[` + tc.block + `],"stop_reason":"` + stop + `","usage":` + tc.usage + `}`
 					require.Nil(t, HandleClaudeResponseData(c, info, state, &http.Response{StatusCode: http.StatusOK}, []byte(body)))
 					assert.Equal(t, body, w.Body.String())
 				}
@@ -191,6 +196,10 @@ func TestClaudeThresholdCompactionIsBilled(t *testing.T) {
 				require.True(t, ok)
 				for _, usage := range []*dto.Usage{state.Usage, canonical} {
 					assert.Equal(t, want, counts{usage.PromptTokens, usage.CompletionTokens, usage.PromptTokensDetails.CachedTokens, usage.ClaudeCacheCreation1hTokens})
+				}
+				if call := gjson.Get(tc.usage, `iterations.#(type=="compaction")`); call.Exists() {
+					prompt := call.Get("input_tokens").Int() + call.Get("cache_read_input_tokens").Int() + call.Get("cache_creation_input_tokens").Int()
+					assert.EqualValues(t, min(prompt, math.MaxInt32), info.ClaudeReply.CompactionInput, "the log records the summarized prompt")
 				}
 			})
 		}
