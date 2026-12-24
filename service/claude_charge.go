@@ -161,14 +161,19 @@ func settleClaudeText(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage 
 	return charge, settlement
 }
 
-// attachClaudeCharge records the decision under other.admin_info: claude_refusal
-// for a refusal, and claude_usage_anomaly, with a request-correlated warning,
-// for input over the context window. The latter keeps the reported counts,
-// because the log's own columns then hold the charged ones.
+// attachClaudeCharge records the decision under other.admin_info:
+// claude_compaction_input_tokens for a conversation summarized before the reply,
+// claude_refusal for a refusal, and claude_usage_anomaly, with a
+// request-correlated warning, for input over the context window. The latter keeps
+// the reported counts, because the log's own columns then hold the charged ones.
 func attachClaudeCharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, other *model.LogOther, charge claudeCharge, quota int) {
 	reply := relayInfo.ClaudeReply
 	estimate := relayInfo.GetEstimatePromptTokens()
 	reported := charge.reported
+	// The client saw only the reply's own counts, so the log must explain the rest.
+	if reply.CompactionInput > 0 {
+		other.SetAdmin("claude_compaction_input_tokens", reply.CompactionInput)
+	}
 	if reply.Refused {
 		refusal := map[string]any{
 			"category":               cmp.Or(reply.RefusalCategory, "missing"),

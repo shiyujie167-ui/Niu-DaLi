@@ -534,6 +534,7 @@ Example: `p * 2.5 + c * 15 + cr * 0.25`
 **Computation rules:**
 - **Non-Claude (GPT/OpenAI format)**: `len = prompt_tokens` (the raw total from the upstream response)
 - **Claude format**: `len = input_tokens + cache_read_tokens + cache_creation_tokens` (since Claude's `input_tokens` is text-only, cache must be added back to reflect full context length)
+- **Claude threshold compaction**: the reply is charged together with the model call that summarized the conversation before it; `len` is the longer of the two prompts, not their sum
 
 This ensures that heavy cache usage doesn't cause the tier condition to incorrectly evaluate to a lower tier. For example, if a request has 300K total context but 250K is cached, `p` with cache subtracted would be only 50K (standard tier), while `len` correctly reports 300K (long-context tier).
 

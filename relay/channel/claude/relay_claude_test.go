@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -120,6 +122,75 @@ func TestClaudeCompactionRequestIsBilled(t *testing.T) {
 					assert.Equal(t, tc.wantInput, usage.PromptTokens)
 					assert.Equal(t, tc.wantOutput, usage.CompletionTokens)
 					assert.Equal(t, tc.wantCache, usage.PromptTokensDetails.CachedTokens)
+				}
+			})
+		}
+	}
+}
+
+// Threshold compaction summarizes the conversation in a model call of its own
+// before the reply. The top-level counts cover the reply alone, so that call
+// must be added from usage.iterations, or from what is left when an upstream
+// drops them, and the client must get the upstream's body unchanged.
+func TestClaudeThresholdCompactionIsBilled(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const (
+		summary    = `{"type":"compaction","content":"hello"}`
+		reply      = `"input_tokens":217,"output_tokens":10,"cache_read_input_tokens":0`
+		plainStart = `{"input_tokens":82027,"output_tokens":1}`
+		plainBody  = `{"messages":[]}`
+		cachedBody = `{"cache_control":{"type":"ephemeral"},"messages":[]}`
+	)
+	type counts struct{ input, output, cacheRead, cacheWrite1h int }
+	for _, tc := range []struct {
+		name, request, start, block, usage string
+		stream, json                       counts
+	}{
+		{
+			"iterations", cachedBody, `{"input_tokens":2000,"output_tokens":1,"cache_read_input_tokens":80000}`, summary,
+			`{` + reply + `,"iterations":[{"type":"compaction","input_tokens":2000,"output_tokens":350,"cache_read_input_tokens":80000,"cache_creation_input_tokens":900,"cache_creation":{"ephemeral_1h_input_tokens":900}},{"type":"message","input_tokens":217,"output_tokens":10}]}`,
+			counts{2217, 360, 80000, 900}, counts{2217, 360, 80000, 900},
+		},
+		{"iterations without a summary", plainBody, plainStart, `{"type":"compaction","content":null}`, `{` + reply + `,"iterations":[{"type":"compaction","input_tokens":82027,"output_tokens":7},{"type":"message","input_tokens":217,"output_tokens":10}]}`, counts{82244, 17, 0, 0}, counts{82244, 17, 0, 0}},
+		{"no iterations", plainBody, plainStart, summary, `{` + reply + `}`, counts{82244, 12, 0, 0}, counts{60217, 12, 0, 0}},
+		{"no iterations, cached prompt", cachedBody, `{"input_tokens":2000,"output_tokens":1,"cache_read_input_tokens":80000}`, summary, `{` + reply + `}`, counts{2217, 12, 80000, 0}, counts{217, 12, 60000, 0}},
+		{"no iterations, start repeats the reply", plainBody, `{"input_tokens":217,"output_tokens":1}`, summary, `{` + reply + `}`, counts{60217, 12, 0, 0}, counts{60217, 12, 0, 0}},
+		{"no iterations, paused after compaction", plainBody, plainStart, summary, `{"input_tokens":0,"output_tokens":0}`, counts{82027, 2, 0, 0}, counts{60000, 2, 0, 0}},
+		{"no iterations, prompt already counted", plainBody, plainStart, summary, `{"input_tokens":82244,"output_tokens":10,"cache_read_input_tokens":0}`, counts{82244, 10, 0, 0}, counts{82244, 10, 0, 0}},
+		{"compaction did not run", plainBody, `{"input_tokens":217,"output_tokens":1}`, "", `{` + reply + `,"iterations":[{"type":"message","input_tokens":217,"output_tokens":10}]}`, counts{217, 10, 0, 0}, counts{217, 10, 0, 0}},
+		{"absurd counts do not wrap", plainBody, plainStart, summary, `{` + reply + `,"iterations":[{"type":"compaction","input_tokens":9223372036854775807,"output_tokens":-5}]}`, counts{math.MaxInt32, 10, 0, 0}, counts{math.MaxInt32, 10, 0, 0}},
+	} {
+		for _, stream := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/stream %t", tc.name, stream), func(t *testing.T) {
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(tc.request))
+				info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-sonnet-5-5", ChannelSetting: dto.ChannelSettings{PassThroughBodyEnabled: true}}}
+				info.SetEstimatePromptTokens(60000)
+				state := &ClaudeResponseInfo{Usage: &dto.Usage{}}
+				want := tc.json
+				if stream {
+					want = tc.stream
+					events := []string{`{"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-5-5","usage":` + tc.start + `}}`}
+					if tc.block != "" {
+						events = append(events, `{"type":"content_block_start","index":0,"content_block":{"type":"compaction","content":null}}`,
+							`{"type":"content_block_delta","index":0,"delta":{"type":"compaction_delta","content":`+gjson.Get(tc.block, "content").Raw+`}}`)
+					}
+					events = append(events, `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":`+tc.usage+`}`)
+					for _, event := range events {
+						require.Nil(t, HandleStreamResponseData(c, info, state, event))
+						assert.Contains(t, w.Body.String(), "data: "+event+"\n")
+					}
+					HandleStreamFinalResponse(c, info, state)
+				} else {
+					body := `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-5-5","content":[` + tc.block + `],"stop_reason":"end_turn","usage":` + tc.usage + `}`
+					require.Nil(t, HandleClaudeResponseData(c, info, state, &http.Response{StatusCode: http.StatusOK}, []byte(body)))
+					assert.Equal(t, body, w.Body.String())
+				}
+				canonical, ok := state.Usage.BillingUsage.CanonicalUsage()
+				require.True(t, ok)
+				for _, usage := range []*dto.Usage{state.Usage, canonical} {
+					assert.Equal(t, want, counts{usage.PromptTokens, usage.CompletionTokens, usage.PromptTokensDetails.CachedTokens, usage.ClaudeCacheCreation1hTokens})
 				}
 			})
 		}
@@ -408,6 +479,27 @@ func TestNonStreamClientGetsJSONFromStreamingUpstream(t *testing.T) {
 			assert.Contains(t, string(body), change)
 		})
 	}
+
+	t.Run("compaction", func(t *testing.T) {
+		// The start usage is the summarized prompt, not the reply's.
+		events := `data: {"type":"message_start","message":{"id":"msg_1","type":"message","content":[],"usage":{"input_tokens":2000,"cache_read_input_tokens":80000,"output_tokens":1}}}
+
+data: {"type":"content_block_start","index":0,"content_block":{"type":"compaction","content":null}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"compaction_delta","content":"A summary."}}
+
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":217,"cache_read_input_tokens":0,"output_tokens":10}}
+
+data: {"type":"message_stop"}
+
+`
+		resp := &http.Response{Header: http.Header{}, Body: io.NopCloser(strings.NewReader(events))}
+		require.NoError(t, bufferClaudeStream(resp))
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"id":"msg_1","type":"message","content":[{"type":"compaction","content":"A summary."}],"stop_reason":"end_turn","usage":{"input_tokens":217,"cache_read_input_tokens":0,"output_tokens":10}}`, string(body))
+	})
 
 	const start = `data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"cache_read_input_tokens":70,"cache_creation_input_tokens":30,"output_tokens":1,"service_tier":"standard"}}}
 
@@ -1315,6 +1407,7 @@ func TestClaudeChargeFollowsRefusalAndContextWindow(t *testing.T) {
 	const estimate = 600_000
 	const text = `{"type":"text","text":"partial"}`
 	const search = `{"type":"server_tool_use","id":"s","name":"web_search","input":{}}`
+	const compaction = `{"type":"compaction","content":"hello"}`
 	const notCharged = "Refused before any output, not charged"
 	refused := func(category string) string {
 		return `"refusal","stop_details":{"type":"refusal","category":` + category + `,"explanation":null}`
@@ -1381,6 +1474,9 @@ func TestClaudeChargeFollowsRefusalAndContextWindow(t *testing.T) {
 			wantAnomaly: anomaly("kept_reported", 1_501_000, 1_501_000, 1_000_000, 1, 5_000)},
 		{name: "too many tokens when short input costs more", stop: `"end_turn"`, blocks: []string{text}, input: 1_000, read: 1_500_000, expr: `len <= 700000 ? tier("short", p * 20 + c * 10 + cr * 20) : tier("long", p * 2 + c * 10 + cr * 0.2)`, wantPrompt: 1_000, wantQuota: 151_020,
 			wantAnomaly: anomaly("kept_reported", 1_501_000, 1_501_000, 1_000_000, 1, 151_020)},
+		// The summary adds 2 output tokens and, as its prompt, the estimate.
+		{name: "compaction and reply are two calls", stop: `"end_turn"`, blocks: []string{compaction, text}, input: 500_000, wantPrompt: 1_100_000, wantQuota: 1_100_030},
+		{name: "compaction and reply share no tier", stop: `"end_turn"`, blocks: []string{compaction, text}, input: 1_000, expr: `len <= 600000 ? tier("short", p * 2 + c * 10) : tier("long", p * 20 + c * 100)`, wantPrompt: 601_000, wantQuota: 601_030},
 		{name: "refusal under a per-request price", stop: refused(`null`), input: 20, expr: `tier("request", fixed(0.01))`, wantPrompt: 20, wantContent: notCharged, wantRefusal: free("null", "category_not_billed", 5_000)},
 		{name: "refusal of another vendor's model", model: "other-model", stop: refused(`"cyber"`), input: 20, wantPrompt: 20, wantQuota: 40, wantRefusal: billed("cyber", true)},
 		{name: "not a Claude model", model: "other-model", stop: `"end_turn"`, blocks: []string{text}, input: 1_000, read: 1_500_000, wantPrompt: 1_000, wantQuota: 151_020},
@@ -1391,6 +1487,10 @@ func TestClaudeChargeFollowsRefusalAndContextWindow(t *testing.T) {
 			billing := []string{"ratio", "expression", "usd"}[i/4]
 			if tc.expr != "" && billing == "ratio" {
 				continue
+			}
+			compacted := slices.Contains(tc.blocks, compaction)
+			if compacted && client != types.RelayFormatClaude {
+				continue // Only a Messages request can ask for compaction.
 			}
 			t.Run(fmt.Sprintf("%s/%s client/stream %t/%s", tc.name, client, stream, billing), func(t *testing.T) {
 				modelName := cmp.Or(tc.model, "claude-opus-5-5")
@@ -1477,6 +1577,11 @@ func TestClaudeChargeFollowsRefusalAndContextWindow(t *testing.T) {
 					USDUnits int            `json:"usd_calculated_units"`
 				}
 				require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+				if compacted {
+					assert.EqualValues(t, estimate, other.Admin["claude_compaction_input_tokens"], "the log explains the input the client did not see")
+				} else {
+					assert.NotContains(t, other.Admin, "claude_compaction_input_tokens")
+				}
 				quota := log.Quota
 				want := before
 				if billing == "usd" {
@@ -1495,7 +1600,11 @@ func TestClaudeChargeFollowsRefusalAndContextWindow(t *testing.T) {
 					assert.InDelta(t, tc.wantQuota, quota, 1)
 				}
 				assert.Equal(t, tc.wantPrompt, log.PromptTokens)
-				assert.Equal(t, 4, log.CompletionTokens)
+				wantOutput := 4
+				if compacted {
+					wantOutput += 2
+				}
+				assert.Equal(t, wantOutput, log.CompletionTokens)
 				if tc.wantContent == "" {
 					assert.Empty(t, log.Content)
 				} else {

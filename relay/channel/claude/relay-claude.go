@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
@@ -353,8 +354,16 @@ func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		countClaudeStreamBillableTools(info, &claudeResponse)
 		helper.ClaudeChunkData(c, claudeResponse, data)
 		// After the client got the event, so that it keeps the upstream's usage.
-		if claudeResponse.Type == "message_delta" && !dto.HasClaudeUsageTokens(claudeResponse.Usage) {
-			if usage := claudeIterationsUsage(gjson.Get(data, "usage.iterations")); usage != nil {
+		if claudeResponse.Type == "message_delta" {
+			iterations := gjson.Get(data, "usage.iterations")
+			var usage *dto.ClaudeUsage
+			if !dto.HasClaudeUsageTokens(claudeResponse.Usage) {
+				usage = claudeIterationsUsage(iterations, "")
+			}
+			if usage == nil {
+				usage = addClaudeCompactionUsage(c, info, claudeResponse.Usage, claudeInfo.StartUsage, iterations, claudeInfo.CompactionSummary.String())
+			}
+			if usage != nil {
 				FormatClaudeResponseInfo(&dto.ClaudeResponse{Type: "message_delta", Usage: usage}, nil, claudeInfo)
 			}
 		}
@@ -787,23 +796,105 @@ func stripClaudeEnvelopeMetadata(data string, nestedMessage bool) string {
 	return body.String()
 }
 
-// claudeIterationsUsage sums the model calls in usage.iterations, or returns nil
-// when they report no tokens. A compaction request generates no reply, so its
-// top-level counts are zero and only the iterations report what it used.
-func claudeIterationsUsage(iterations gjson.Result) *dto.ClaudeUsage {
-	total := &dto.ClaudeUsage{CacheCreation: &dto.ClaudeCacheCreationUsage{}}
+// claudePromptTokens returns the whole prompt a usage reports, cache included.
+func claudePromptTokens(usage *dto.ClaudeUsage) int {
+	if usage == nil {
+		return 0
+	}
+	return sumTokens(sumTokens(usage.InputTokens, usage.CacheReadInputTokens), usage.GetCacheCreationTotalTokens())
+}
+
+// sumTokens adds two upstream token counts. Absurd counts saturate instead of
+// wrapping, and negative ones count as zero.
+func sumTokens(a, b int) int {
+	return common.QuotaFromFloat(float64(max(a, 0)) + float64(max(b, 0)))
+}
+
+// addClaudeUsage returns a copy of usage with the tokens of another model call added.
+func addClaudeUsage(usage, call *dto.ClaudeUsage) *dto.ClaudeUsage {
+	total := *usage
+	total.InputTokens = sumTokens(usage.InputTokens, call.InputTokens)
+	total.OutputTokens = sumTokens(usage.OutputTokens, call.OutputTokens)
+	total.CacheReadInputTokens = sumTokens(usage.CacheReadInputTokens, call.CacheReadInputTokens)
+	total.CacheCreationInputTokens = sumTokens(usage.GetCacheCreationTotalTokens(), call.GetCacheCreationTotalTokens())
+	total.CacheCreation = &dto.ClaudeCacheCreationUsage{
+		Ephemeral5mInputTokens: sumTokens(usage.GetCacheCreation5mTokens(), call.GetCacheCreation5mTokens()),
+		Ephemeral1hInputTokens: sumTokens(usage.GetCacheCreation1hTokens(), call.GetCacheCreation1hTokens()),
+	}
+	return &total
+}
+
+// addClaudeCompactionUsage returns usage plus the model call in which threshold
+// compaction summarized the conversation before the reply, or nil when there is
+// nothing to add. The API leaves that call out of the top-level counts and lists
+// it in usage.iterations. When an upstream drops the iterations, message_start
+// still reports the prompt that was summarized. A JSON reply has no such report,
+// so start is nil and the prompt is estimated.
+func addClaudeCompactionUsage(c *gin.Context, info *relaycommon.RelayInfo, usage, start *dto.ClaudeUsage, iterations gjson.Result, summary string) *dto.ClaudeUsage {
+	if usage == nil {
+		usage = &dto.ClaudeUsage{}
+	}
+	if usage.BillingUsage != nil {
+		return nil // The upstream's own billing snapshot is settled as it is.
+	}
+	call := claudeIterationsUsage(iterations, "compaction")
+	if call == nil {
+		if summary == "" || len(iterations.Array()) > 0 {
+			return nil
+		}
+		startReported := claudePromptTokens(start) > claudePromptTokens(usage)
+		// Without any reported tokens the reply was only a summary, and the
+		// missing usage is estimated as for every other reply. A reported prompt
+		// as long as the whole request already counts the summarized one.
+		if !startReported && (!dto.HasClaudeUsageTokens(usage) || claudePromptTokens(usage) >= info.GetEstimatePromptTokens()) {
+			return nil
+		}
+		estimate := service.ResponseText2Usage(c, summary, info.UpstreamModelName, info.GetEstimatePromptTokens())
+		call = &dto.ClaudeUsage{}
+		if startReported {
+			*call = *start
+		} else if requestUsesPromptCache(c) {
+			// How much of the prompt was cached is unknown. A conversation long
+			// enough to be compacted was mostly read from the cache, and the full
+			// input price would charge those tokens many times over.
+			call.CacheReadInputTokens = estimate.PromptTokens
+		} else {
+			call.InputTokens = estimate.PromptTokens
+		}
+		call.OutputTokens = estimate.CompletionTokens
+	}
+	info.ClaudeReply.CompactionInput = claudePromptTokens(call)
+	return addClaudeUsage(usage, call)
+}
+
+// requestUsesPromptCache reports whether a Messages request sets a cache
+// breakpoint. Quotes inside a JSON string are escaped, so text that mentions the
+// field does not match.
+func requestUsesPromptCache(c *gin.Context) bool {
+	storage, err := common.GetBodyStorage(c)
+	if err != nil {
+		return false
+	}
+	body, err := storage.Bytes()
+	return err == nil && bytes.Contains(body, []byte(`"cache_control"`))
+}
+
+// claudeIterationsUsage sums the model calls of one type in usage.iterations, or
+// all of them for an empty type. It returns nil when they report no tokens. A
+// compaction request generates no reply, so its top-level counts are zero and
+// only the iterations report what it used.
+func claudeIterationsUsage(iterations gjson.Result, callType string) *dto.ClaudeUsage {
+	total := &dto.ClaudeUsage{}
 	for _, iteration := range iterations.Array() {
+		if callType != "" && iteration.Get("type").String() != callType {
+			continue
+		}
 		var usage dto.ClaudeUsage
 		if err := common.UnmarshalJsonStr(iteration.Raw, &usage); err != nil {
 			common.SysLog(common.LogText("error unmarshalling Claude usage iteration: %s", err.Error()))
 			continue
 		}
-		total.InputTokens += max(usage.InputTokens, 0)
-		total.OutputTokens += max(usage.OutputTokens, 0)
-		total.CacheReadInputTokens += max(usage.CacheReadInputTokens, 0)
-		total.CacheCreationInputTokens += max(usage.GetCacheCreationTotalTokens(), 0)
-		total.CacheCreation.Ephemeral5mInputTokens += max(usage.GetCacheCreation5mTokens(), 0)
-		total.CacheCreation.Ephemeral1hInputTokens += max(usage.GetCacheCreation1hTokens(), 0)
+		total = addClaudeUsage(total, &usage)
 	}
 	if !dto.HasClaudeUsageTokens(total) {
 		return nil
@@ -832,13 +923,24 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	if claudeInfo.Usage == nil {
 		claudeInfo.Usage = &dto.Usage{}
 	}
+	iterations := gjson.GetBytes(data, "usage.iterations")
 	if !dto.HasClaudeUsageTokens(claudeResponse.Usage) {
-		if usage := claudeIterationsUsage(gjson.GetBytes(data, "usage.iterations")); usage != nil {
+		if usage := claudeIterationsUsage(iterations, ""); usage != nil {
 			claudeResponse.Usage = usage
 		} else if len(claudeResponse.Content) == 1 && claudeResponse.Content[0].Type == "compaction" {
 			// Some upstreams leave the iterations out.
 			estimate := service.ResponseText2Usage(c, claudeResponse.Content[0].GetStringContent(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 			claudeResponse.Usage = &dto.ClaudeUsage{InputTokens: estimate.PromptTokens, OutputTokens: estimate.CompletionTokens}
+		}
+	} else {
+		var summary strings.Builder
+		for i := range claudeResponse.Content {
+			if block := &claudeResponse.Content[i]; block.Type == "compaction" {
+				summary.WriteString(block.GetStringContent())
+			}
+		}
+		if usage := addClaudeCompactionUsage(c, info, claudeResponse.Usage, nil, iterations, summary.String()); usage != nil {
+			claudeResponse.Usage = usage
 		}
 	}
 	if claudeResponse.Usage != nil {
