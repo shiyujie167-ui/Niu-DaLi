@@ -617,7 +617,7 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 			break
 		}
 	}
-	if info.ChannelOtherSettings.ClaudeUpstreamRejections || common2.GetContextKeyBool(c, appconstant.ContextKeyStrictClaude) {
+	if info.ChannelOtherSettings.ClaudeUpstreamRejections || info.ChannelOtherSettings.ClaudeAWSRequestID || common2.GetContextKeyBool(c, appconstant.ContextKeyStrictClaude) {
 		common2.SetContextKey(c, appconstant.ContextKeyPublicAwsRequestId, resp.Header.Get("X-Amzn-Requestid"))
 	}
 

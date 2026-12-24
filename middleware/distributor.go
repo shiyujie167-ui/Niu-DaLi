@@ -698,6 +698,9 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 		}
 	}
 	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, otherSettings)
+	// A reply this channel gets without a request to its upstream must not
+	// show the ID of an earlier channel's attempt.
+	common.SetContextKey(c, constant.ContextKeyPublicAwsRequestId, "")
 	common.SetContextKey(c, constant.ContextKeyProviderPlugin, providerPlugin)
 	switch channel.Type {
 	case constant.ChannelTypeTaskPlugin:

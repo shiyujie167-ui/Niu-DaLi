@@ -357,6 +357,7 @@ const SENSITIVE_FORM_FIELDS = [
   'claude_signature_repair',
   'claude_official_params',
   'claude_upstream_rejections',
+  'claude_aws_request_id',
   'claude_error_passthrough',
   'claude_required_fields',
   'claude_client_version_check',
@@ -2259,6 +2260,13 @@ export function ChannelMutateDrawer({
     currentType === 14 &&
     (
       [
+        [
+          'claude_aws_request_id',
+          t('Return the AWS request ID'),
+          t(
+            "Return the upstream's AWS request ID in the X-Amzn-Requestid header of every response, including successful ones. For Bedrock upstreams. A request the gateway answers itself has no AWS request ID."
+          ),
+        ],
         [
           'claude_error_passthrough',
           t('Return official errors unchanged'),

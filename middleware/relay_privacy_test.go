@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay"
 	"github.com/QuantumNous/new-api/relay/channel/claude"
 	"github.com/QuantumNous/new-api/relay/channel/minimax"
@@ -1103,12 +1104,119 @@ func TestClaudeUpstreamRejections(t *testing.T) {
 	}
 
 	engine := privacyRouter(func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{ClaudeUpstreamRejections: true})
 		common.SetContextKey(c, constant.ContextKeyPublicAwsRequestId, awsID)
 		c.JSON(http.StatusOK, gin.H{})
 	})
 	recorder := httptest.NewRecorder()
 	engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/test", nil))
 	assert.Empty(t, recorder.Header().Get("X-Amzn-Requestid"), "only errors show the ID")
+}
+
+// TestClaudeAWSRequestID covers claude_aws_request_id: every reply names the
+// AWS request it came from, and no other request.
+func TestClaudeAWSRequestID(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+	service.InitHttpClient()
+	const (
+		awsID  = "9a95aa51-7349-4fc2-b838-297c50bdc927"
+		answer = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":17,"output_tokens":3}}`
+		stream = "event: message_start\ndata: " + `{"type":"message_start","message":{"id":"msg_1","model":"claude-opus-5","usage":{"input_tokens":17,"output_tokens":1}}}` + "\n\n" +
+			"event: message_delta\ndata: " + `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}` + "\n\n" +
+			"event: message_stop\ndata: " + `{"type":"message_stop"}` + "\n\n"
+	)
+	for _, tc := range []struct {
+		name       string
+		on         bool
+		path       string
+		stream     bool
+		status     int
+		upstreamID string
+		want       string
+	}{
+		{"json", true, "/v1/messages", false, http.StatusOK, awsID, awsID},
+		{"stream", true, "/v1/messages", true, http.StatusOK, awsID, awsID},
+		{"error", true, "/v1/messages", false, http.StatusBadRequest, awsID, awsID},
+		{"token count", true, "/v1/messages/count_tokens", false, http.StatusOK, awsID, awsID},
+		{"token count estimated here", true, "/v1/messages/count_tokens", false, http.StatusNotFound, awsID, ""},
+		{"no upstream ID", true, "/v1/messages", false, http.StatusOK, "", ""},
+		{"not an AWS ID", true, "/v1/messages", false, http.StatusOK, "private-provider", ""},
+		{"json, off", false, "/v1/messages", false, http.StatusOK, awsID, ""},
+		{"stream, off", false, "/v1/messages", true, http.StatusOK, awsID, ""},
+		{"error, off", false, "/v1/messages", false, http.StatusBadRequest, awsID, ""},
+		{"token count, off", false, "/v1/messages/count_tokens", false, http.StatusOK, awsID, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, tc.path, r.URL.Path)
+				if tc.upstreamID != "" {
+					w.Header().Set("X-Amzn-Requestid", tc.upstreamID)
+				}
+				w.Header().Set("X-Provider", "private")
+				body := answer
+				if strings.HasSuffix(tc.path, "/count_tokens") {
+					body = `{"input_tokens":123}`
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if tc.stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					body = stream
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, body)
+			}))
+			defer upstream.Close()
+			engine := privacyRouter(func(c *gin.Context) {
+				defer common.CleanupBodyStorage(c)
+				common.SetContextKey(c, constant.ContextKeyOriginalModel, "claude-opus-5")
+				require.Nil(t, middleware.SetupContextForSelectedChannel(c, &model.Channel{
+					Type: constant.ChannelTypeAnthropic, Key: "fixture", BaseURL: &upstream.URL,
+					OtherSettings: fmt.Sprintf(`{"claude_aws_request_id":%t}`, tc.on),
+				}, "claude-opus-5"))
+				if strings.HasSuffix(tc.path, "/count_tokens") {
+					controller.CountClaudeTokens(c)
+					return
+				}
+				request, err := helper.GetAndValidateRequest(c, types.RelayFormatClaude)
+				require.NoError(t, err)
+				info := relaycommon.GenRelayInfoClaude(c, request)
+				info.InitChannelMeta(c)
+				adaptor := &claude.Adaptor{}
+				resp, err := adaptor.DoRequest(c, info, strings.NewReader("{}"))
+				require.NoError(t, err)
+				if tc.status != http.StatusOK {
+					c.JSON(tc.status, gin.H{"type": "error", "error": gin.H{"type": "invalid_request_error", "message": "rejected"}})
+					return
+				}
+				_, apiErr := adaptor.DoResponse(c, resp.(*http.Response), info)
+				require.Nil(t, apiErr)
+			})
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodPost, "/test", strings.NewReader(fmt.Sprintf(`{"model":"claude-opus-5","max_tokens":16,"stream":%t,"messages":[{"role":"user","content":"hi"}]}`, tc.stream)))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("X-Amzn-Requestid", "0b7c1f0e-3f3c-4a57-9a0b-6d1f7f1f2a11")
+			engine.ServeHTTP(recorder, request)
+
+			assert.Equal(t, tc.want, recorder.Header().Get("X-Amzn-Requestid"))
+			assert.Empty(t, recorder.Header().Get("Request-Id"))
+			assert.Empty(t, recorder.Header().Get("X-Provider"))
+			assert.Equal(t, "local-request", recorder.Header().Get(common.RequestIdKey))
+		})
+	}
+
+	// The second channel answers without asking its upstream.
+	engine := privacyRouter(func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyPublicAwsRequestId, awsID)
+		require.Nil(t, middleware.SetupContextForSelectedChannel(c, &model.Channel{
+			Type: constant.ChannelTypeAnthropic, Key: "fixture", OtherSettings: `{"claude_aws_request_id":true}`,
+		}, "claude-opus-5"))
+		c.JSON(http.StatusOK, gin.H{})
+	})
+	recorder := httptest.NewRecorder()
+	engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/test", nil))
+	assert.Empty(t, recorder.Header().Get("X-Amzn-Requestid"), "the ID of an earlier channel is not shown")
 }
 
 // A long continuation with a different model, sensitive tool declarations,
