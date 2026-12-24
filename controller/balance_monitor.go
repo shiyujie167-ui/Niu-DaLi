@@ -23,9 +23,10 @@ const (
 	balanceMonitorMaxWindowSeconds  = balanceMonitorSnapshotTTL
 	balanceMonitorFreshSeconds      = 2 * model.BalanceMonitorSampleIntervalSeconds
 	balanceMonitorMinCoveredSeconds = 30 * 60
-	// 美元客户每消费 1 美元计 7 元收入。人民币零售价就是官方美元价 × 7，用同一个数，
-	// 同一渠道上人民币客户和美元客户的毛利才能直接比较；它不随站内汇率变化。
-	balanceMonitorCnyPerBilledUSD = 7.0
+	// 美元客户每消费 1 美元计 6.65 元收入，即给美元客户定折扣时用的结算汇率：
+	// 美元折扣 = 人民币售价 ÷ 6.65。两处用同一个数，同一渠道上人民币客户和美元客户的
+	// 毛利才能直接比较。它不随站内汇率变化，结算汇率调整时要一起改。
+	balanceMonitorCnyPerBilledUSD = 6.65
 )
 
 type balanceMonitorSnapshotView struct {

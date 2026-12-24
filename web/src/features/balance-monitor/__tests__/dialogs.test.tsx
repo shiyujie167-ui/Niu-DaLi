@@ -79,7 +79,7 @@ function stateWith(sites: BalanceMonitorSite[]): BalanceMonitorState {
   return {
     currency: 'CNY',
     exchange_rate: 7.3,
-    cny_per_billed_usd: 7,
+    cny_per_billed_usd: 6.65,
     quota_per_unit: 500_000,
     sample_interval: 300,
     updated_at: 1_700_000_000,
