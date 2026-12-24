@@ -50,22 +50,42 @@ func TestNativeNormalizedClaudeRejection(t *testing.T) {
 	}
 }
 
-func TestStrictClaudeCompactionBeta(t *testing.T) {
-	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+func TestClaudeCompactionBeta(t *testing.T) {
 	const only = `{"edits":[{"type":"compact_20260112","trigger":{"type":"input_tokens","value":50000}}]}`
 	const mixed = `{"edits":[{"type":"compact_20260112"},{"type":"clear_tool_uses_20250919"}]}`
-	c.Request.Header.Set("anthropic-beta", "compact-2026-01-12")
-	assert.NotEmpty(t, claudeContextBetaRejection(c, []byte(only)))
-	common.SetContextKey(c, constant.ContextKeyStrictClaude, true)
-	assert.Empty(t, claudeContextBetaRejection(c, []byte(only)))
-	assert.NotEmpty(t, claudeContextBetaRejection(c, []byte(mixed)))
-	c.Request.Header.Set("anthropic-beta", "other")
-	c.Request.Header.Add("anthropic-beta", "compact-2026-01-12")
-	assert.Empty(t, claudeContextBetaRejection(c, []byte(only)))
-	assert.NotEmpty(t, claudeContextBetaRejection(c, []byte(`{"edits":[]}`)))
-	c.Request.Header.Del("anthropic-beta")
-	assert.Equal(t, "context_management requires the anthropic-beta header compact-2026-01-12", claudeContextBetaRejection(c, []byte(only)))
-	c.Request.Header.Set("anthropic-beta", "context-management-2025-06-27")
-	assert.Empty(t, claudeContextBetaRejection(c, []byte(mixed)))
+	const clearing = `{"edits":[{"type":"clear_tool_uses_20250919"}]}`
+	const compact = "compact-2026-01-12"
+	const general = "context-management-2025-06-27"
+	for _, tc := range []struct {
+		name, management string
+		betas            []string
+		missing          string
+	}{
+		{"compaction with its own beta", only, []string{compact}, ""},
+		{"compaction with its own beta on a second line", only, []string{"other", compact}, ""},
+		{"compaction with the general beta", only, []string{general}, ""},
+		{"compaction with both betas", only, []string{compact + "," + general}, ""},
+		{"compaction without a beta", only, nil, compact},
+		{"compaction with an unrelated beta", only, []string{"other"}, compact},
+		{"mixed edits with the compaction beta", mixed, []string{compact}, general},
+		{"mixed edits with the general beta", mixed, []string{general}, ""},
+		{"clearing with the compaction beta", clearing, []string{compact}, general},
+		{"clearing without a beta", clearing, nil, general},
+		{"clearing with the general beta", clearing, []string{general}, ""},
+		{"no edits with the compaction beta", `{"edits":[]}`, []string{compact}, general},
+	} {
+		want := ""
+		if tc.missing != "" {
+			want = "context_management requires the anthropic-beta header " + tc.missing
+		}
+		for _, strict := range []bool{false, true} {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+			for _, beta := range tc.betas {
+				c.Request.Header.Add("anthropic-beta", beta)
+			}
+			common.SetContextKey(c, constant.ContextKeyStrictClaude, strict)
+			assert.Equal(t, want, claudeContextBetaRejection(c, []byte(tc.management)), "%s, strict=%t", tc.name, strict)
+		}
+	}
 }
