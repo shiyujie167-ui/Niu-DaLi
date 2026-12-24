@@ -8616,6 +8616,22 @@
     "Top-up records": "Top-up records",
     "Balance after top-up": "Balance after top-up",
     "Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs.": "Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs.",
-    "This customer pays in USD and cannot spend this original wallet. Add funds under USD billing.": "This customer pays in USD and cannot spend this original wallet. Add funds under USD billing."
+    "This customer pays in USD and cannot spend this original wallet. Add funds under USD billing.": "This customer pays in USD and cannot spend this original wallet. Add funds under USD billing.",
+    "Recalculate past charges": "Recalculate past charges",
+    "Recalculates charges made at other rates with the current rates. The difference is deducted from the USD balance or returned to it. Without a time range it covers all charges.": "Recalculates charges made at other rates with the current rates. The difference is deducted from the USD balance or returned to it. Without a time range it covers all charges.",
+    "No charges need to be corrected.": "No charges need to be corrected.",
+    "Left unchanged because the amount does not follow from the list price: {{total}}": "Left unchanged because the amount does not follow from the list price: {{total}}",
+    "Difference": "Difference",
+    "Price correction": "Price correction",
+    "Rewriting records": "Rewriting records",
+    "Restoring records": "Restoring records",
+    "Restored": "Restored",
+    "Restore original charges": "Restore original charges",
+    "Deducted from the USD balance: {{amount}} USD": "Deducted from the USD balance: {{amount}} USD",
+    "Returned to the USD balance: {{amount}} USD": "Returned to the USD balance: {{amount}} USD",
+    "The customer sees the changed amounts in the usage logs and one price correction in the USD ledger.": "The customer sees the changed amounts in the usage logs and one price correction in the USD ledger.",
+    "The charges or rates changed. Preview again.": "The charges or rates changed. Preview again.",
+    "The USD balance does not cover the difference.": "The USD balance does not cover the difference.",
+    "Past charges cannot be recalculated while logs are stored in ClickHouse.": "Past charges cannot be recalculated while logs are stored in ClickHouse."
   }
 }

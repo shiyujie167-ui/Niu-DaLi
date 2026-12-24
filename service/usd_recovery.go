@@ -92,7 +92,8 @@ func DrainUSDRetries(ctx context.Context) {
 }
 
 // StartUSDHoldRecovery closes holds whose process exited before it could
-// settle or refund them. Nothing else would ever release that money.
+// settle or refund them. Nothing else would ever release that money. It also
+// continues reprices that such a process left unfinished.
 func StartUSDHoldRecovery() {
 	usdSweepStart.Do(func() {
 		if !common.IsMasterNode {
@@ -101,6 +102,7 @@ func StartUSDHoldRecovery() {
 		gopool.Go(func() {
 			since := time.Now().Add(-usdSweepLookback).Unix()
 			for {
+				resumeUSDReprices()
 				before := time.Now().Add(-usdHoldExpiry).Unix()
 				err := refundWithRetry(func() error { return closeExpiredUSDHolds(since, before) })
 				if err == nil {
@@ -155,4 +157,38 @@ func closeExpiredUSDHolds(since, before int64) error {
 		}
 	}
 	return failed
+}
+
+// RunUSDReprice rewrites the charges of a started reprice in the background.
+// What it leaves behind is continued by StartUSDHoldRecovery.
+func RunUSDReprice(id int) {
+	gopool.Go(func() {
+		delay := usdRetryDelay
+		for {
+			finished, err := model.ContinueUSDReprice(id)
+			switch {
+			case finished && err == nil:
+				common.SysLog(common.LogText("finished USD reprice %d", id))
+				return
+			case err == nil:
+				delay = usdRetryDelay
+			case errors.Is(err, model.ErrUSDConflict) || delay > usdRetryMaxDelay:
+				common.SysError(common.LogText("USD reprice %d stopped: %s", id, err.Error()))
+				return
+			default:
+				time.Sleep(delay)
+				delay *= 2
+			}
+		}
+	})
+}
+
+func resumeUSDReprices() {
+	ids, err := model.UnfinishedUSDReprices()
+	if err != nil {
+		common.SysError(common.LogText("failed to look for unfinished USD reprices: %s", err.Error()))
+	}
+	for _, id := range ids {
+		RunUSDReprice(id)
+	}
 }

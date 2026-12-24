@@ -46,8 +46,9 @@ type USDQuote struct {
 	PriceVersion string `json:"price_version" gorm:"size:128"`
 }
 
-// USDEntry is append-only. Amount records the full hold, charge or credit;
-// Delta is the signed change to available balance, including any released hold.
+// USDEntry is append-only, except that a USDReprice replaces the amount and
+// rate of a charge. Amount records the full hold, charge or credit; Delta is
+// the signed change to available balance, including any released hold.
 type USDEntry struct {
 	ListUSD   string `json:"list_usd,omitempty" gorm:"size:64"`
 	ID        int    `json:"id" gorm:"primaryKey;index:,composite:history,priority:2"`
@@ -468,6 +469,11 @@ func RefundUSD(userID int, ref string) error {
 	return err
 }
 
+// A fixed lowercase digest avoids collation-dependent reference matching.
+func usdJournalKey(scope int, reference string) string {
+	return hex.EncodeToString(common.Sha256Raw(fmt.Appendf(nil, "%d:%s", scope, reference)))
+}
+
 // postUSD returns the account as the entry left it. Replaying a credit or
 // terminal entry succeeds without writing one and returns nil.
 func postUSD(entry USDEntry, firstOnly bool) (posted *USDAccount, err error) {
@@ -475,7 +481,6 @@ func postUSD(entry USDEntry, firstOnly bool) (posted *USDAccount, err error) {
 		return nil, ErrUSDInvalid
 	}
 	// Credit receipts are unique across users. Request IDs are user-scoped.
-	// A fixed lowercase digest avoids collation-dependent reference matching.
 	scope := entry.UserID
 	if entry.Kind == "credit" {
 		if entry.Amount == 0 || entry.Amount > common.MaxWalletQuota {
@@ -485,7 +490,7 @@ func postUSD(entry USDEntry, firstOnly bool) (posted *USDAccount, err error) {
 	} else if entry.Amount > common.MaxQuota {
 		return nil, ErrUSDInvalid
 	}
-	entry.JournalKey = hex.EncodeToString(common.Sha256Raw(fmt.Appendf(nil, "%d:%s", scope, entry.Reference)))
+	entry.JournalKey = usdJournalKey(scope, entry.Reference)
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		// Lock the draft before the account, so that a credit racing the switch
 		// waits for it and then finds the account in use.
