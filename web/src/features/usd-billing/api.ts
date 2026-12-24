@@ -55,7 +55,7 @@ export function useWalletOwner(enabled: boolean) {
 // apply site-specific conversion/rounding, neither of which is valid here.
 export type UsdEntry = {
   id: number
-  kind: 'credit' | 'reserve' | 'settle' | 'refund'
+  kind: 'credit' | 'reserve' | 'settle' | 'refund' | 'reprice'
   reference: string
   model: string
   group: string
@@ -135,5 +135,81 @@ export async function updateAccount(
       response = await api.post(`${url}/activate`, body, config)
       break
   }
+  if (response.data?.success !== true) throw createServerError(response.data)
+}
+
+type UsdDifference = {
+  entries: number
+  charged: string
+  corrected: string
+  // Positive if the customer has to pay more.
+  difference: string
+}
+
+export type UsdRepricePreview = UsdDifference & {
+  since: number
+  until: number
+  version: number
+  skipped: number
+  groups: (UsdDifference & {
+    group: string
+    old_rate_bps: number
+    new_rate_bps: number
+  })[]
+}
+
+export type UsdReprice = UsdDifference & {
+  id: number
+  status: 'applying' | 'applied' | 'restoring' | 'restored'
+  rewritten: number
+  created_at: number
+}
+
+export async function loadReprices(id: number): Promise<UsdReprice[]> {
+  const response = await api.get(`/api/user/${id}/usd/reprices`, {
+    disableDuplicate: true,
+  })
+  const result = requireServerSuccess(response.data)
+  if (result?.success !== true || !Array.isArray(result.data)) {
+    throw createServerError(result)
+  }
+  return result.data
+}
+
+export async function previewReprice(
+  id: number,
+  range: { since?: number; until?: number }
+): Promise<UsdRepricePreview> {
+  const response = await api.get(`/api/user/${id}/usd/reprices/preview`, {
+    params: range,
+    disableDuplicate: true,
+  })
+  const result = requireServerSuccess(response.data)
+  if (result?.success !== true || !result.data) throw createServerError(result)
+  return result.data
+}
+
+export async function startReprice(
+  id: number,
+  preview: UsdRepricePreview
+): Promise<void> {
+  const { since, until, version, entries, difference } = preview
+  const response = await api.post(
+    `/api/user/${id}/usd/reprices`,
+    { since, until, version, entries, difference },
+    { skipAuthRefresh: true }
+  )
+  if (response.data?.success !== true) throw createServerError(response.data)
+}
+
+export async function restoreReprice(
+  id: number,
+  repriceId: number
+): Promise<void> {
+  const response = await api.post(
+    `/api/user/${id}/usd/reprices/${repriceId}/restore`,
+    undefined,
+    { skipAuthRefresh: true }
+  )
   if (response.data?.success !== true) throw createServerError(response.data)
 }

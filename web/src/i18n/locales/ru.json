@@ -8616,6 +8616,22 @@
     "Top-up records": "История пополнений",
     "Balance after top-up": "Баланс после пополнения",
     "Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs.": "Использованная сумма учитывает только списания в USD. Более ранние расходы в исходной валюте указаны в журнале использования.",
-    "This customer pays in USD and cannot spend this original wallet. Add funds under USD billing.": "Этот клиент платит в USD и не может тратить средства исходного кошелька. Пополняйте баланс в разделе «Расчёты в USD»."
+    "This customer pays in USD and cannot spend this original wallet. Add funds under USD billing.": "Этот клиент платит в USD и не может тратить средства исходного кошелька. Пополняйте баланс в разделе «Расчёты в USD».",
+    "Recalculate past charges": "Пересчитать прошлые списания",
+    "Recalculates charges made at other rates with the current rates. The difference is deducted from the USD balance or returned to it. Without a time range it covers all charges.": "Пересчитывает по текущим ставкам списания, сделанные по другим ставкам. Разница списывается с баланса USD или возвращается на него. Без периода учитываются все списания.",
+    "No charges need to be corrected.": "Нет списаний, требующих исправления.",
+    "Left unchanged because the amount does not follow from the list price: {{total}}": "Оставлено без изменений, так как сумма не следует из официальной цены: {{total}}",
+    "Difference": "Разница",
+    "Price correction": "Корректировка цены",
+    "Rewriting records": "Записи обновляются",
+    "Restoring records": "Записи восстанавливаются",
+    "Restored": "Восстановлено",
+    "Restore original charges": "Вернуть исходные списания",
+    "Deducted from the USD balance: {{amount}} USD": "Будет списано с баланса USD: {{amount}} USD",
+    "Returned to the USD balance: {{amount}} USD": "Будет возвращено на баланс USD: {{amount}} USD",
+    "The customer sees the changed amounts in the usage logs and one price correction in the USD ledger.": "Клиент увидит изменённые суммы в журнале использования и одну корректировку цены в операциях в USD.",
+    "The charges or rates changed. Preview again.": "Списания или ставки изменились. Выполните предпросмотр снова.",
+    "The USD balance does not cover the difference.": "Баланса USD не хватает для списания разницы.",
+    "Past charges cannot be recalculated while logs are stored in ClickHouse.": "Прошлые списания нельзя пересчитать, если журналы хранятся в ClickHouse."
   }
 }

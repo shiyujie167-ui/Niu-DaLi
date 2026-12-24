@@ -32,6 +32,7 @@ export function UsdLedger(props: { entries: UsdEntry[] }) {
     reserve: t('Pre-consumed'),
     settle: t('Settlement'),
     refund: t('Refund'),
+    reprice: t('Price correction'),
   }
   return (
     <StaticDataTable

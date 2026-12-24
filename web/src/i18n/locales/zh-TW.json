@@ -8616,6 +8616,22 @@
     "Top-up records": "儲值記錄",
     "Balance after top-up": "儲值後餘額",
     "Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs.": "「已用」只統計美元扣費。先前以原貨幣消費的部分請在使用日誌中查看。",
-    "This customer pays in USD and cannot spend this original wallet. Add funds under USD billing.": "該客戶使用美元計費，無法使用這裡的原錢包餘額。請在「美元計費」中儲值。"
+    "This customer pays in USD and cannot spend this original wallet. Add funds under USD billing.": "該客戶使用美元計費，無法使用這裡的原錢包餘額。請在「美元計費」中儲值。",
+    "Recalculate past charges": "重算歷史扣費",
+    "Recalculates charges made at other rates with the current rates. The difference is deducted from the USD balance or returned to it. Without a time range it covers all charges.": "將以前按其他比例扣的費用，按目前的計費比例重算，差額從美元餘額扣除或退回。不選時間範圍則包含全部扣費。",
+    "No charges need to be corrected.": "沒有需要更正的扣費。",
+    "Left unchanged because the amount does not follow from the list price: {{total}}": "扣費與官方原價對不上、保持不變的筆數：{{total}}",
+    "Difference": "差額",
+    "Price correction": "扣費更正",
+    "Rewriting records": "正在改寫記錄",
+    "Restoring records": "正在恢復記錄",
+    "Restored": "已恢復",
+    "Restore original charges": "恢復原扣費",
+    "Deducted from the USD balance: {{amount}} USD": "將從美元餘額扣除：{{amount}} USD",
+    "Returned to the USD balance: {{amount}} USD": "將退回美元餘額：{{amount}} USD",
+    "The customer sees the changed amounts in the usage logs and one price correction in the USD ledger.": "客戶會在使用日誌裡看到改後的金額，並在美元帳單裡看到一筆扣費更正。",
+    "The charges or rates changed. Preview again.": "扣費或計費比例已變更，請重新預覽。",
+    "The USD balance does not cover the difference.": "美元餘額不足以扣除這筆差額。",
+    "Past charges cannot be recalculated while logs are stored in ClickHouse.": "日誌存放在 ClickHouse 時，無法重算歷史扣費。"
   }
 }

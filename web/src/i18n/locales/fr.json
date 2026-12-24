@@ -8616,6 +8616,22 @@
     "Top-up records": "Historique des recharges",
     "Balance after top-up": "Solde après recharge",
     "Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs.": "Le montant utilisé ne compte que les débits en USD. Les dépenses antérieures dans la devise d’origine figurent dans les journaux d’utilisation.",
-    "This customer pays in USD and cannot spend this original wallet. Add funds under USD billing.": "Ce client paie en USD et ne peut pas dépenser ce portefeuille d’origine. Ajoutez des fonds dans « Facturation en USD »."
+    "This customer pays in USD and cannot spend this original wallet. Add funds under USD billing.": "Ce client paie en USD et ne peut pas dépenser ce portefeuille d’origine. Ajoutez des fonds dans « Facturation en USD ».",
+    "Recalculate past charges": "Recalculer les frais passés",
+    "Recalculates charges made at other rates with the current rates. The difference is deducted from the USD balance or returned to it. Without a time range it covers all charges.": "Recalcule aux taux actuels les frais facturés à d’autres taux. La différence est déduite du solde USD ou y est recréditée. Sans plage de dates, tous les frais sont concernés.",
+    "No charges need to be corrected.": "Aucun frais à corriger.",
+    "Left unchanged because the amount does not follow from the list price: {{total}}": "Inchangés, car le montant ne découle pas du prix catalogue : {{total}}",
+    "Difference": "Différence",
+    "Price correction": "Correction de prix",
+    "Rewriting records": "Réécriture des enregistrements",
+    "Restoring records": "Restauration des enregistrements",
+    "Restored": "Restauré",
+    "Restore original charges": "Rétablir les frais d’origine",
+    "Deducted from the USD balance: {{amount}} USD": "Déduit du solde USD : {{amount}} USD",
+    "Returned to the USD balance: {{amount}} USD": "Recrédité sur le solde USD : {{amount}} USD",
+    "The customer sees the changed amounts in the usage logs and one price correction in the USD ledger.": "Le client voit les montants modifiés dans les journaux d’utilisation et une correction de prix dans les opérations en USD.",
+    "The charges or rates changed. Preview again.": "Les frais ou les taux ont changé. Relancez l’aperçu.",
+    "The USD balance does not cover the difference.": "Le solde USD ne couvre pas la différence.",
+    "Past charges cannot be recalculated while logs are stored in ClickHouse.": "Les frais passés ne peuvent pas être recalculés lorsque les journaux sont stockés dans ClickHouse."
   }
 }

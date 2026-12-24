@@ -35,6 +35,7 @@ import { formatNumber } from '@/lib/format'
 import { loadAccount } from '../api'
 import { AdminForms } from './AdminForms'
 import { UsdLedger } from './UsdLedger'
+import { UsdReprices } from './UsdReprices'
 import { UsdTopUps } from './UsdTopUps'
 
 type AccountPanelProps = { id: number; adminUsername?: string }
@@ -161,6 +162,13 @@ export function UsdAccountPanel(props: AccountPanelProps) {
           account={account}
           username={props.adminUsername}
           id={props.id}
+        />
+      )}
+      {props.adminUsername !== undefined && account.enabled && (
+        <UsdReprices
+          key={`${props.id}-${account.version}`}
+          id={props.id}
+          username={props.adminUsername}
         />
       )}
       {configured && (

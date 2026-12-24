@@ -8616,6 +8616,22 @@
     "Top-up records": "チャージ履歴",
     "Balance after top-up": "チャージ後の残高",
     "Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs.": "「使用済み」には米ドルでの請求のみが含まれます。以前に元の通貨で利用した分は利用履歴で確認できます。",
-    "This customer pays in USD and cannot spend this original wallet. Add funds under USD billing.": "この顧客は USD で支払うため、この元のウォレットは使用できません。「米ドル建ての請求」でチャージしてください。"
+    "This customer pays in USD and cannot spend this original wallet. Add funds under USD billing.": "この顧客は USD で支払うため、この元のウォレットは使用できません。「米ドル建ての請求」でチャージしてください。",
+    "Recalculate past charges": "過去の請求を再計算",
+    "Recalculates charges made at other rates with the current rates. The difference is deducted from the USD balance or returned to it. Without a time range it covers all charges.": "別の料率で行われた請求を現在の料率で再計算します。差額は米ドル残高から差し引かれるか、残高に戻されます。期間を指定しない場合はすべての請求が対象です。",
+    "No charges need to be corrected.": "修正が必要な請求はありません。",
+    "Left unchanged because the amount does not follow from the list price: {{total}}": "金額が定価と一致しないため変更しない件数：{{total}}",
+    "Difference": "差額",
+    "Price correction": "料金の修正",
+    "Rewriting records": "記録を書き換え中",
+    "Restoring records": "記録を復元中",
+    "Restored": "復元済み",
+    "Restore original charges": "元の請求に戻す",
+    "Deducted from the USD balance: {{amount}} USD": "米ドル残高から差し引く額：{{amount}} USD",
+    "Returned to the USD balance: {{amount}} USD": "米ドル残高に戻す額：{{amount}} USD",
+    "The customer sees the changed amounts in the usage logs and one price correction in the USD ledger.": "顧客には、使用ログで変更後の金額が、米ドル取引明細で料金の修正が1件表示されます。",
+    "The charges or rates changed. Preview again.": "請求または料率が変更されました。もう一度プレビューしてください。",
+    "The USD balance does not cover the difference.": "米ドル残高が差額に足りません。",
+    "Past charges cannot be recalculated while logs are stored in ClickHouse.": "ログが ClickHouse に保存されている場合、過去の請求は再計算できません。"
   }
 }

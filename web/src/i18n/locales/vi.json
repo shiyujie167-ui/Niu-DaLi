@@ -8616,6 +8616,22 @@
     "Top-up records": "Lịch sử nạp tiền",
     "Balance after top-up": "Số dư sau khi nạp",
     "Used amount only counts USD charges. Earlier spending in the original currency is in the usage logs.": "Số tiền đã dùng chỉ tính các khoản trừ bằng USD. Chi tiêu trước đó bằng đơn vị tiền gốc có trong nhật ký sử dụng.",
-    "This customer pays in USD and cannot spend this original wallet. Add funds under USD billing.": "Khách hàng này thanh toán bằng USD và không thể dùng ví gốc này. Hãy nạp tiền trong mục “Tính phí bằng USD”."
+    "This customer pays in USD and cannot spend this original wallet. Add funds under USD billing.": "Khách hàng này thanh toán bằng USD và không thể dùng ví gốc này. Hãy nạp tiền trong mục “Tính phí bằng USD”.",
+    "Recalculate past charges": "Tính lại các khoản phí trước đây",
+    "Recalculates charges made at other rates with the current rates. The difference is deducted from the USD balance or returned to it. Without a time range it covers all charges.": "Tính lại các khoản phí đã thu theo tỷ lệ khác bằng tỷ lệ hiện tại. Phần chênh lệch được trừ khỏi hoặc hoàn lại vào số dư USD. Nếu không chọn khoảng thời gian, tất cả các khoản phí đều được tính.",
+    "No charges need to be corrected.": "Không có khoản phí nào cần điều chỉnh.",
+    "Left unchanged because the amount does not follow from the list price: {{total}}": "Giữ nguyên vì số tiền không khớp với giá niêm yết: {{total}}",
+    "Difference": "Chênh lệch",
+    "Price correction": "Điều chỉnh giá",
+    "Rewriting records": "Đang ghi lại bản ghi",
+    "Restoring records": "Đang khôi phục bản ghi",
+    "Restored": "Đã khôi phục",
+    "Restore original charges": "Khôi phục khoản phí ban đầu",
+    "Deducted from the USD balance: {{amount}} USD": "Trừ khỏi số dư USD: {{amount}} USD",
+    "Returned to the USD balance: {{amount}} USD": "Hoàn lại vào số dư USD: {{amount}} USD",
+    "The customer sees the changed amounts in the usage logs and one price correction in the USD ledger.": "Khách hàng sẽ thấy số tiền đã thay đổi trong nhật ký sử dụng và một mục điều chỉnh giá trong sổ giao dịch USD.",
+    "The charges or rates changed. Preview again.": "Các khoản phí hoặc tỷ lệ đã thay đổi. Hãy xem trước lại.",
+    "The USD balance does not cover the difference.": "Số dư USD không đủ để trừ phần chênh lệch.",
+    "Past charges cannot be recalculated while logs are stored in ClickHouse.": "Không thể tính lại các khoản phí trước đây khi nhật ký được lưu trong ClickHouse."
   }
 }
