@@ -133,6 +133,7 @@ type ChannelOtherSettings struct {
 	ClaudeStreamEventGapMs                int                   `json:"claude_stream_event_gap_ms,omitempty"`     // Claude 渠道：流式响应相邻两个事件之间至少间隔的毫秒数，0 为不限制（上游一次发来一批事件、而客户端每次读取只处理一个事件时使用）
 	ClaudeOfficialParams                  bool                  `json:"claude_official_params,omitempty"`         // Claude 渠道：请求带有官方 API 会拒绝的思考、采样参数或 Computer Use 屏幕宽高时，是否像官方一样直接以 400 拒绝（上游放行这些参数时使用）；同时开启 claude_request_repair 时，缺少 beta 头的消息级 effort 改为整个请求的 effort，不拒绝
 	ClaudeUpstreamRejections              bool                  `json:"claude_upstream_rejections,omitempty"`     // Claude 渠道：max_tokens 为负或消息角色无效的请求是否交给上游拒绝，并在报错的响应头中返回上游的 AWS 请求编号
+	ClaudeAWSRequestID                    bool                  `json:"claude_aws_request_id,omitempty"`          // Claude 渠道：是否在每个响应（包括成功的响应）的 X-Amzn-Requestid 头中返回上游的 AWS 请求编号
 	ClaudeErrorPassthrough                bool                  `json:"claude_error_passthrough,omitempty"`       // Claude 渠道：官方 API 的报错是否按原来的类型、内容和状态码返回，不附带网关或上游的请求编号；上游自己的报错（余额不足、连接失败等）换成不透露上游的通用报错，原文只留给管理员
 	ClaudeRequiredFields                  bool                  `json:"claude_required_fields,omitempty"`         // Claude 渠道：缺少 max_tokens、messages 或 anthropic-version 的请求是否像官方一样以 400 拒绝，max_tokens 为 0 时是否原样转发（默认由网关补默认值）
 	ClaudeClientVersionCheck              bool                  `json:"claude_client_version_check,omitempty"`    // Claude 渠道：Claude Code 版本过低、不支持所请求的模型时，是否直接以 400 提示升级

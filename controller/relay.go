@@ -492,6 +492,10 @@ func countClaudeTokensUpstream(c *gin.Context) (int, int) {
 	if *result.InputTokens < 0 {
 		return 0, 0
 	}
+	// Set for the upstream's own count only: a local estimate has no AWS ID.
+	if otherSettings.ClaudeAWSRequestID {
+		common.SetContextKey(c, constant.ContextKeyPublicAwsRequestId, resp.Header.Get("X-Amzn-Requestid"))
+	}
 	return *result.InputTokens, http.StatusOK
 }
 

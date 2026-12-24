@@ -1759,7 +1759,7 @@ test('configuration from fields unsupported by the selected provider stays unmar
     setting:
       '{"task_plugin_key":"video-a","force_format":true,"responses_websocket_enabled":true}',
     settings:
-      '{"allow_speed":true,"allow_service_tier":true,"upstream_model_update_check_enabled":true,"ollama_openai_chat":true,"claude_request_repair":true,"claude_signature_repair":true,"claude_official_params":true,"claude_upstream_rejections":true,"claude_error_passthrough":true,"claude_required_fields":true,"claude_client_version_check":true,"claude_system_binding":true,"claude_signature_check":true,"claude_computer_fallback":true,"claude_refusal_stop_details":true,"claude_json_keep_alive":true,"claude_cache_session":true,"web_search_channel_id":163,"reasoning_repair":true}',
+      '{"allow_speed":true,"allow_service_tier":true,"upstream_model_update_check_enabled":true,"ollama_openai_chat":true,"claude_request_repair":true,"claude_signature_repair":true,"claude_official_params":true,"claude_upstream_rejections":true,"claude_aws_request_id":true,"claude_error_passthrough":true,"claude_required_fields":true,"claude_client_version_check":true,"claude_system_binding":true,"claude_signature_check":true,"claude_computer_fallback":true,"claude_refusal_stop_details":true,"claude_json_keep_alive":true,"claude_cache_session":true,"web_search_channel_id":163,"reasoning_repair":true}',
   }
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
@@ -1789,6 +1789,9 @@ test('configuration from fields unsupported by the selected provider stays unmar
     screen.queryByRole('switch', {
       name: 'Let the upstream reject invalid requests',
     })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('switch', { name: 'Return the AWS request ID' })
   ).not.toBeInTheDocument()
   expect(
     screen.queryByRole('switch', { name: 'Return official errors unchanged' })
@@ -1865,6 +1868,7 @@ test.each([
   ['claude_signature_repair', 'Repair invalid thinking signatures'],
   ['claude_official_params', 'Reject what the official API rejects'],
   ['claude_upstream_rejections', 'Let the upstream reject invalid requests'],
+  ['claude_aws_request_id', 'Return the AWS request ID'],
   ['claude_error_passthrough', 'Return official errors unchanged'],
   ['claude_required_fields', 'Reject requests without required fields'],
   ['claude_client_version_check', 'Reject outdated Claude Code versions'],
