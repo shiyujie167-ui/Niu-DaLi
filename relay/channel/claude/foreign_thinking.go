@@ -1,7 +1,9 @@
 package claude
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 
@@ -24,6 +26,12 @@ const invalidSignatureRejection = "Invalid `signature` in `thinking` block"
 // claude_signature_check reject requests.
 var returnedThinking = sync.OnceValue(func() *cachex.HybridCache[issuedThinking] {
 	return newClaudeCache("claude_returned_thinking:v1", cachex.JSONCodec[issuedThinking]{}, issuedThinkingTTL)
+})
+
+// rejectedThinking holds the foreignThinking keys of the histories that a
+// channel rejected and dropForeignThinking repaired.
+var rejectedThinking = sync.OnceValue(func() *cachex.HybridCache[string] {
+	return newClaudeCache("claude_rejected_thinking:v1", cachex.StringCodec{}, issuedThinkingTTL)
 })
 
 // returnedThinkingKeys belong to one user: another user's thinking can have the
@@ -61,24 +69,77 @@ func rememberReturnedThinking(c *gin.Context, info *relaycommon.RelayInfo, signa
 // by where it is found: tests change a block that this gateway returned, make a
 // signature up, or send no session.
 func dropForeignThinking(c *gin.Context, info *relaycommon.RelayInfo, body []byte) ([]byte, error) {
-	reason := foreignThinkingRefusal(c, info, body)
-	if reason != "" {
-		logger.LogInfo(c, common.LogText("Claude thinking signature not repaired: %s", reason))
+	keys, refusal := foreignThinking(c, info, body)
+	if refusal != "" {
+		logger.LogInfo(c, common.LogText("Claude thinking signature not repaired: %s", refusal))
 		return body, nil
+	}
+	if err := rejectedThinking().SetWithTTL(keys[len(keys)-1], "1", issuedThinkingTTL); err != nil {
+		logger.LogWarn(c, common.LogText("failed to save a rejected Claude thinking block: %v", err))
 	}
 	return dropThinkingBlocks(body, "")
 }
 
-// foreignThinkingRefusal returns why the thinking of a rejected request must
-// stay, and "" when another provider signed it.
-func foreignThinkingRefusal(c *gin.Context, info *relaycommon.RelayInfo, body []byte) string {
+// dropRejectedThinking does what dropForeignThinking does, but before the
+// request goes out. The client never sees the rejection, so it sends the same
+// thinking back every turn, and each turn would be rejected first. A history
+// that this channel has not rejected yet goes out as it is.
+func dropRejectedThinking(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (io.Reader, error) {
+	replayable, ok := requestBody.(common.ReplayableBody)
+	// The aggregated channel edits a signed history only after a rejection that
+	// shows the caller set no binding controls.
+	if !ok || info.GetChannelID() == aggregatedClaudeChannelID {
+		return requestBody, nil
+	}
+	reader, err := replayable.NewReader()
+	if err != nil {
+		return nil, err
+	}
+	body, err := io.ReadAll(reader)
+	_ = reader.Close()
+	if err != nil {
+		return nil, err
+	}
+	keys, refusal := foreignThinking(c, info, body)
+	if refusal != "" {
+		return requestBody, nil
+	}
+	rejected, err := rejectedThinking().GetMany(keys)
+	if err != nil {
+		logger.LogWarn(c, common.LogText("failed to read rejected Claude thinking blocks: %v", err))
+	}
+	if len(rejected) == 0 {
+		return requestBody, nil
+	}
+	if body, err = dropThinkingBlocks(body, ""); err != nil {
+		return nil, err
+	}
+	logger.LogInfo(c, common.LogText("Claude thinking that this channel rejected in an earlier turn was dropped before sending"))
+	return inMemoryBody{Reader: bytes.NewReader(body), data: body}, nil
+}
+
+// inMemoryBody is a common.ReplayableBody that holds no storage to close.
+type inMemoryBody struct {
+	*bytes.Reader
+	data []byte
+}
+
+func (b inMemoryBody) NewReader() (io.ReadCloser, error) {
+	return io.NopCloser(bytes.NewReader(b.data)), nil
+}
+
+// foreignThinking returns one key for each thinking block that another provider
+// signed, or why the thinking of the request must stay. A key stands for its
+// block and all foreign ones before it: a history that starts with a rejected
+// one is rejected too, while one of its later blocks alone may be valid.
+func foreignThinking(c *gin.Context, info *relaycommon.RelayInfo, body []byte) (foreign []string, refusal string) {
 	// The body can hold a session ID of the gateway's own.
 	request, ok := info.Request.(*dto.ClaudeRequest)
 	if !ok || requestSession(c, request) == "" {
-		return "the request names no session"
+		return nil, "the request names no session"
 	}
 	if len(request.GetTools()) == 0 {
-		return "the request has no tools"
+		return nil, "the request has no tools"
 	}
 
 	type replayedBlock struct {
@@ -103,10 +164,10 @@ func foreignThinkingRefusal(c *gin.Context, info *relaycommon.RelayInfo, body []
 	}
 	returned, err := returnedThinking().GetMany(keys)
 	if err != nil {
-		return "the returned thinking blocks could not be read"
+		return nil, "the returned thinking blocks could not be read"
 	}
 
-	foreign := false
+	history := fmt.Sprintf("claude rejected thinking\n%d\n%d\n%s", info.UserId, info.GetChannelID(), info.UpstreamModelName)
 	for _, block := range blocks {
 		sent := newIssuedThinking("", block.signature, block.text)
 		known, intact := false, false
@@ -120,19 +181,20 @@ func foreignThinkingRefusal(c *gin.Context, info *relaycommon.RelayInfo, body []
 			intact = intact || record.Signature == sent.Signature && (record.Text == sent.Text || strings.TrimSpace(block.text) == "")
 		}
 		if known && !intact {
-			return "a thinking block was changed after the gateway returned it"
+			return nil, "a thinking block was changed after the gateway returned it"
 		}
 		if known {
 			continue
 		}
 		decoded := claudeprobe.DecodeSignatures(block.signature)
 		if len(decoded) != 1 || decoded[0].Format != "native" {
-			return "a signature does not have the structure of a Claude signature"
+			return nil, "a signature does not have the structure of a Claude signature"
 		}
-		foreign = true
+		history = common.GenerateHMAC(history + "\n" + sent.Signature + "\n" + sent.Text)
+		foreign = append(foreign, history)
 	}
-	if !foreign {
-		return "the gateway returned every thinking block itself"
+	if len(foreign) == 0 {
+		return nil, "the gateway returned every thinking block itself"
 	}
-	return ""
+	return foreign, ""
 }
