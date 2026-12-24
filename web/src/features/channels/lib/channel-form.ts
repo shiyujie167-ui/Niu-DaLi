@@ -359,6 +359,7 @@ export const channelFormSchema = z
     claude_beta_query: z.boolean().optional(), // Anthropic: beta query passthrough
     claude_request_repair: z.boolean().optional(), // Anthropic: fix a request rejected with a 400 and send it again
     claude_signature_repair: z.boolean().optional(), // Anthropic: drop the thinking of a request rejected for its signature and send it again
+    claude_foreign_signature_repair: z.boolean().optional(), // Anthropic: the same, but only for sessions another provider signed
     claude_official_params: z.boolean().optional(), // Anthropic: answer thinking, sampling and computer use screen sizes the official API rejects with its 400
     claude_upstream_rejections: z.boolean().optional(), // Anthropic: leave invalid requests to the upstream and show its AWS request ID with errors
     claude_aws_request_id: z.boolean().optional(), // Anthropic: show the upstream's AWS request ID with every response
@@ -598,6 +599,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   claude_beta_query: false,
   claude_request_repair: false,
   claude_signature_repair: false,
+  claude_foreign_signature_repair: false,
   claude_official_params: false,
   claude_upstream_rejections: false,
   claude_aws_request_id: false,
@@ -702,6 +704,7 @@ export function transformChannelToFormDefaults(
   let claudeBetaQuery = false
   let claudeRequestRepair = false
   let claudeSignatureRepair = false
+  let claudeForeignSignatureRepair = false
   let claudeOfficialParams = false
   let claudeUpstreamRejections = false
   let claudeAwsRequestId = false
@@ -747,6 +750,8 @@ export function transformChannelToFormDefaults(
       claudeBetaQuery = parsed.claude_beta_query === true
       claudeRequestRepair = parsed.claude_request_repair === true
       claudeSignatureRepair = parsed.claude_signature_repair === true
+      claudeForeignSignatureRepair =
+        parsed.claude_foreign_signature_repair === true
       claudeOfficialParams = parsed.claude_official_params === true
       claudeUpstreamRejections = parsed.claude_upstream_rejections === true
       claudeAwsRequestId = parsed.claude_aws_request_id === true
@@ -844,6 +849,7 @@ export function transformChannelToFormDefaults(
     claude_beta_query: claudeBetaQuery,
     claude_request_repair: claudeRequestRepair,
     claude_signature_repair: claudeSignatureRepair,
+    claude_foreign_signature_repair: claudeForeignSignatureRepair,
     claude_official_params: claudeOfficialParams,
     claude_upstream_rejections: claudeUpstreamRejections,
     claude_aws_request_id: claudeAwsRequestId,
@@ -1029,6 +1035,8 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     settingsObj.claude_request_repair = formData.claude_request_repair === true
     settingsObj.claude_signature_repair =
       formData.claude_signature_repair === true
+    settingsObj.claude_foreign_signature_repair =
+      formData.claude_foreign_signature_repair === true
     settingsObj.claude_official_params =
       formData.claude_official_params === true
     settingsObj.claude_upstream_rejections =
@@ -1064,6 +1072,7 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     delete settingsObj.claude_beta_query
     delete settingsObj.claude_request_repair
     delete settingsObj.claude_signature_repair
+    delete settingsObj.claude_foreign_signature_repair
     delete settingsObj.claude_official_params
     delete settingsObj.claude_upstream_rejections
     delete settingsObj.claude_aws_request_id

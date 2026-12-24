@@ -36,6 +36,7 @@ func canStartBinding(c *gin.Context, info *relaycommon.RelayInfo, request *dto.C
 		!info.ChannelOtherSettings.ClaudeAutoBinding ||
 		!info.ChannelOtherSettings.ClaudeSignatureCheck || info.ChannelSetting.PassThroughBodyEnabled ||
 		info.ChannelOtherSettings.ClaudeRequestRepair || info.ChannelOtherSettings.ClaudeSignatureRepair ||
+		info.ChannelOtherSettings.ClaudeForeignSignatureRepair ||
 		model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.SystemPrompt != "" ||
 		len(info.HeadersOverride) != 0 || len(info.RequestPluginHeaders) != 0 || len(info.RequestPluginSteps) != 0 ||
 		len(request.ContextManagement) != 0 || len(request.Compaction) != 0 || len(request.McpServers) != 0 {

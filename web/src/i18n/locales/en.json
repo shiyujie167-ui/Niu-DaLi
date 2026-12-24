@@ -5766,6 +5766,8 @@
     "Repair Channel Consistency": "Repair Channel Consistency",
     "Repair channel consistency?": "Repair channel consistency?",
     "Repair invalid thinking signatures": "Repair invalid thinking signatures",
+    "Repair thinking signed by another provider": "Repair thinking signed by another provider",
+    "When the upstream returns 400 for an invalid thinking signature in a coding session that started with another provider, remove the thinking from the conversation history and send the request again. A signature that may be forged still gets the 400: one that was changed after the gateway returned it, one without the structure of a Claude signature, or one in a request without a session or tools. No effect with body passthrough.": "When the upstream returns 400 for an invalid thinking signature in a coding session that started with another provider, remove the thinking from the conversation history and send the request again. A signature that may be forged still gets the 400: one that was changed after the gateway returned it, one without the structure of a Claude signature, or one in a request without a session or tools. No effect with body passthrough.",
     "Reject what the official API rejects": "Reject what the official API rejects",
     "Return the AWS request ID": "Return the AWS request ID",
     "Return the upstream's AWS request ID in the X-Amzn-Requestid header of every response, including successful ones. For Bedrock upstreams. A request the gateway answers itself has no AWS request ID.": "Return the upstream's AWS request ID in the X-Amzn-Requestid header of every response, including successful ones. For Bedrock upstreams. A request the gateway answers itself has no AWS request ID.",

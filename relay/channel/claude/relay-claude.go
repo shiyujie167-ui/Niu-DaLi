@@ -1024,6 +1024,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 				binding = issuedPrefix(info, httpResp != nil && bindingHeader(httpResp.Request))
 			}
 			recordThinking(c, info.UpstreamModelName, block.Signature, lo.FromPtr(block.Thinking), binding, info.ChannelOtherSettings.ClaudeSignatureCheck)
+			rememberReturnedThinking(c, info, block.Signature, lo.FromPtr(block.Thinking))
 		}
 	}
 	if claudeResponse.Usage != nil {

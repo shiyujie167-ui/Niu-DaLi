@@ -71,6 +71,7 @@ const CONFIGURATION_BLOCKS = {
       'ollama_openai_chat',
       'claude_request_repair',
       'claude_signature_repair',
+      'claude_foreign_signature_repair',
       'claude_official_params',
       'claude_upstream_rejections',
       'claude_aws_request_id',
@@ -200,6 +201,7 @@ export function getChannelConfigurationState(
       (values.type === 14 &&
         (values.claude_request_repair ||
           values.claude_signature_repair ||
+          values.claude_foreign_signature_repair ||
           values.claude_official_params ||
           values.claude_upstream_rejections ||
           values.claude_aws_request_id ||

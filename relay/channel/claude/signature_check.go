@@ -163,7 +163,8 @@ func rememberClaudeSession(c *gin.Context, info *relaycommon.RelayInfo) {
 // origin evidence for enrollment. Never populate the legacy end indexes
 // for such a route, or the control token's behavior would change.
 func trackThinking(c *gin.Context, info *relaycommon.RelayInfo) bool {
-	if info.ChannelOtherSettings.ClaudeSignatureCheck || common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
+	if info.ChannelOtherSettings.ClaudeSignatureCheck || info.ChannelOtherSettings.ClaudeForeignSignatureRepair ||
+		common.GetContextKeyBool(c, constant.ContextKeyStrictClaude) {
 		return true
 	}
 	scope, origin := service.ClaudeHistoryRoute(c)
@@ -430,7 +431,10 @@ func (r *thinkingRecorder) observe(c *gin.Context, data string) {
 			if r.binding == nil {
 				r.binding = issuedPrefix(r.info, r.beta)
 			}
-			recordThinking(c, r.model, start.Get("signature").String()+block.signature.String(), start.Get("thinking").String()+block.thinking.String(), r.binding, r.info.ChannelOtherSettings.ClaudeSignatureCheck)
+			signature := start.Get("signature").String() + block.signature.String()
+			text := start.Get("thinking").String() + block.thinking.String()
+			recordThinking(c, r.model, signature, text, r.binding, r.info.ChannelOtherSettings.ClaudeSignatureCheck)
+			rememberReturnedThinking(c, r.info, signature, text)
 		}
 	}
 }

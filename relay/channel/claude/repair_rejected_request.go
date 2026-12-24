@@ -87,7 +87,7 @@ var rejectedRequestRepairs = []rejectedRequestRepair{
 // block carries its signature inside its data, so an upstream that cannot
 // verify it names the data instead.
 var signatureRepairs = []rejectedRequestRepair{
-	{"Invalid `signature` in `thinking` block", dropThinkingBlocks},
+	{invalidSignatureRejection, dropThinkingBlocks},
 	{"Invalid `data` in `redacted_thinking` block", dropThinkingBlocks},
 }
 
@@ -117,6 +117,10 @@ func (a *Adaptor) repairRejectedRequest(c *gin.Context, info *relaycommon.RelayI
 	}
 	if info.ChannelOtherSettings.ClaudeSignatureRepair {
 		repairs = append(repairs, signatureRepairs...)
+	} else if info.ChannelOtherSettings.ClaudeForeignSignatureRepair {
+		repairs = append(repairs, rejectedRequestRepair{invalidSignatureRejection, func(body []byte, _ string) ([]byte, error) {
+			return dropForeignThinking(c, info, body)
+		}})
 	}
 	var body []byte
 	var toolNames map[string]string
