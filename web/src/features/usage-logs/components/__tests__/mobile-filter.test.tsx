@@ -70,7 +70,9 @@ function Fixture() {
     </UsageLogsProvider>
   )
 }
-async function renderMobileFilter() {
+async function renderMobileFilter(
+  initialEntry = '/usage-logs/common?page=3&type=%5B%222%22%5D&group=default'
+) {
   const original = window.matchMedia
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
     ...original(query),
@@ -92,11 +94,7 @@ async function renderMobileFilter() {
   })
   const router = createRouter({
     routeTree: root.addChildren([auth.addChildren([logs])]),
-    history: createMemoryHistory({
-      initialEntries: [
-        '/usage-logs/common?page=3&type=%5B%222%22%5D&group=default',
-      ],
-    }),
+    history: createMemoryHistory({ initialEntries: [initialEntry] }),
   })
   render(
     <QueryClientProvider
@@ -122,6 +120,58 @@ afterEach(async () => {
   vi.restoreAllMocks()
   vi.useRealTimers()
   await i18next.changeLanguage('en')
+})
+
+it('shows and queries the full local day when opening usage logs before midnight', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(2026, 2, 8, 23, 30))
+  await renderMobileFilter('/usage-logs/common')
+  const name = '2026-03-08 00:00:00 ~ 2026-03-08 23:59:59'
+  expect(screen.getByRole('button', { name })).toBeVisible()
+
+  const stats = vi
+    .mocked(api.get)
+    .mock.calls.find(([url]) => url.startsWith('/api/log/self/stat?'))
+  const params = new URLSearchParams(stats?.[0].split('?')[1])
+  expect(params.get('start_timestamp')).toBe(
+    String(new Date(2026, 2, 8).getTime() / 1000)
+  )
+  expect(params.get('end_timestamp')).toBe(
+    String(new Date(2026, 2, 8, 23, 59, 59).getTime() / 1000)
+  )
+
+  await userEvent.click(screen.getByRole('button', { name: 'Export' }))
+  expect(
+    within(await screen.findByRole('dialog')).getByRole('button', { name })
+  ).toBeVisible()
+})
+
+it('keeps a linked date range until Reset restores the current local day', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(2026, 11, 31, 23, 30))
+  const start = new Date(2026, 11, 20, 9).getTime()
+  const end = new Date(2026, 11, 21, 18).getTime()
+  const router = await renderMobileFilter(
+    `/usage-logs/common?startTime=${start}&endTime=${end}`
+  )
+  expect(
+    screen.getByRole('button', {
+      name: '2026-12-20 09:00:00 ~ 2026-12-21 18:00:00',
+    })
+  ).toBeVisible()
+
+  vi.setSystemTime(new Date(2027, 0, 1, 0, 1))
+  await userEvent.click(screen.getByRole('button', { name: 'Filter' }))
+  const reset = await screen.findByRole('button', { name: 'Reset' })
+  expect(reset).toBeEnabled()
+  await userEvent.click(reset)
+  await waitFor(() =>
+    expect(router.state.location.search).toMatchObject({
+      page: 1,
+      startTime: new Date(2027, 0, 1).getTime(),
+      endTime: new Date(2027, 0, 1, 23, 59, 59, 999).getTime(),
+    })
+  )
 })
 
 it('applies the selected mobile date range directly and resets pagination while retaining filters', async () => {
