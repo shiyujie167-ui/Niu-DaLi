@@ -58,3 +58,10 @@ go.work.sum
 # Local agent/ops knowledge base; never commit.
 .codex/
 .workbuddy/
+
+# Team-shared Claude Code config. settings.local.json and worktrees stay personal and ignored.
+!/.claude/
+/.claude/*
+!/.claude/settings.json
+!/.claude/hooks/
+!/.claude/skills/
