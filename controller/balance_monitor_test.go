@@ -398,6 +398,124 @@ func TestBalanceMonitorFetchSub2API(t *testing.T) {
 	assert.NotContains(t, strings.Join(allCalls, " "), expired, "an expired sign-in token is never sent")
 }
 
+func TestBalanceMonitorFetchNewAPIByChannelKey(t *testing.T) {
+	previousDB := model.DB
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.Channel{}))
+	model.DB = db
+	t.Cleanup(func() { model.DB = previousDB })
+
+	// 模拟 New API：Key 自己剩 7 美元，账户剩 90 美元、已用 8 美元，响应结构取自真实上游。
+	var calls []string
+	newUpstream := func(name string) *httptest.Server {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			credential := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			calls = append(calls, strings.TrimSpace(name+" "+r.URL.Path+" "+credential))
+			switch {
+			case r.URL.Path == "/api/status":
+				_, _ = io.WriteString(w, `{"success":true,"data":{"quota_per_unit":500000}}`)
+			case r.URL.Path == "/api/user/self":
+				w.WriteHeader(http.StatusUnauthorized)
+			case r.URL.Path == "/api/usage/token/" && credential == "sk-account":
+				_, _ = io.WriteString(w, `{"code":true,"message":"ok","data":{"object":"token_usage","total_available":3500000,"total_granted":5000000,"total_used":1500000,"unlimited_quota":false,"user_quota":{"total_available":45000000,"total_used":4000000}}}`)
+			case r.URL.Path == "/api/usage/token/" && credential == "sk-empty":
+				_, _ = io.WriteString(w, `{"code":true,"message":"ok","data":{"total_available":3500000,"unlimited_quota":false,"user_quota":{"total_available":0,"total_used":4000000}}}`)
+			case r.URL.Path == "/api/usage/token/" && credential == "sk-key-only":
+				_, _ = io.WriteString(w, `{"code":true,"message":"ok","data":{"total_available":3500000,"unlimited_quota":false}}`)
+			case r.URL.Path == "/api/usage/token/" && credential == "sk-unknown":
+				_, _ = io.WriteString(w, `{"success":false,"message":"failed to get token info"}`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(server.Close)
+		return server
+	}
+	// 两个上游在同一个 IP 的不同端口上，是两个不同的服务。
+	upstream, neighbour := newUpstream("upstream"), newUpstream("neighbour")
+	for id, channel := range map[int]*model.Channel{
+		20: {Key: "sk-account", BaseURL: &upstream.URL},
+		21: {Key: "sk-key-only", BaseURL: &upstream.URL},
+		22: {Key: "sk-neighbour", BaseURL: &neighbour.URL},
+		23: {Key: "sk-old-version", BaseURL: &upstream.URL},
+		24: {Key: "sk-empty", BaseURL: &upstream.URL},
+		25: {Key: "sk-unknown", BaseURL: &upstream.URL},
+	} {
+		channel.Id, channel.Name, channel.Status = id, fmt.Sprint(id), common.ChannelStatusEnabled
+		require.NoError(t, db.Create(channel).Error)
+	}
+
+	tests := []struct {
+		name        string
+		credential  string
+		channelIds  []int
+		wantBalance float64
+		wantUsed    float64
+		wantErr     []string
+		wantCalls   []string
+	}{
+		{
+			name:        "the account balance is read, not what the key itself has left",
+			channelIds:  []int{20},
+			wantBalance: 270,
+			wantUsed:    24,
+			wantCalls:   []string{"upstream /api/usage/token/ sk-account", "upstream /api/status"},
+		},
+		{
+			name:        "a key that may not query the account is skipped",
+			channelIds:  []int{21, 24},
+			wantBalance: 0,
+			wantUsed:    24,
+			wantCalls:   []string{"upstream /api/usage/token/ sk-key-only", "upstream /api/usage/token/ sk-empty", "upstream /api/status"},
+		},
+		{
+			name:       "without the account balance the error says how to finish the setup",
+			channelIds: []int{21, 25},
+			wantErr:    []string{"渠道 #21：上游没有为这个 API Key 开启“允许查询用户额度”", "渠道 #25：/api/usage/token/ 没有返回数据：failed to get token info", "一键获取访问令牌"},
+			wantCalls:  []string{"upstream /api/usage/token/ sk-key-only", "upstream /api/usage/token/ sk-unknown"},
+		},
+		{
+			name:       "an upstream without the endpoint is asked once",
+			channelIds: []int{23, 25},
+			wantErr:    []string{"/api/usage/token/ 返回 HTTP 404", "一键获取访问令牌"},
+			wantCalls:  []string{"upstream /api/usage/token/ sk-old-version"},
+		},
+		{
+			name:       "a key for another port of the same host is never sent",
+			channelIds: []int{22},
+			wantErr:    []string{"没有可用的绑定渠道 Key"},
+		},
+		{
+			name:       "a rejected access token is reported and the channel keys are not used",
+			credential: "revoked",
+			channelIds: []int{20},
+			wantErr:    []string{errBalanceMonitorNeedLogin.Error()},
+			wantCalls:  []string{"upstream /api/user/self revoked"},
+		},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls = nil
+			site := &model.BalanceMonitorSite{Id: 200 + i, BaseUrl: upstream.URL, Kind: model.BalanceMonitorKindNewAPI, Unit: "cny", CnyPerUsd: 3, AccessToken: tt.credential}
+			require.NoError(t, site.SetChannelIds(tt.channelIds))
+			result, err := balanceMonitorFetch(t.Context(), site)
+			assert.Equal(t, tt.wantCalls, calls)
+			if len(tt.wantErr) > 0 {
+				require.Error(t, err)
+				for _, want := range tt.wantErr {
+					assert.Contains(t, err.Error(), want)
+				}
+				return
+			}
+			require.NoError(t, err)
+			assert.InDelta(t, tt.wantBalance, result.Balance, 0.001)
+			require.NotNil(t, result.Used)
+			assert.InDelta(t, tt.wantUsed, *result.Used, 0.001)
+		})
+	}
+}
+
 func TestBalanceMonitorBuildWindowReason(t *testing.T) {
 	previousDB, previousLogDB := model.DB, model.LOG_DB
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -698,10 +816,6 @@ func TestBalanceMonitorDiscover(t *testing.T) {
 	require.NotNil(t, newAPISite)
 	assert.Equal(t, []int{7}, newAPISite.GetChannelIds())
 
-	_, err = balanceMonitorFetchNewAPI(t.Context(), newAPISite)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "一键获取访问令牌", "a New API site without a credential says how to finish setting it up")
-
 	require.Len(t, messages, 2)
 	assert.Contains(t, messages[0], "自动添加了上游「"+sub2apiSite.Name+"」（Sub2API，渠道 #5、#6）")
 	assert.Contains(t, messages[1], "一键获取访问令牌")
@@ -713,6 +827,10 @@ func TestBalanceMonitorDiscover(t *testing.T) {
 		"unknown /api/v1/settings/public ",
 		"unknown /api/status ",
 	}, requests, "upstreams are identified with their public endpoints only, never with a channel key")
+
+	_, err = balanceMonitorFetchNewAPI(t.Context(), newAPISite)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "一键获取访问令牌", "a New API site without a credential says how to finish setting it up")
 
 	// 第二轮：新渠道补绑到自动添加的站点；认不出的上游 6 小时内不再探测。
 	requests = nil

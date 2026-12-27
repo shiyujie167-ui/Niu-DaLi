@@ -10,7 +10,6 @@ import (
 	"maps"
 	"math"
 	"net/http"
-	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -22,8 +21,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
-
-	"golang.org/x/net/publicsuffix"
 )
 
 // 上游余额监控的采样与适配器实现。
@@ -31,7 +28,8 @@ import (
 // 适配器只读取上游公开的用户信息接口，不使用任何写接口：
 //   - sub2api：GET /api/v1/auth/me（登录令牌）或 GET /v1/usage（API Key）；
 //     凭据失效或没填时改用绑定渠道的 API Key 查 /v1/usage
-//   - newapi / oneapi：GET /api/user/self（凭据过期时用 cookie 刷新一次）
+//   - newapi / oneapi：GET /api/user/self（凭据过期时用 cookie 刷新一次）；
+//     没填凭据时用绑定渠道的 API Key 查 /api/usage/token/
 //   - generic：依次探测常见用户信息接口并深度查找余额字段
 //
 // 所有余额最终都换算成人民币：new-api 系为 quota ÷ quota_per_unit × 充值价，
@@ -399,9 +397,11 @@ func balanceMonitorFetch(ctx context.Context, site *model.BalanceMonitorSite) (*
 }
 
 func balanceMonitorFetchNewAPI(ctx context.Context, site *model.BalanceMonitorSite) (*balanceMonitorFetchResult, error) {
-	// 自动发现建的 New API 站点一开始没有凭据，这时上游一定会拒绝，不发请求，直接说怎么补。
+	// 自动发现建的 New API 站点一开始没有凭据，先用绑定渠道的 Key 查。
 	if strings.TrimSpace(site.AccessToken) == "" && strings.TrimSpace(site.Cookie) == "" {
-		return nil, errors.New("还没有凭据：New API 只凭渠道 Key 查不到账户余额，请编辑这个上游，用上游账号密码一键获取访问令牌（系统访问令牌不会过期）")
+		ownErr := &balanceMonitorCredentialError{reason: "还没有凭据"}
+		const advice = "请编辑这个上游，用上游账号密码一键获取访问令牌（系统访问令牌不会过期），或在上游为渠道的 Key 开启“允许查询用户额度”"
+		return balanceMonitorFetchByChannels(ctx, site, ownErr, advice, balanceMonitorFetchNewAPIUsage)
 	}
 	extra := map[string]string{}
 	if site.UserId > 0 {
@@ -468,6 +468,47 @@ func balanceMonitorFetchNewAPI(ctx context.Context, site *model.BalanceMonitorSi
 		Note:    fmt.Sprintf("quota %s ÷ %s × %s", formatBalanceMonitorNumber(quota), formatBalanceMonitorNumber(quotaPerUnit), formatBalanceMonitorNumber(rate)),
 	}
 	if hasUsed {
+		usedCNY := usedQuota / quotaPerUnit * rate
+		result.Used = &usedCNY
+	}
+	return result, nil
+}
+
+// balanceMonitorFetchNewAPIUsage 用 API Key 查 /api/usage/token/ 里的账户余额（user_quota）。
+// 上游为这个 Key 开启“允许查询用户额度”后才返回 user_quota；total_available 是 Key 自己的
+// 剩余额度，不是账户余额，所以不取。
+func balanceMonitorFetchNewAPIUsage(ctx context.Context, site *model.BalanceMonitorSite, key string) (*balanceMonitorFetchResult, error) {
+	resp, err := balanceMonitorRequest(ctx, &model.BalanceMonitorSite{BaseUrl: site.BaseUrl, AccessToken: key}, http.MethodGet, "/api/usage/token/", nil)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Status == http.StatusUnauthorized || resp.Status == http.StatusForbidden {
+		return nil, &balanceMonitorCredentialError{reason: fmt.Sprintf("上游拒绝了这个 API Key（HTTP %d%s）", resp.Status, balanceMonitorUpstreamMessage(resp.Body))}
+	}
+	if resp.Status != http.StatusOK {
+		return nil, fmt.Errorf("/api/usage/token/ 返回 HTTP %d%s", resp.Status, balanceMonitorUpstreamMessage(resp.Body))
+	}
+	object, err := balanceMonitorDecode(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	// 查询失败时上游仍返回 HTTP 200，只是没有 data。
+	usage, ok := object["data"].(map[string]any)
+	if !ok {
+		return nil, &balanceMonitorCredentialError{reason: "/api/usage/token/ 没有返回数据" + balanceMonitorUpstreamMessage(resp.Body)}
+	}
+	userQuota, _ := usage["user_quota"].(map[string]any)
+	quota, ok := balanceMonitorNum(userQuota["total_available"])
+	if !ok {
+		return nil, &balanceMonitorCredentialError{reason: "上游没有为这个 API Key 开启“允许查询用户额度”，/api/usage/token/ 只返回 Key 自己的剩余额度，不是账户余额"}
+	}
+	quotaPerUnit := balanceMonitorFetchQuotaPerUnit(ctx, &model.BalanceMonitorSite{BaseUrl: site.BaseUrl})
+	rate := site.CNYFactor(balanceMonitorCNYRate())
+	result := &balanceMonitorFetchResult{
+		Balance: balanceMonitorRound(quota / quotaPerUnit * rate),
+		Note:    fmt.Sprintf("/api/usage/token/ · user_quota %s ÷ %s × %s", formatBalanceMonitorNumber(quota), formatBalanceMonitorNumber(quotaPerUnit), formatBalanceMonitorNumber(rate)),
+	}
+	if usedQuota, ok := balanceMonitorNum(userQuota["total_used"]); ok {
 		usedCNY := usedQuota / quotaPerUnit * rate
 		result.Used = &usedCNY
 	}
@@ -652,7 +693,7 @@ func balanceMonitorFetchSub2API(ctx context.Context, site *model.BalanceMonitorS
 	if !errors.As(ownErr, &credentialErr) {
 		return nil, ownErr
 	}
-	return balanceMonitorFetchSub2APIByChannels(ctx, site, ownErr)
+	return balanceMonitorFetchByChannels(ctx, site, ownErr, "请在编辑里填一个不限额度、不限 IP 的 API Key", balanceMonitorFetchSub2APIUsage)
 }
 
 // balanceMonitorFetchSub2APISession 用登录令牌查 /api/v1/auth/me 里的余额。
@@ -729,28 +770,14 @@ func balanceMonitorFetchSub2APIUsage(ctx context.Context, site *model.BalanceMon
 	}, nil
 }
 
-// balanceMonitorSiteDomain 返回地址所属的主域名（api.socode.cc 与 www.socode.cc 都是 socode.cc），
-// 用来判断渠道是不是这个上游的。IP 和单段主机名取不到主域名，原样返回主机名，只认完全相同的地址。
-func balanceMonitorSiteDomain(rawURL string) string {
-	parsed, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return ""
-	}
-	host := strings.ToLower(parsed.Hostname())
-	if domain, err := publicsuffix.EffectiveTLDPlusOne(host); err == nil {
-		return domain
-	}
-	return host
-}
-
-// balanceMonitorFetchSub2APIByChannels 用绑定到这个上游的渠道 Key 查余额。只用启用中、且和
-// 上游同属一个主域名（如 api.socode.cc 与 www.socode.cc）的渠道，防止把别家上游的 Key 发出去。
-func balanceMonitorFetchSub2APIByChannels(ctx context.Context, site *model.BalanceMonitorSite, ownErr error) (*balanceMonitorFetchResult, error) {
-	const advice = "请在编辑里填一个不限额度、不限 IP 的 API Key"
-	siteDomain := balanceMonitorSiteDomain(site.BaseUrl)
+// balanceMonitorFetchByChannels 用绑定到这个上游的渠道 Key 调 fetch 查余额，都查不到时在报错里附上
+// advice。只用启用中、且和上游是同一家（见 balanceMonitorUpstreamKey，如 api.socode.cc 与
+// www.socode.cc）的渠道，防止把别家上游的 Key 发出去。
+func balanceMonitorFetchByChannels(ctx context.Context, site *model.BalanceMonitorSite, ownErr error, advice string, fetch func(context.Context, *model.BalanceMonitorSite, string) (*balanceMonitorFetchResult, error)) (*balanceMonitorFetchResult, error) {
+	upstreamKey := balanceMonitorUpstreamKey(site.BaseUrl)
 	channelIds := site.GetChannelIds()
 	var channels []*model.Channel
-	if siteDomain != "" && len(channelIds) > 0 {
+	if upstreamKey != "" && len(channelIds) > 0 {
 		loaded, err := model.GetChannelsByIds(channelIds)
 		if err != nil {
 			return nil, fmt.Errorf("%s；读取绑定渠道失败：%w", ownErr.Error(), err)
@@ -779,7 +806,7 @@ func balanceMonitorFetchSub2APIByChannels(ctx context.Context, site *model.Balan
 		if channel.Status != common.ChannelStatusEnabled {
 			continue
 		}
-		if balanceMonitorSiteDomain(channel.GetBaseURL()) != siteDomain {
+		if balanceMonitorUpstreamKey(channel.GetBaseURL()) != upstreamKey {
 			continue
 		}
 		keys := channel.GetKeys()
@@ -795,7 +822,7 @@ func balanceMonitorFetchSub2APIByChannels(ctx context.Context, site *model.Balan
 			continue
 		}
 		triedKeys[key] = struct{}{}
-		result, err := balanceMonitorFetchSub2APIUsage(ctx, site, key)
+		result, err := fetch(ctx, site, key)
 		if err == nil {
 			balanceMonitorChannelKeyHints.Store(site.Id, channel.Id)
 			result.Note = fmt.Sprintf("渠道 #%d 的 API Key · %s", channel.Id, result.Note)
