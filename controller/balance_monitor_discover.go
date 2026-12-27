@@ -26,8 +26,9 @@ import (
 //     不自动绑定也不新建，留给管理员决定。管理员删除过的上游也不会被自动加回来。
 //   - 其余上游只用两个不带 Key 的公开接口识别：Sub2API 的 /api/v1/settings/public，
 //     New API / One API 的 /api/status。识别出来就建站点。Sub2API 站点不存凭据，采样时用绑定渠道
-//     当前的 Key 查余额，不会因为令牌过期而断；New API 站点要管理员在编辑里一键获取访问令牌
-//     （系统访问令牌不会过期）。认不出的上游 6 小时后再试。
+//     当前的 Key 查余额，不会因为令牌过期而断；New API 站点也先用渠道的 Key 查，上游没有
+//     为 Key 开启“允许查询用户额度”时，要管理员在编辑里一键获取访问令牌（系统访问令牌不会过期）。
+//     认不出的上游 6 小时后再试。
 
 const balanceMonitorDiscoverRetrySeconds = 6 * 60 * 60
 
@@ -280,7 +281,7 @@ func balanceMonitorDiscover(ctx context.Context) (added, bound int) {
 		}
 		text := fmt.Sprintf("【余额监控】自动添加了上游「%s」（Sub2API，渠道 %s），之后每 5 分钟用渠道的 Key 查一次余额。", name, channelText)
 		if kind == model.BalanceMonitorKindNewAPI {
-			text = fmt.Sprintf("【余额监控】自动添加了上游「%s」（New API，渠道 %s）。New API 只凭渠道 Key 查不到账户余额，请在余额监控里编辑这个上游，用上游账号密码一键获取访问令牌。", name, channelText)
+			text = fmt.Sprintf("【余额监控】自动添加了上游「%s」（New API，渠道 %s），之后每 5 分钟用渠道的 Key 查一次余额。查不到时，请在余额监控里编辑这个上游，用上游账号密码一键获取访问令牌。", name, channelText)
 		}
 		text += "\n时间：" + time.Unix(now, 0).In(time.FixedZone("CST", 8*3600)).Format("2006-01-02 15:04:05")
 		if err := balanceMonitorSendFeishu(ctx, webhook, secret, text); err != nil {
