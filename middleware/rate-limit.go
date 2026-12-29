@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-contrib/static"
 	"github.com/gin-gonic/gin"
 )
@@ -192,6 +193,29 @@ func CriticalRateLimit() func(c *gin.Context) {
 		return rateLimitFactory(common.CriticalRateLimitNum, common.CriticalRateLimitDuration, "CT")
 	}
 	return defNext
+}
+
+// SessionRefreshRateLimit applies the critical limit to each login session of a
+// client IP. Every page load refreshes the session, so sharing the counter of
+// CriticalRateLimit would let one page that keeps reloading block the sign-in
+// of everyone behind the same IP. Requests without a well-formed refresh token
+// share one counter per IP.
+func SessionRefreshRateLimit() func(c *gin.Context) {
+	if !common.CriticalRateLimitEnable {
+		return defNext
+	}
+	limiter := memoryRateLimiter
+	if common.RedisEnabled {
+		limiter = redisRateLimiter
+	} else {
+		// It's safe to call multi times.
+		inMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
+	}
+	return func(c *gin.Context) {
+		rawRefreshToken, _ := c.Cookie(service.RefreshCookieName)
+		sid, _ := service.RefreshTokenSID(rawRefreshToken)
+		limiter(c, common.CriticalRateLimitNum, common.CriticalRateLimitDuration, "RF:"+sid)
+	}
 }
 
 func UserCriticalRateLimit(scope string) func(c *gin.Context) {
