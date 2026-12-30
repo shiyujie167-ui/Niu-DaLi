@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 /**
  * Utility functions for usage logs feature
  */
+import { getNormalizedDateRange, getStartOfDay } from '@/lib/time'
+
 import {
   getAllLogs,
   getUserLogs,
@@ -38,6 +40,7 @@ import type {
   FetchLogsConfig,
   GetMidjourneyLogsParams,
   GetTaskLogsParams,
+  LogCategory,
 } from '../types'
 
 export { buildQueryParams } from './query-params'
@@ -74,16 +77,18 @@ export function isPerCallBilling(modelPrice?: number): boolean {
   return (modelPrice ?? 0) > 0
 }
 
-/**
- * Get default time range (today 00:00:00 to now + 1 hour)
- */
-export function getDefaultTimeRange(): { start: Date; end: Date } {
-  const now = new Date()
-  const start = new Date(now)
-  start.setHours(0, 0, 0, 0)
-  const end = new Date(now.getTime() + 3600 * 1000) // +1 hour
+export function getDefaultTimeRange(logCategory: LogCategory): {
+  start: Date
+  end: Date
+} {
+  if (logCategory === 'common') return getNormalizedDateRange(0)
 
-  return { start, end }
+  // Task and drawing logs keep their one-hour buffer.
+  const now = new Date()
+  return {
+    start: getStartOfDay(now),
+    end: new Date(now.getTime() + 3600 * 1000),
+  }
 }
 
 /**
@@ -99,13 +104,15 @@ function timestampToSeconds(ms: number): number {
  */
 function buildTimeRangeParams(
   searchParams: Record<string, unknown>,
-  useMilliseconds: boolean
+  logCategory: LogCategory
 ): { start_timestamp?: number; end_timestamp?: number } {
   const hasTimeParams = searchParams.startTime ?? searchParams.endTime
-  const defaultTimeRange = !hasTimeParams ? getDefaultTimeRange() : null
+  const defaultTimeRange = hasTimeParams
+    ? null
+    : getDefaultTimeRange(logCategory)
 
   const convertTimestamp = (timestamp: number) =>
-    useMilliseconds ? timestamp : timestampToSeconds(timestamp)
+    logCategory === 'drawing' ? timestamp : timestampToSeconds(timestamp)
 
   const getTimestamp = (paramTime?: unknown, defaultTime?: Date) => {
     const time = (paramTime as number) || defaultTime?.getTime()
@@ -123,13 +130,12 @@ function buildTimeRangeParams(
 
 /**
  * Build base parameters with time range (for drawing and task logs)
- * @param useMilliseconds - Whether to use millisecond timestamps (true for drawing logs, false for task logs)
  */
 export function buildBaseParams(config: {
   page: number
   pageSize: number
   searchParams: Record<string, unknown>
-  useMilliseconds?: boolean
+  logCategory: Exclude<LogCategory, 'common'>
 }): {
   p: number
   page_size: number
@@ -137,7 +143,7 @@ export function buildBaseParams(config: {
   start_timestamp?: number
   end_timestamp?: number
 } {
-  const { page, pageSize, searchParams, useMilliseconds = false } = config
+  const { page, pageSize, searchParams, logCategory } = config
 
   return {
     p: page,
@@ -147,7 +153,7 @@ export function buildBaseParams(config: {
           channel_id: String(searchParams.channel),
         }
       : {}),
-    ...buildTimeRangeParams(searchParams, useMilliseconds),
+    ...buildTimeRangeParams(searchParams, logCategory),
   }
 }
 
@@ -203,7 +209,7 @@ export function buildApiParams(config: {
     ...(searchParams.upstreamRequestId
       ? { upstream_request_id: String(searchParams.upstreamRequestId) }
       : {}),
-    ...buildTimeRangeParams(searchParams, false),
+    ...buildTimeRangeParams(searchParams, 'common'),
   }
 
   // Override with column filters if present
@@ -268,7 +274,7 @@ export async function fetchLogsByCategory(
     page,
     pageSize,
     searchParams,
-    useMilliseconds: logCategory === 'drawing',
+    logCategory,
   })
 
   const paramsWithFilter = {
