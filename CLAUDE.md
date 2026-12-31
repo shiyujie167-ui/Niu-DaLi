@@ -4,3 +4,4 @@ At the start of every session and every new task, before planning, coding, revie
 
 - If the task touches `web/`, also Read `web/AGENTS.md` before editing frontend files.
 - If the task touches billing as defined under **Billing rules (mandatory read gate)** in `AGENTS.md`, also Read `.agents/rules/billing.md` in full before planning or editing. Tasks outside that definition may skip it.
+- `scripts/check.sh` runs the checks for what changed, and a Stop hook runs it when a turn changed files. Run `scripts/check.sh --full`, the same steps as CI, before opening a PR.
