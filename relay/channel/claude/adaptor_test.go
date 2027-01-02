@@ -1144,6 +1144,13 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 				`{"role":"user","content":[{"type":"tool_result","tool_use_id":"a"},{"type":"text","text":"hi"}]}`),
 		},
 		{
+			name:       "an unanswered tool call that Bedrock words its own way gets an empty result",
+			rejections: []string{bedrock + "messages.2: Each tool_use block must have a corresponding tool_result block in the next message."},
+			body:       messages(user, callTurn, user),
+			want: messages(user, callTurn,
+				`{"role":"user","content":[{"type":"tool_result","tool_use_id":"a"},{"type":"text","text":"hi"}]}`),
+		},
+		{
 			name:       "an assistant turn split after its tool call is joined when an account pool hides the rejection",
 			rejections: []string{noAccounts},
 			body: messages(user, callTurn, `{"role":"assistant","content":"<ok>"}`, resultTurn,
@@ -1206,6 +1213,12 @@ func TestDoRequestRepairsRejectedRequest(t *testing.T) {
 			rejections: []string{"messages.1.content.0.text: text content blocks must contain non-whitespace text"},
 			body:       messages(user, `{"role":"assistant","content":" "}`, `{"role":"assistant","content":[]}`, `{"role":"user","content":[{"type":"text","text":"\n"},{"type":"text","text":"hi"}]}`),
 			want:       messages(user, `{"role":"user","content":[{"type":"text","text":"hi"}]}`),
+		},
+		{
+			name:       "empty text blocks are dropped",
+			rejections: []string{bedrock + "messages: text content blocks must be non-empty"},
+			body:       messages(`{"role":"user","content":[{"type":"text","text":"","cache_control":{"type":"ephemeral"}},{"type":"text","text":"hi"}]}`),
+			want:       messages(`{"role":"user","content":[{"type":"text","text":"hi"}]}`),
 		},
 		{
 			name:       "a blank question is left to the client",
