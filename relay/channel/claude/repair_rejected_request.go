@@ -60,11 +60,14 @@ type rejectedRequestRepair struct {
 var rejectedRequestRepairs = []rejectedRequestRepair{
 	{"blocks in the latest assistant message cannot be modified", dropThinkingBlocks},
 	{"ids were found without `tool_result` blocks", addMissingToolResults},
+	// Bedrock words the same rejection without the ids.
+	{"tool_use block must have a corresponding tool_result block", addMissingToolResults},
 	// An account pool can hide a rejection behind this answer. Only a request
 	// with the mistake changes, so a pool that is busy is retried as before.
 	{noAccountsRejection, joinSplitToolTurns},
 	{"tool_use.input: ", repairToolInputs},
 	{"must contain non-whitespace text", dropBlankText},
+	{"text content blocks must be non-empty", dropBlankText},
 	{"must have non-empty content", dropBlankText},
 	{"cannot be set for empty text blocks", dropBlankText},
 	{".input_schema", repairInputSchemas},
